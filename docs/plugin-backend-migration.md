@@ -10,6 +10,27 @@ fleetd 通过 Console 的通用 `POST /api/iam/self-access-review` 检查对象�
 
 ## 配置与安装
 
+### 部署时自动配置程序身份
+
+每个插件安装使用一个 fleetd ServiceAccount，供该安装管理的成员共用，不为每个模型另建账号。
+
+```text
+管理员或 CI 执行 Helm 安装/升级
+ -> Chart 创建 ServiceAccount、Role 和 RoleBinding
+ -> Deployment.serviceAccountName 引用该 ServiceAccount
+ -> Kubernetes 为 Pod 挂载并轮转短期访问凭据
+ -> fleetd 使用 InClusterConfig 访问 Kubernetes
+```
+
+`templates/service.yaml` 随 release 创建 ServiceAccount，`templates/deployment.yaml` 绑定同一名称；成员权限由 `memberNamespaces` 和操作开关生成。安装命令由有权创建这些 RBAC 对象的部署账号执行，fleetd 运行时使用自己的受限身份，不依赖部署账号的 kubeconfig。默认 `rbac.create: true` 会自动建立绑定；设为 false 时，由站点另行维护授权。
+
+| 运行方式 | 凭据来源 |
+| --- | --- |
+| Kubernetes 中的 fleetd Pod | Kubernetes 自动注入并轮转的 ServiceAccount 凭据，无需手工签发 Token 或配置 kubeconfig |
+| 本机运行的 fleetd | 单独签发短期 ServiceAccount Token，写入仅本机用户可读的 kubeconfig；测试凭据到期后需要重新签发 |
+
+SA 的创建、Pod 绑定和凭据轮转已由部署流程处理。动态创建成员 namespace 后的 Role/RoleBinding 授权仍按下面的显式清单流程管理，是当前 WIP 的独立待完善项。
+
 ### 成员命名空间授权
 
 成员读取权限由管理员按命名空间显式授权，fleetd 不创建 Role/RoleBinding，也不持有 `bind` 或 `escalate` 权限。

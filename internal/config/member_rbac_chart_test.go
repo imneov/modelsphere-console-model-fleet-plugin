@@ -79,6 +79,36 @@ func TestFleetMemberRBACIsNamespaceScoped(t *testing.T) {
 	}
 }
 
+func TestFleetDeploymentUsesTheBoundServiceAccount(t *testing.T) {
+	objects := renderFleetChart(t, "inferenceFleets:\n  rbac:\n    allowDelete: true\n    memberNamespaces: [qwen-service]\n")
+	var account, deployment bool
+	for _, obj := range objects {
+		switch obj["kind"] {
+		case "ServiceAccount":
+			name, _, _ := unstructured.NestedString(obj, "metadata", "name")
+			account = name == "console-fleetd"
+		case "Deployment":
+			name, _, _ := unstructured.NestedString(obj, "spec", "template", "spec", "serviceAccountName")
+			if name != "console-fleetd" {
+				t.Fatalf("fleetd does not use its own ServiceAccount: %q", name)
+			}
+			mount, present, _ := unstructured.NestedBool(obj, "spec", "template", "spec", "automountServiceAccountToken")
+			if present && !mount {
+				t.Fatal("fleetd cannot receive the in-cluster ServiceAccount credential")
+			}
+			deployment = true
+		case "RoleBinding", "ClusterRoleBinding":
+			subjects, _, _ := unstructured.NestedSlice(obj, "subjects")
+			if !reflect.DeepEqual(subjects, []any{map[string]any{"kind": "ServiceAccount", "name": "console-fleetd", "namespace": "modelsphere"}}) {
+				t.Fatalf("RBAC does not bind fleetd's ServiceAccount: %v", obj)
+			}
+		}
+	}
+	if !account || !deployment {
+		t.Fatalf("automatic identity provisioning missing: account=%t deployment=%t", account, deployment)
+	}
+}
+
 func TestFleetMemberRBACRejectsUnboundedValues(t *testing.T) {
 	if _, err := exec.LookPath("helm"); err != nil {
 		t.Skip("helm is not installed")
