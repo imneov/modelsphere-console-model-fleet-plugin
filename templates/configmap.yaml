@@ -1,0 +1,51 @@
+{{- $fleets := .Values.inferenceFleets -}}
+{{- $backends := include "fleetd.swissBackends" . | fromYamlArray -}}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ include "fleetd.fullname" . }}
+  labels:
+    {{- include "fleetd.labels" . | nindent 4 }}
+data:
+  fleetd.yaml: |
+    consoleNamespace: {{ include "fleetd.consoleNamespace" . | quote }}
+    consoleURL: {{ printf "http://%s.%s.svc:%d" .Values.console.serviceName (include "fleetd.consoleNamespace" .) (int .Values.console.servicePort) | quote }}
+    operations:
+      namespace: {{ include "fleetd.operationsNamespace" . | quote }}
+      owner: {{ .Values.operations.owner | default (include "fleetd.fullname" .) | quote }}
+      shutdown: {{ or $fleets.rbac.allowShutdown $fleets.rbac.allowDelete }}
+      delete: {{ $fleets.rbac.allowDelete }}
+    inferenceFleets:
+      namespace: {{ $fleets.namespace | quote }}
+      swissBackend: {{ if $backends }}{{ $fleets.swissBackend | quote }}{{ else }}""{{ end }}
+      defaultTarget: {{ $fleets.defaultTarget | quote }}
+      gateway:
+        {{- toYaml $fleets.gateway | nindent 8 }}
+      {{- with $fleets.targets }}
+      targets:
+        {{- range . }}
+        {{- $id := required "inferenceFleets.targets[].id is required" .id }}
+        {{- if not (regexMatch "^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$" $id) }}
+        {{- fail "inferenceFleets.targets[].id must be a DNS label" }}
+        {{- end }}
+        - id: {{ $id | quote }}
+          label: {{ .label | default $id | quote }}
+          namespace: {{ required "target namespace is required" .namespace | quote }}
+          swissBackend: {{ required "target Swiss backend is required" .swissBackend | quote }}
+          kubeconfig: {{ printf "/etc/fleet-targets/%s/kubeconfig" $id | quote }}
+          context: {{ .context | default "" | quote }}
+          gateway:
+            {{- toYaml (.gateway | default dict) | nindent 12 }}
+        {{- end }}
+      {{- end }}
+    {{- if $backends }}
+    backends:
+      {{- range $i, $backend := $backends }}
+      - name: {{ required "a Swiss backend name is required" $backend.name | quote }}
+        prefix: {{ $backend.prefix | default "/api/deploy" | quote }}
+        url: {{ required "a Swiss backend URL is required" $backend.url | quote }}
+        {{- with $backend.apiKeyRef }}
+        apiKeyEnv: {{ printf "FLEET_SWISS_KEY_%d" $i | quote }}
+        {{- end }}
+      {{- end }}
+    {{- end }}

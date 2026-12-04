@@ -1,0 +1,530 @@
+import { TuningBadge } from "./TuningBadge";
+import { useEffect, useState } from "react";
+import { ChevronDown, CircleHelp, Code2, Layers, Plus, Power, Search, Trash2 } from "lucide-react";
+import { Link, useLocation, useNavigate } from "react-router";
+import {
+  Alert,
+  AlertDescription,
+  Button,
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuTrigger,
+  Input,
+  PageBanner,
+  ResourceTable,
+  useListState,
+  StatusIndicator,
+  TableBody,
+  TableCell,
+  TableHead,
+  TableHeader,
+  TableRow,
+  Tooltip,
+  TooltipContent,
+  TooltipTrigger,
+  type ResourceColumn,
+  type RowAction,
+  type StatusVariant,
+} from "@modelsphere/ui";
+import { type Fleet, type FleetApi, type ReleaseReference } from "./api";
+import { FleetShutdownDialog, shutdownStatus } from "./FleetShutdownDialog";
+import { FleetDeletionDialog, deletionStatus } from "./FleetDeletionDialog";
+import { FleetStartupDialog, startupStatus } from "./FleetStartupDialog";
+import { fleetModelKey, fleetServiceName, loadFleetModels, loadMemberServices, memberHealth, memberRecipePath, type FleetModels, type MemberService } from "./memberServices";
+import { FleetInvocationSheet } from "./FleetInvocationSheet";
+import { useMemberTableLayout } from "./useMemberTableLayout";
+import { FleetHardwareProvider, HardwareTag, hardwareFleetKey, useFleetHardware } from "./FleetHardware";
+
+interface FleetListProps {
+  fleets: Fleet[];
+  loading: boolean;
+  error: string;
+  canCreate: boolean;
+  onCreate: () => void;
+  shutdownApi?: FleetApi;
+  canShutdown?: boolean;
+  canDelete?: boolean;
+  shutdownUnavailable?: boolean;
+  onRefresh?: () => void;
+  memberApi?: FleetApi;
+  memberServicePath?: (member: ReleaseReference) => string;
+  fleetDetailPath: (fleet: Fleet) => string;
+}
+
+type FleetRow = Fleet & { key: string; detailPath: string; models?: FleetModels; modelsLoading: boolean };
+
+interface DisplayStatus {
+  label: string;
+  variant: StatusVariant;
+  animated?: boolean;
+  reason?: string;
+  message?: string;
+}
+
+const waiting: DisplayStatus = { label: "发布中", variant: "info", animated: true };
+const formatNumber = new Intl.NumberFormat("zh-CN");
+
+function numberText(value?: number) {
+  return value === undefined ? "—" : formatNumber.format(value);
+}
+
+function currentCondition(fleet: Fleet, type: string) {
+  return fleet.status?.conditions?.find((condition) =>
+    condition.type === type && (condition.observedGeneration ?? fleet.status?.observedGeneration) === fleet.metadata.generation,
+  );
+}
+
+function gatewayWithdrawn(fleet: Fleet) {
+  const gateway = currentCondition(fleet, "GatewaySynced");
+  return gateway?.status === "True" && gateway.reason === "AllMembersDisabled";
+}
+
+export function publishedStatus(fleet: Fleet): DisplayStatus {
+  if (fleet.deletion) return deletionStatus(fleet.deletion);
+  if (fleet.startup && fleet.startup.phase !== "completed") return startupStatus(fleet.startup);
+  if (fleet.shutdown && fleet.startup?.phase !== "completed") return shutdownStatus(fleet.shutdown);
+  const gateway = currentCondition(fleet, "GatewaySynced");
+  const ready = currentCondition(fleet, "Ready");
+  const policy = currentCondition(fleet, "PolicyApplied");
+
+  if (gateway?.status === "False") {
+    return { label: "同步失败", variant: "error", reason: gateway.reason, message: gateway.message };
+  }
+  if (gateway?.status !== "True") {
+    return fleet.spec.members.length > 0 && fleet.spec.members.every(({ disabled }) => disabled)
+      ? { label: "撤回入口中", variant: "info", animated: true }
+      : waiting;
+  }
+  if (gateway.reason === "AllMembersDisabled") return { label: "入口已撤回", variant: "default" };
+  if (policy?.status === "False") {
+    return { label: "流量策略异常", variant: "warning", reason: policy.reason, message: policy.message };
+  }
+  if (ready?.status === "True") return { label: "已就绪", variant: "success" };
+  return { label: "等待成员就绪", variant: "info", animated: true, message: ready?.message };
+}
+
+function statusIndicator(status: DisplayStatus) {
+  return <StatusIndicator label={status.label} variant={status.variant} animated={status.animated} size="sm" />;
+}
+
+function MemberTable({ fleet, memberApi, memberServicePath }:
+  Pick<FleetListProps, "memberApi" | "memberServicePath"> & { fleet: Fleet }) {
+  const byName = new Map(fleet.status?.members?.map((member) => [member.name, member]));
+  const [fleetSnapshot] = useState(() => fleet);
+  const [services, setServices] = useState<Map<string, MemberService>>();
+  const { rootRef, layout } = useMemberTableLayout();
+  const { active, setActive, scrollingFromTag } = useFleetHardware();
+  const fleetKey = hardwareFleetKey(fleet);
+  const memberColumns = (layout?.columns ?? []).flatMap(({ key }) => {
+    if (key === "readyReplicas" && layout?.columns.some((column) => column.key === "memberCount")) return [];
+    return [{ key, span: key === "memberCount" && layout?.columns.some((column) => column.key === "readyReplicas") ? 2 : 1 }];
+  });
+  const labels: Record<string, string> = {
+    serviceName: "推理实例", status: "推理实例健康", modelName: "配方", hardware: "硬件",
+    memberCount: "就绪 / 总推理实例", readyReplicas: "就绪 / 总推理实例", capacity: "实际权重",
+  };
+
+  useEffect(() => {
+    if (active?.fleet !== fleetKey || active.member || !layout) return;
+    const root = rootRef.current;
+    const table = root?.closest("table");
+    const scroll = table?.parentElement;
+    if (!root || !table || !scroll) return;
+    const matches = [...root.querySelectorAll<HTMLTableRowElement>("tr[data-hardware-model]")]
+      .filter((row) => row.dataset.hardwareModel === active.model);
+    const viewport = scroll.getBoundingClientRect();
+    const top = Math.max(viewport.top, table.tHead?.getBoundingClientRect().bottom ?? viewport.top);
+    if (matches.some((row) => {
+      const rect = row.getBoundingClientRect();
+      return rect.top >= top && rect.bottom <= viewport.bottom;
+    })) return;
+    const rect = matches[0]?.getBoundingClientRect();
+    if (!rect) return;
+    const delta = rect.top < top ? rect.top - top : rect.bottom - viewport.bottom;
+    // Scrolling can move another row under a stationary pointer.
+    scrollingFromTag.current = true;
+    scroll.scrollBy({ top: delta, behavior: window.matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth" });
+  }, [active, fleetKey, layout, rootRef, scrollingFromTag]);
+
+  useEffect(() => {
+    if (!memberApi) return;
+    const request = new AbortController();
+    void loadMemberServices(memberApi, fleetSnapshot, request.signal).then((result) => {
+      if (!request.signal.aborted) setServices(result);
+    }, () => {
+      if (!request.signal.aborted) setServices(new Map());
+    });
+    return () => request.abort();
+  }, [memberApi, fleetSnapshot]);
+
+  return (
+    <div ref={rootRef} className="fleet:p-3">
+      <div className="fleet:overflow-hidden">
+        <table aria-label={`${fleet.metadata.name} 的成员服务`} className="fleet:table-fixed fleet:text-sm"
+          style={{ width: layout?.width || "100%", transform: `translateX(${layout?.offset || 0}px)` }}>
+          <colgroup>{layout?.columns.map(({ key, width }) => <col key={key} style={{ width }} />)}</colgroup>
+          <TableHeader>
+            <TableRow>
+              {memberColumns.map(({ key, span }) => <TableHead key={key} colSpan={span} aria-hidden={!labels[key] || undefined}
+                className={`fleet:h-auto fleet:py-1 ${["memberCount", "readyReplicas", "capacity"].includes(key) ? "fleet:text-right" : ""}`}>{labels[key]}</TableHead>)}
+            </TableRow>
+          </TableHeader>
+          <TableBody>
+            {fleet.spec.members.map((member) => {
+              const live = byName.get(member.name);
+              const service = services?.get(member.name);
+              const recipe = service?.recipe;
+              const cards = recipe?.gpusPerNode && recipe.nodes ? recipe.gpusPerNode * recipe.nodes : undefined;
+              const highlighted = active?.fleet === fleetKey && active.model === member.hardware.model && (!active.member || active.member === member.name);
+              const highlightMember = () => setActive((current) => current?.fleet === fleetKey && current.member === member.name ? current : { fleet: fleetKey, model: member.hardware.model, member: member.name });
+              return (
+                <TableRow key={member.name} data-hardware-model={member.hardware.model} data-highlighted={highlighted || undefined}
+                  className="fleet:data-[highlighted]:bg-[color-mix(in_oklab,var(--primary)_6%,var(--card))] fleet:data-[highlighted]:hover:bg-[color-mix(in_oklab,var(--primary)_10%,var(--card))]"
+                  onMouseEnter={() => { if (!scrollingFromTag.current) highlightMember(); }}
+                  onMouseMove={(event) => { if (event.movementX || event.movementY) { scrollingFromTag.current = false; highlightMember(); } }}
+                  onMouseLeave={() => setActive((current) => current?.fleet === fleetKey && current.member === member.name ? null : current)}
+                  onFocusCapture={() => { scrollingFromTag.current = false; highlightMember(); }}
+                  onBlurCapture={(event) => { if (!event.currentTarget.contains(event.relatedTarget)) setActive(null); }}>
+                  {memberColumns.map(({ key, span }) => <TableCell key={key} colSpan={span}
+                    aria-hidden={!labels[key] || undefined}
+                    className={`fleet:py-1.5 ${["memberCount", "readyReplicas", "capacity"].includes(key) ? "fleet:text-right fleet:tabular-nums" : "fleet:whitespace-normal"}`}>
+                  {key === "hardware" ? (
+                    <div className="fleet:flex fleet:min-w-0 fleet:whitespace-normal">
+                      <HardwareTag fleet={fleet} model={member.hardware.model} cards={cards} />
+                    </div>
+                  ) : key === "serviceName" ? (
+                    service ? (
+                      <div className="fleet:min-w-0">
+                        <Tooltip>
+                          <TooltipTrigger render={memberServicePath ? (
+                            <Link className="fleet:block fleet:max-w-full fleet:truncate fleet:font-medium fleet:text-primary fleet:underline-offset-4 fleet:hover:underline" state={{ fromList: true }} to={memberServicePath(service)} />
+                          ) : <span className="fleet:block fleet:max-w-full fleet:truncate fleet:font-medium" />}>
+                            {service.release}
+                          </TooltipTrigger>
+                          <TooltipContent className="fleet:[overflow-wrap:anywhere]">{service.release}</TooltipContent>
+                        </Tooltip>
+                      </div>
+                    ) : (
+                      <span className="fleet:text-xs fleet:text-muted-foreground">
+                        {memberApi && !services ? "正在查找推理实例…" : "暂无法关联推理实例"}
+                      </span>
+                    )
+                  ) : key === "modelName" ? (
+                    recipe ? (
+                      <div className="fleet:space-y-0.5">
+                        <div className="fleet:flex fleet:min-w-0 fleet:items-center fleet:gap-1">
+                          <Link state={{ fromList: true }} to={memberRecipePath(recipe)} title={recipe.modelLabel || recipe.model}
+                            className="fleet:min-w-0 fleet:truncate fleet:font-medium fleet:text-primary fleet:underline-offset-4 fleet:hover:underline">
+                            {recipe.modelLabel || recipe.model}
+                          </Link>
+                          {(recipe.optimized || recipe.uplift !== undefined) && (
+                            <TuningBadge uplift={recipe.uplift} className="fleet:h-4 fleet:px-1 fleet:text-[10px] fleet:leading-none" />
+                          )}
+                        </div>
+                        <div className="fleet:text-xs fleet:text-muted-foreground">
+                          {cards ? <><strong className="fleet:font-semibold fleet:tabular-nums fleet:text-foreground">{recipe.nodes}</strong> 节点 × <strong className="fleet:font-semibold fleet:tabular-nums fleet:text-foreground">{recipe.gpusPerNode}</strong> 卡</> : "节点信息未知"}
+                        </div>
+                      </div>
+                    ) : <span className="fleet:text-xs fleet:text-muted-foreground">{memberApi && !services ? "读取配方中…" : "暂无配方信息"}</span>
+                  ) : key === "status" ? statusIndicator(memberHealth(service?.status, Boolean(memberApi && !services)))
+                    : key === "memberCount" || key === "readyReplicas" ? <>{numberText(service?.status?.warning ? undefined : service?.status?.ready)} / {numberText(service?.status?.warning ? undefined : service?.status?.total)}</>
+                    : key === "capacity" ? numberText(live?.effectiveWeight) : null}
+                  </TableCell>)}
+                </TableRow>
+              );
+            })}
+          </TableBody>
+        </table>
+      </div>
+    </div>
+  );
+}
+
+function FleetActions({ fleet, actions }: { fleet: FleetRow; actions: RowAction<FleetRow>[] }) {
+  const navigate = useNavigate();
+  return <div className="fleet:flex fleet:items-center fleet:gap-0.5" onClick={(event) => event.stopPropagation()}>
+    <Button variant="ghost" size="sm" className="fleet:h-7 fleet:px-1.5 fleet:text-xs" onClick={() => navigate(fleet.detailPath, { state: { fromList: true } })}>详情</Button>
+    <DropdownMenu>
+      <DropdownMenuTrigger render={<Button variant="ghost" size="icon-sm" aria-label={`更多操作 ${fleetServiceName(fleet)}`}><ChevronDown className="fleet:size-3.5" aria-hidden /></Button>} />
+      <DropdownMenuContent align="end">
+        {actions.map((action) => <DropdownMenuItem key={action.key} variant={action.danger ? "destructive" : undefined}
+          onClick={() => action.onClick(fleet)}>{action.icon}{action.label}</DropdownMenuItem>)}
+      </DropdownMenuContent>
+    </DropdownMenu>
+  </div>;
+}
+
+type FleetColumn = ResourceColumn<FleetRow> & { title: string; titleHelp?: string };
+
+const columns: FleetColumn[] = [
+  {
+    key: "serviceName",
+    title: "服务名称",
+    width: 190,
+    hideable: false,
+    sortable: true,
+    sortComparator: (left, right) => fleetServiceName(left).localeCompare(fleetServiceName(right), "zh-CN"),
+    render: (fleet) => (
+      <Link state={{ fromList: true }} to={fleet.detailPath} title={fleetServiceName(fleet)}
+        className="fleet:block fleet:w-fit fleet:max-w-full fleet:truncate fleet:font-medium fleet:text-primary fleet:underline-offset-4 fleet:hover:underline fleet:focus-visible:underline">
+        {fleetServiceName(fleet)}
+      </Link>
+    ),
+  },
+  {
+    key: "status",
+    title: "状态",
+    width: 126,
+    render: (fleet) => {
+      const status = publishedStatus(fleet);
+      const detail = [status.reason, status.message].filter(Boolean).join(" · ");
+      return <div className="fleet:space-y-1">
+        {statusIndicator(status)}
+        {detail && <p className="fleet:break-words fleet:text-xs fleet:text-muted-foreground">{detail}</p>}
+      </div>;
+    },
+  },
+  {
+    key: "modelName",
+    title: "模型",
+    width: 180,
+    sortable: true,
+    sortComparator: (left, right) => (left.models?.names.join(" ") || "").localeCompare(right.models?.names.join(" ") || "", "zh-CN"),
+    render: (fleet) => fleet.models?.names.length ? (
+      <div className="fleet:space-y-0.5">
+        {fleet.models.names.map((name) => <div key={name} className="fleet:truncate" title={name}>{name}</div>)}
+        {fleet.models.incomplete && <span className="fleet:text-xs fleet:text-muted-foreground">部分未知</span>}
+      </div>
+    ) : <span className="fleet:text-muted-foreground">{fleet.modelsLoading ? "读取中…" : "—"}</span>,
+  },
+  {
+    key: "hardware",
+    title: "硬件",
+    width: 240,
+    render: (fleet) => {
+      const hardware = [...new Set(fleet.spec.members.map((member) => member.hardware.model))];
+      if (!hardware.length) return <span className="fleet:text-muted-foreground">—</span>;
+      return (
+        <div className="fleet:flex fleet:min-w-0 fleet:flex-col fleet:items-start fleet:gap-1 fleet:whitespace-normal">
+          {hardware.map((model) => <HardwareTag key={model} fleet={fleet} model={model} interactive />)}
+        </div>
+      );
+    },
+  },
+  {
+    key: "memberCount",
+    title: "成员数",
+    width: 76,
+    align: "right",
+    render: ({ spec }) => <span className="fleet:tabular-nums">{numberText(spec.members.length)}</span>,
+  },
+  {
+    key: "readyReplicas",
+    title: "就绪副本",
+    width: 90,
+    align: "right",
+    render: ({ status }) => <span className="fleet:tabular-nums">{numberText(status?.totalCapacity?.readyReplicas)}</span>,
+  },
+  {
+    key: "capacity",
+    title: "并发容量",
+    titleHelp: "所有就绪成员的最大并发请求数之和。",
+    width: 108,
+    align: "right",
+    render: ({ status }) => <span className="fleet:tabular-nums">{numberText(status?.totalCapacity?.maxConcurrency)}</span>,
+  },
+];
+
+export function FleetList({
+  fleets, loading, error, canCreate, onCreate, shutdownApi, canShutdown = false, canDelete = false, shutdownUnavailable, onRefresh, memberApi, memberServicePath, fleetDetailPath,
+}: FleetListProps) {
+  const location = useLocation();
+  const [view, setView] = useListState("inference-fleets.list", location.key, {
+    search: "", page: 1, pageSize: 10, columns: {} as Record<string, boolean>,
+    expanded: [] as string[],
+    sort: null as { key: string; order: "asc" | "desc" } | null,
+  });
+  const { search } = view;
+  const setSearch = (search: string) => setView((current) => ({ ...current, search, page: 1 }));
+  const [modelReload, setModelReload] = useState(0);
+  const [modelInfo, setModelInfo] = useState<{ api: FleetApi; entries: Map<string, FleetModels> }>();
+  const modelLookupKey = JSON.stringify(fleets.map(fleetModelKey));
+
+  useEffect(() => {
+    if (!memberApi) return;
+    const request = new AbortController();
+    setModelInfo({ api: memberApi, entries: new Map() });
+    void loadFleetModels(memberApi, fleets, request.signal, (key, models) => {
+      if (!request.signal.aborted) setModelInfo((current) => ({
+        api: memberApi, entries: new Map(current?.entries).set(key, models),
+      }));
+    }).catch(() => {
+      if (!request.signal.aborted) setModelInfo((current) => {
+        const entries = new Map(current?.entries);
+        for (const fleet of fleets) if (!entries.has(fleetModelKey(fleet))) entries.set(fleetModelKey(fleet), { names: [], incomplete: true });
+        return { api: memberApi, entries };
+      });
+    });
+    return () => request.abort();
+  }, [memberApi, modelLookupKey, modelReload]);
+  const [invocationFleet, setInvocationFleet] = useState<FleetRow | null>(null);
+  const selectedFleet = invocationFleet && (fleets.find(({ metadata }) => metadata.uid === invocationFleet.metadata.uid) ?? invocationFleet);
+  const [powerAction, setPowerAction] = useState<{ action: "shutdown" | "startup" | "deletion"; fleet: FleetRow } | null>(null);
+  const powerFleet = powerAction && (fleets.find(({ metadata }) => metadata.uid === powerAction.fleet.metadata.uid) ?? powerAction.fleet);
+  const needle = search.trim().toLowerCase();
+  const rows: FleetRow[] = fleets
+    .map((fleet) => {
+      const models = modelInfo?.api === memberApi ? modelInfo?.entries.get(fleetModelKey(fleet)) : undefined;
+      return { ...fleet, key: `${fleet.metadata.namespace}/${fleet.metadata.name}`, detailPath: fleetDetailPath(fleet), models, modelsLoading: !!memberApi && !models };
+    })
+    .filter(({ key, spec, models }) => !needle || [
+      key,
+      spec.modelName ?? "",
+      ...models?.names ?? [],
+      ...spec.members.flatMap((member) => [member.name, member.hardware.model, member.hardware.vendor]),
+    ].some((value) => value.toLowerCase().includes(needle)));
+
+  const rowActions = (fleet: FleetRow): RowAction<FleetRow>[] => {
+    const invocation: RowAction<FleetRow>[] = [{
+      key: "invocation", label: "调用示例",
+      icon: <Code2 className="fleet:size-3.5" aria-hidden />,
+      onClick: () => setInvocationFleet(fleet),
+    }];
+    if (!shutdownApi) return invocation;
+    const deletion: RowAction<FleetRow>[] = fleet.deletion || canDelete && !!fleet.creation?.request.members.length ? [{
+      key: "deletion", label: fleet.deletion ? (fleet.deletion.phase === "blocked" ? "删除受阻" : "查看删除进度") : "彻底删除…",
+      icon: <Trash2 className="fleet:size-3.5" aria-hidden />, danger: true,
+      onClick: () => setPowerAction({ action: "deletion", fleet }),
+    }] : [];
+    if (fleet.deletion) return [...invocation, ...deletion];
+    const powerActions = (): RowAction<FleetRow>[] => {
+      const startupPhase = fleet.startup?.phase;
+      const phase = startupPhase === "completed" ? undefined : fleet.shutdown?.phase;
+      const managed = !!fleet.creation?.request.members.length;
+      const canSubmit = canShutdown && managed;
+      const canStart = canSubmit && !shutdownUnavailable && fleet.startupAvailable === true;
+      if (startupPhase && startupPhase !== "completed" || phase === "completed" && canStart) {
+        return [{
+          key: "startup",
+          label: startupPhase === "blocked" ? (canStart ? "继续开机" : "查看失败原因") : startupPhase ? "查看开机进度" : "开机",
+          icon: <Power className="fleet:size-3.5" aria-hidden />,
+          onClick: () => setPowerAction({ action: "startup", fleet }),
+        }];
+      }
+      if (phase === "completed") return [];
+      if (!phase && !canSubmit && !(shutdownUnavailable && managed)) return [];
+      const canContinue = canSubmit && !shutdownUnavailable && (phase === "blocked" || !phase && gatewayWithdrawn(fleet));
+      return [{
+        key: "shutdown",
+        label: canContinue ? "继续关机" : phase === "blocked" ? "查看失败原因" : phase ? "查看关机进度" : canSubmit ? "关机" : "关机不可用",
+        icon: <Power className="fleet:size-3.5" aria-hidden />,
+        danger: canSubmit && (!phase || canContinue),
+        onClick: () => setPowerAction({ action: "shutdown", fleet }),
+      }];
+    };
+    return [...invocation, ...powerActions(), ...deletion];
+
+  };
+  const actionsColumn: FleetColumn = {
+    key: "actions", title: "操作", width: 104, fixed: "right", hideable: false,
+    render: (fleet) => <FleetActions fleet={fleet} actions={rowActions(fleet)} />,
+  };
+  const tableColumns = [...columns, actionsColumn].map(({ title, titleHelp, ...column }) => ({
+    ...column,
+    visibilityLabel: title,
+    title: <span data-fleet-column={column.key} className={titleHelp ? "fleet:inline-flex fleet:items-center fleet:gap-1" : undefined}>
+      {title}
+      {titleHelp && <Tooltip>
+        <TooltipTrigger render={<button type="button" aria-label={`${title}说明`} className="fleet:inline-flex fleet:text-muted-foreground" />}>
+          <CircleHelp className="fleet:size-3.5" aria-hidden />
+        </TooltipTrigger>
+        <TooltipContent>{titleHelp}</TooltipContent>
+      </Tooltip>}
+    </span>,
+  }));
+
+  return (
+    <FleetHardwareProvider><div className="fleet:flex fleet:h-full fleet:min-h-0 fleet:flex-col">
+      <PageBanner title="模型服务" icon={<Layers className="fleet:size-5" />} />
+      <div className="fleet:flex fleet:min-h-0 fleet:flex-1 fleet:flex-col fleet:overflow-hidden fleet:p-4">
+        {error && fleets.length > 0 && (
+          <Alert variant="warning" className="fleet:mb-3">
+            <AlertDescription>刷新失败，当前显示上次读取的数据。{error}</AlertDescription>
+          </Alert>
+        )}
+        <ResourceTable
+          data={rows}
+          columns={tableColumns}
+          page={Math.min(view.page, Math.max(1, Math.ceil(rows.length / view.pageSize)))}
+          pageSize={view.pageSize}
+          onPageChange={(page) => setView((current) => ({ ...current, page }))}
+          onPageSizeChange={(pageSize) => setView((current) => ({ ...current, pageSize, page: 1 }))}
+          columnVisibility={view.columns}
+          onColumnVisibilityChange={(columns) => setView((current) => ({ ...current, columns }))}
+          sort={view.sort}
+          onSortChange={(sort) => setView((current) => ({ ...current, sort, page: 1 }))}
+          rowKey="key"
+          height="fill"
+          toolbarLayout="inline"
+          loading={loading}
+          error={fleets.length ? null : error || null}
+          onRetry={onRefresh}
+          showRefresh={!!onRefresh}
+          onRefresh={onRefresh ? () => { setModelReload((value) => value + 1); onRefresh(); } : undefined}
+          expandable={{
+            trigger: "hover",
+            expandedKeys: view.expanded,
+            onExpandedChange: (expanded) => setView((current) => ({ ...current, expanded })),
+            rowExpandable: (fleet) => fleet.spec.members.length > 0,
+            render: (fleet) => (
+              <MemberTable
+                key={JSON.stringify([
+                  fleet.metadata.uid, fleet.metadata.generation, fleet.creation?.request.members,
+                  fleet.status?.members?.map(({ name, path }) => [name, path]),
+                ])}
+                fleet={fleet}
+                memberApi={memberApi}
+                memberServicePath={memberServicePath}
+              />
+            ),
+          }}
+          filters={
+            <div className="fleet:relative">
+              <Search aria-hidden="true" className="fleet:pointer-events-none fleet:absolute fleet:left-2.5 fleet:top-1/2 fleet:size-4 fleet:-translate-y-1/2 fleet:text-muted-foreground" />
+              <Input
+                type="search"
+                className="fleet:w-64 fleet:pl-8"
+                aria-label="搜索模型服务"
+                placeholder="搜索模型、服务名称或硬件"
+                value={search}
+                onChange={(event) => setSearch(event.currentTarget.value)}
+              />
+            </div>
+          }
+          toolbarLeft={canCreate ? <Button onClick={onCreate}><Plus className="fleet:size-4" />快速创建</Button> : undefined}
+          emptyTitle={needle ? "未找到匹配的模型服务" : "暂无模型服务"}
+          emptyAction={needle ? (
+            <Button variant="outline" onClick={() => setSearch("")}>清除搜索</Button>
+          ) : undefined}
+        />
+      </div>
+      {selectedFleet && <FleetInvocationSheet fleet={selectedFleet} withdrawn={gatewayWithdrawn(selectedFleet)} onClose={() => setInvocationFleet(null)} />}
+      {shutdownApi && powerFleet && powerAction?.action === "deletion" && (
+        <FleetDeletionDialog key={powerFleet.metadata.uid} fleet={powerFleet} api={shutdownApi}
+          canDelete={canDelete} onClose={() => setPowerAction(null)} onRefresh={onRefresh} />
+      )}
+      {shutdownApi && powerFleet && powerAction?.action === "shutdown" && (
+        <FleetShutdownDialog key={powerFleet.metadata.uid} fleet={powerFleet} api={shutdownApi}
+          canShutdown={canShutdown && !!powerFleet.creation?.request.members.length}
+          shutdownUnavailable={shutdownUnavailable}
+          onClose={() => setPowerAction(null)} onRefresh={onRefresh} />
+      )}
+      {shutdownApi && powerFleet && powerAction?.action === "startup" && (
+        <FleetStartupDialog key={powerFleet.metadata.uid} fleet={powerFleet} api={shutdownApi}
+          canStart={canShutdown && !!powerFleet.creation?.request.members.length && !shutdownUnavailable && powerFleet.startupAvailable === true}
+          onClose={() => setPowerAction(null)} onRefresh={onRefresh} />
+      )}
+    </div></FleetHardwareProvider>
+  );
+}

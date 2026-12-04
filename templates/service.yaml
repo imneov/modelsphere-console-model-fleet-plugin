@@ -1,0 +1,19 @@
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "fleetd.fullname" . }}
+  labels:
+    {{- include "fleetd.labels" . | nindent 4 }}
+spec:
+  type: ClusterIP
+  selector:
+    {{- include "fleetd.selectorLabels" . | nindent 4 }}
+  ports:
+    - {name: http, port: 8080, targetPort: http}
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: {{ include "fleetd.fullname" . }}
+  labels:
+    {{- include "fleetd.labels" . | nindent 4 }}

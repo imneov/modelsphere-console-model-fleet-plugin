@@ -1,0 +1,309 @@
+{
+  "date": "2026-11-26",
+  "scope": "Local newly built Console binary; real Kubernetes data through ktest; localhost development authentication; GET only",
+  "requests": [
+    {
+      "method": "GET",
+      "path": "/api/inference-fleets",
+      "status": 200,
+      "redirected": false,
+      "body": {
+        "items": [
+          {
+            "metadata": {
+              "creationTimestamp": "2026-11-25T05:16:17Z",
+              "generation": 3,
+              "name": "qwen-trial",
+              "namespace": "llm-route",
+              "uid": "df66e4fe-1be2-4288-b386-882826205fd6"
+            },
+            "spec": {
+              "members": [
+                {
+                  "backend": {
+                    "modelRouteRef": "qwen-trial"
+                  },
+                  "hardware": {
+                    "model": "H800",
+                    "replicas": 1,
+                    "vendor": "nvidia"
+                  },
+                  "name": "qwen-trial"
+                }
+              ],
+              "modelName": "qwen-trial"
+            },
+            "status": {
+              "conditions": [
+                {
+                  "lastTransitionTime": "2026-11-25T05:16:18Z",
+                  "message": "traffic policy applied",
+                  "observedGeneration": 3,
+                  "reason": "Applied",
+                  "status": "True",
+                  "type": "PolicyApplied"
+                },
+                {
+                  "lastTransitionTime": "2026-11-25T05:16:18Z",
+                  "message": "gateway objects written",
+                  "observedGeneration": 3,
+                  "reason": "Synced",
+                  "status": "True",
+                  "type": "GatewaySynced"
+                },
+                {
+                  "lastTransitionTime": "2026-11-25T05:16:18Z",
+                  "message": "1 members ready",
+                  "observedGeneration": 3,
+                  "reason": "AllMembersReady",
+                  "status": "True",
+                  "type": "Ready"
+                }
+              ],
+              "endpoint": "http://172.28.44.17:31080/v1",
+              "members": [
+                {
+                  "effectiveWeight": 10000,
+                  "hardware": {
+                    "model": "H800",
+                    "replicas": 1,
+                    "vendor": "nvidia"
+                  },
+                  "maxConcurrency": 50,
+                  "name": "qwen-trial",
+                  "path": "/qwen-trial",
+                  "phase": "Ready",
+                  "readyReplicas": 1,
+                  "tier": 0
+                }
+              ],
+              "observedGeneration": 3,
+              "totalCapacity": {
+                "maxConcurrency": 50,
+                "readyReplicas": 1
+              }
+            }
+          }
+        ],
+        "namespace": "llm-route"
+      }
+    },
+    {
+      "method": "GET",
+      "path": "/api/inference-fleets/",
+      "status": 200,
+      "redirected": false,
+      "body": {
+        "items": [
+          {
+            "metadata": {
+              "creationTimestamp": "2026-11-25T05:16:17Z",
+              "generation": 3,
+              "name": "qwen-trial",
+              "namespace": "llm-route",
+              "uid": "df66e4fe-1be2-4288-b386-882826205fd6"
+            },
+            "spec": {
+              "members": [
+                {
+                  "backend": {
+                    "modelRouteRef": "qwen-trial"
+                  },
+                  "hardware": {
+                    "model": "H800",
+                    "replicas": 1,
+                    "vendor": "nvidia"
+                  },
+                  "name": "qwen-trial"
+                }
+              ],
+              "modelName": "qwen-trial"
+            },
+            "status": {
+              "conditions": [
+                {
+                  "lastTransitionTime": "2026-11-25T05:16:18Z",
+                  "message": "traffic policy applied",
+                  "observedGeneration": 3,
+                  "reason": "Applied",
+                  "status": "True",
+                  "type": "PolicyApplied"
+                },
+                {
+                  "lastTransitionTime": "2026-11-25T05:16:18Z",
+                  "message": "gateway objects written",
+                  "observedGeneration": 3,
+                  "reason": "Synced",
+                  "status": "True",
+                  "type": "GatewaySynced"
+                },
+                {
+                  "lastTransitionTime": "2026-11-25T05:16:18Z",
+                  "message": "1 members ready",
+                  "observedGeneration": 3,
+                  "reason": "AllMembersReady",
+                  "status": "True",
+                  "type": "Ready"
+                }
+              ],
+              "endpoint": "http://172.28.44.17:31080/v1",
+              "members": [
+                {
+                  "effectiveWeight": 10000,
+                  "hardware": {
+                    "model": "H800",
+                    "replicas": 1,
+                    "vendor": "nvidia"
+                  },
+                  "maxConcurrency": 50,
+                  "name": "qwen-trial",
+                  "path": "/qwen-trial",
+                  "phase": "Ready",
+                  "readyReplicas": 1,
+                  "tier": 0
+                }
+              ],
+              "observedGeneration": 3,
+              "totalCapacity": {
+                "maxConcurrency": 50,
+                "readyReplicas": 1
+              }
+            }
+          }
+        ],
+        "namespace": "llm-route"
+      }
+    },
+    {
+      "method": "GET",
+      "path": "/api/inference-fleets/llm-route/qwen-trial",
+      "status": 200,
+      "redirected": false,
+      "body": {
+        "metadata": {
+          "creationTimestamp": "2026-11-25T05:16:17Z",
+          "generation": 3,
+          "name": "qwen-trial",
+          "namespace": "llm-route",
+          "uid": "df66e4fe-1be2-4288-b386-882826205fd6"
+        },
+        "spec": {
+          "members": [
+            {
+              "backend": {
+                "modelRouteRef": "qwen-trial"
+              },
+              "hardware": {
+                "model": "H800",
+                "replicas": 1,
+                "vendor": "nvidia"
+              },
+              "name": "qwen-trial"
+            }
+          ],
+          "modelName": "qwen-trial"
+        },
+        "status": {
+          "conditions": [
+            {
+              "lastTransitionTime": "2026-11-25T05:16:18Z",
+              "message": "traffic policy applied",
+              "observedGeneration": 3,
+              "reason": "Applied",
+              "status": "True",
+              "type": "PolicyApplied"
+            },
+            {
+              "lastTransitionTime": "2026-11-25T05:16:18Z",
+              "message": "gateway objects written",
+              "observedGeneration": 3,
+              "reason": "Synced",
+              "status": "True",
+              "type": "GatewaySynced"
+            },
+            {
+              "lastTransitionTime": "2026-11-25T05:16:18Z",
+              "message": "1 members ready",
+              "observedGeneration": 3,
+              "reason": "AllMembersReady",
+              "status": "True",
+              "type": "Ready"
+            }
+          ],
+          "endpoint": "http://172.28.44.17:31080/v1",
+          "members": [
+            {
+              "effectiveWeight": 10000,
+              "hardware": {
+                "model": "H800",
+                "replicas": 1,
+                "vendor": "nvidia"
+              },
+              "maxConcurrency": 50,
+              "name": "qwen-trial",
+              "path": "/qwen-trial",
+              "phase": "Ready",
+              "readyReplicas": 1,
+              "tier": 0
+            }
+          ],
+          "observedGeneration": 3,
+          "totalCapacity": {
+            "maxConcurrency": 50,
+            "readyReplicas": 1
+          }
+        }
+      }
+    },
+    {
+      "method": "GET",
+      "path": "/api/inference-fleets/outside/qwen-trial",
+      "status": 404,
+      "redirected": false,
+      "body": {
+        "error": "inference fleet not found",
+        "code": "FleetNotFound"
+      }
+    }
+  ],
+  "additionalObservation": {
+    "path": "/api/inference-fleets/llm-route/fleet-get-validation-missing",
+    "expectedStatus": 404,
+    "observedStatus": 502,
+    "body": {
+      "error": "Kubernetes ModelFleet request failed",
+      "code": "UpstreamError"
+    },
+    "consoleTimeoutSeconds": 15,
+    "directKubernetesObservation": "kubectl raw GET exceeded its 5-second timeout; a longer kubectl GET eventually returned NotFound",
+    "result": "Retry passed with the expected 404; the first request timed out because the upstream missing-object GET was slow",
+    "retry": {
+      "status": 404,
+      "elapsedSeconds": 7.57,
+      "body": {
+        "error": "inference fleet not found",
+        "code": "FleetNotFound"
+      }
+    }
+  },
+  "notCovered": [
+    "deployed Console ServiceAccount and IAM permissions",
+    "frontend browser rendering",
+    "Fleet POST or Swiss deployment actions"
+  ],
+  "runtimeObservation": {
+    "component": "Console existing plugin registry",
+    "behavior": "Full Console startup runs a background registry which can update Plugin.status; the Fleet HTTP requests were GET-only, but the whole process must not be described as guaranteed read-only",
+    "observedStatusRecord": {
+      "name": "rise.io--k8s-dashboard",
+      "manager": "console",
+      "operation": "Update",
+      "subresource": "status",
+      "time": "2026-11-26T10:28:58Z",
+      "phase": "Degraded"
+    },
+    "attribution": "The manager is shared with other Console instances; this record alone does not establish which instance wrote it",
+    "cleanup": "Temporary Console, task SSH tunnels, kubeconfig copy, config and binary removed",
+    "futureReadOnlyValidation": "Use an isolated Fleet handler or a client that rejects writes; do not start the background plugin registry"
+  }
+}

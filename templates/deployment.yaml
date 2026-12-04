@@ -1,0 +1,78 @@
+{{- $name := include "fleetd.fullname" . -}}
+{{- $backends := include "fleetd.swissBackends" . | fromYamlArray -}}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ $name }}
+  labels:
+    {{- include "fleetd.labels" . | nindent 4 }}
+spec:
+  replicas: {{ .Values.replicas }}
+  selector:
+    matchLabels:
+      {{- include "fleetd.selectorLabels" . | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "fleetd.selectorLabels" . | nindent 8 }}
+      annotations:
+        checksum/config: {{ include (print $.Template.BasePath "/configmap.yaml") . | sha256sum }}
+    spec:
+      serviceAccountName: {{ $name }}
+      {{- with .Values.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        seccompProfile: {type: RuntimeDefault}
+      containers:
+        - name: fleetd
+          image: {{ printf "%s:%s" .Values.image.repository (.Values.image.tag | default .Chart.AppVersion) | quote }}
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          ports:
+            - {name: http, containerPort: 8080}
+          readinessProbe: {httpGet: {path: /readyz, port: http}}
+          livenessProbe: {httpGet: {path: /healthz, port: http}}
+          resources:
+            {{- toYaml .Values.resources | nindent 12 }}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: {drop: [ALL]}
+          env:
+            - name: POD_NAMESPACE
+              valueFrom:
+                fieldRef: {fieldPath: metadata.namespace}
+            {{- range $i, $backend := $backends }}
+            {{- if $backend.apiKeyRef }}
+            - name: {{ printf "FLEET_SWISS_KEY_%d" $i }}
+              valueFrom:
+                secretKeyRef:
+                  name: {{ $backend.apiKeyRef | quote }}
+                  key: {{ $backend.apiKeyKey | default "proxyKey" | quote }}
+            {{- end }}
+            {{- end }}
+          volumeMounts:
+            - {name: config, mountPath: /etc/fleetd, readOnly: true}
+            {{- with .Values.inferenceFleets.targets }}
+            - {name: fleet-target-kubeconfigs, mountPath: /etc/fleet-targets, readOnly: true}
+            {{- end }}
+      volumes:
+        - name: config
+          configMap: {name: {{ $name }}}
+        {{- with .Values.inferenceFleets.targets }}
+        - name: fleet-target-kubeconfigs
+          projected:
+            sources:
+              {{- range . }}
+              {{- $secret := .kubeconfigSecret | default dict }}
+              - secret:
+                  name: {{ required "target kubeconfigSecret.name is required" $secret.name | quote }}
+                  items:
+                    - key: {{ $secret.key | default "kubeconfig" | quote }}
+                      path: {{ printf "%s/kubeconfig" .id | quote }}
+              {{- end }}
+        {{- end }}

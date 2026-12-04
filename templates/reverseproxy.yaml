@@ -1,0 +1,15 @@
+apiVersion: iam.theriseunion.io/v1alpha1
+kind: ReverseProxy
+metadata:
+  name: {{ include "fleetd.fullname" . }}
+  namespace: {{ .Release.Namespace }}
+spec:
+  matcher:
+    method: "*"
+    path: /api/inference-fleets/*
+  upstream:
+    scheme: http
+    host: {{ printf "%s.%s.svc" (include "fleetd.fullname" .) .Release.Namespace | quote }}
+    port: 8080
+  directives:
+    authProxy: true

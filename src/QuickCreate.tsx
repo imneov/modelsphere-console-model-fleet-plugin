@@ -1,0 +1,1284 @@
+import { TuningBadge } from "./TuningBadge";
+import { useEffect, useId, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, type FormEvent, type ReactNode, type Ref } from "react";
+import {
+  Alert, AlertDescription, Badge, Button, CodeBlock, Empty, EmptyHeader, EmptyTitle,
+  FieldInput, FieldSelect, FilterSelect, FloatingField, FormSection, InputGroup,
+  InputGroupAddon, InputGroupInput, Label, PageBanner, PanelTabs, PropertyList, SectionCard, Select, SelectContent, SelectItem, SelectTrigger,
+  Sheet, SheetBody, SheetContent, SheetFooter, SheetHeader, SheetTitle, SheetTrigger, Switch, Spinner, Tabs, TabsContent, Tooltip, TooltipContent, TooltipTrigger,
+} from "@modelsphere/ui";
+import { ArrowRight, ArrowUpToLine, Box, Check, GitCompare, CircleHelp, ChevronDown, ChevronLeft, ChevronRight, ChevronUp, Eye, Layers3, Maximize2, Minimize2, Pencil, Pin, Save, Search } from "lucide-react";
+import { stringify as stringifyYAML } from "yaml";
+import { formatApiError, planValues, planWeightPath, type FleetApi } from "./api";
+import { bindSingleBackend } from "./singleBackend";
+import { saveDeploymentYaml } from "./deploymentYaml";
+import { recipeVersions } from "./recipeVersions";
+import { YamlEditor } from "./YamlEditor";
+import { countRange, DeploymentReview, ReviewProperties, ReviewRecipeBadges, type SelectionRow } from "./DeploymentReview";
+import {
+  executeCreation, matchingRecipes, namespaceRestartWarning, previewCreation, recipeInfo, recipeLabel, resourceRange, sortedGpuGroups, startExecution,
+  type Execution, type GpuGroup, type MemberPreview,
+  type OperationActor, type Preview, type Recipe, type WizardData, type WizardModel,
+} from "./creation";
+
+type Step = 0 | 1 | 2;
+type GroupDraft = { recipe: Recipe; minCards: number; maxCards: number; autoscale?: boolean; manualVersion?: boolean; resolvingVersion?: boolean };
+type SiteContext = Pick<WizardData, "targetId" | "clusterName" | "fleetNamespace" | "allowDeploy">;
+const steps = ["选择模型", "选择部署配方", "检查并创建"] as const;
+const stepSummaryTagClassName = "fleet:h-auto fleet:min-w-0 fleet:max-w-full fleet:shrink fleet:border-border fleet:text-xs fleet:font-normal fleet:text-muted-foreground";
+const storageVersion = 1;
+
+const messages = {
+  pending: "待安装",
+  installing: "安装中",
+  "waiting-route": "等待成员路由",
+  ready: "成员路由已确认",
+  failed: "需要处理",
+} satisfies Record<Execution["members"][number]["phase"], string>;
+
+function errorMessage(error: unknown) {
+  return formatApiError(error, "请求未完成，请重试。");
+}
+
+function executionRecord(key: string): Execution | undefined {
+  const saved = localStorage.getItem(key);
+  if (!saved) return;
+  const invalid = () => new Error("本地创建记录不完整，无法安全恢复。请核对原操作的成员部署后处理这条记录。");
+  let payload: { version?: number; execution?: Execution } | null;
+  try { payload = JSON.parse(saved); } catch { throw invalid(); }
+  const { version, execution } = payload ?? {};
+  if (version !== storageVersion || !execution || !execution.id || !execution.actor?.origin || !execution.actor.username
+    || !["installing", "publishing", "failed", "complete"].includes(execution.phase)
+    || !execution.preview?.input?.fleetName || !execution.preview.input.namespace || !execution.preview.fleetNamespace || !execution.preview.clusterName
+    || (execution.preview.targetId !== undefined && (typeof execution.preview.targetId !== "string" || !execution.preview.targetId))
+    || execution.request?.operationId !== execution.id || execution.request?.name !== execution.preview.input.fleetName
+    || (execution.namespacePreparation !== undefined && (!["pending", "preparing", "ready"].includes(execution.namespacePreparation)
+      || execution.preview.input.namespace !== execution.preview.input.fleetName))
+    || execution.request?.modelName !== execution.preview.input.modelName
+    || !Array.isArray(execution.request?.members) || !Array.isArray(execution.preview.members)
+    || !Array.isArray(execution.members) || !execution.preview.members.length
+    || execution.request.members.length !== execution.preview.members.length
+    || execution.members.length !== execution.preview.members.length
+    || !execution.preview.members.every((member, index) => {
+      const request = execution.request.members[index];
+      return !!member?.planHash && member.plan?.hash === member.planHash && member.diff?.planHash === member.planHash
+        && member.namespace === execution.preview.input.namespace && member.plan.release?.name === member.release
+        && member.plan.release.namespace === member.namespace && member.planRequest?.release === member.release
+        && member.planRequest.namespace === member.namespace && ["helm", "llmsvc"].includes(member.applyWith)
+        && request?.name === member.id && request.namespace === member.namespace && request.release === member.release
+        && execution.members[index]?.id === member.id && execution.members[index].phase in messages;
+    })) {
+    throw invalid();
+  }
+  return execution;
+}
+
+function recoverExecution(key: string, actor: OperationActor): { execution?: Execution; error?: string } {
+  try {
+    const execution = executionRecord(key);
+    if (!execution) return {};
+    if (execution.actor.origin !== actor.origin || execution.actor.username !== actor.username) {
+      return { error: "创建记录属于其他登录用户或 Console。请回到原站点和账号继续。" };
+    }
+    return { execution: execution.phase === "complete" ? undefined : execution };
+  } catch (error) {
+    return { error: errorMessage(error) };
+  }
+}
+
+function saveExecution(key: string, execution: Execution) {
+  const saved = executionRecord(key);
+  if (saved && saved.id !== execution.id && saved.phase !== "complete") {
+    throw new Error("另一个创建操作已保存在此浏览器中。重新打开向导可查看已保存操作。");
+  }
+  localStorage.setItem(key, JSON.stringify({ version: storageVersion, execution }));
+}
+
+function executionContextError(execution: Execution, actor: OperationActor, data: SiteContext) {
+  if (execution.actor.origin !== actor.origin || execution.actor.username !== actor.username
+    || execution.preview.targetId !== data.targetId || execution.preview.clusterName !== data.clusterName
+    || execution.preview.fleetNamespace !== data.fleetNamespace) {
+    return "创建记录与当前账号、站点或 Fleet 命名空间不一致。请切回原环境继续。";
+  }
+}
+
+function ErrorNotice({ children, onRetry }: { children: ReactNode; onRetry?: () => void }) {
+  return <Alert variant="destructive">
+    <AlertDescription className="fleet:w-full">
+      <p className="fleet:break-words">{children}</p>
+      {onRetry && <Button type="button" size="sm" variant="outline" className="fleet:mt-3" onClick={onRetry}>重新加载</Button>}
+    </AlertDescription>
+  </Alert>;
+}
+
+function ResourceStepSummary({ rows }: { rows: SelectionRow[] }) {
+  const first = rows[0];
+  if (!first) return null;
+  const { group, recipe, selection, range } = first;
+  const nodes = countRange(range.minReplicas * recipe.nodes, range.maxReplicas * recipe.nodes);
+  const cards = countRange(selection.minCards, selection.maxCards);
+  const moreProducts = [...new Set(rows.slice(1).map(({ group }) => group.product))].filter((product) => product !== group.product);
+  return <span className="fleet:mt-0.5 fleet:flex fleet:flex-wrap fleet:items-center fleet:gap-1 fleet:font-normal">
+    <Badge variant="outline" className={`${stepSummaryTagClassName} fleet:flex-wrap fleet:justify-start fleet:whitespace-normal`} title={`节点 × ${nodes} · ${group.product} × ${cards}`}>
+      <span className="fleet:whitespace-nowrap">节点 × <strong className="fleet:font-semibold fleet:tabular-nums">{nodes}</strong></span>
+      <span aria-hidden>·</span>
+      <span className="fleet:min-w-0 fleet:truncate">{group.product} × <strong className="fleet:font-semibold fleet:tabular-nums">{cards}</strong></span>
+    </Badge>
+    {moreProducts.length > 0 && <Badge variant="outline" className={`fleet-resource-overflow ${stepSummaryTagClassName}`} title={`${moreProducts.join("、")}；在「推理实例预览」查看`} aria-label={`另有 ${moreProducts.length} 种卡型号：${moreProducts.join("、")}`}>+<strong className="fleet:font-semibold fleet:tabular-nums">{moreProducts.length}</strong></Badge>}
+  </span>;
+}
+
+function Stepper({ step, model, rows, onChange }: { step: Step; model?: WizardModel; rows: SelectionRow[]; onChange: (next: Step) => void }) {
+  return <nav aria-label="创建步骤" className="fleet:rounded-lg fleet:border fleet:border-border fleet:bg-card fleet:px-2 fleet:py-1">
+    <ol className="fleet:grid fleet:grid-cols-3 fleet:gap-2">
+      {steps.map((title, index) => {
+        const active = index === step;
+        const complete = index < step;
+        return <li key={title}>
+          <button
+            type="button"
+            disabled={!complete}
+            aria-current={active ? "step" : undefined}
+            onClick={() => onChange(index as Step)}
+            className={`fleet:flex fleet:h-full fleet:min-h-14 fleet:w-full fleet:items-center fleet:gap-2 fleet:rounded-md fleet:px-2 fleet:py-1.5 fleet:text-left fleet:text-sm ${active ? "fleet:bg-primary/10 fleet:font-medium fleet:text-primary" : complete ? "fleet:text-foreground fleet:hover:bg-muted" : "fleet:text-muted-foreground"}`}
+          >
+            <span aria-hidden className={`fleet:flex fleet:size-6 fleet:shrink-0 fleet:items-center fleet:justify-center fleet:rounded-full fleet:border fleet:text-xs ${active ? "fleet:border-primary/20 fleet:bg-primary fleet:text-primary-foreground" : "fleet:border-border fleet:bg-background"}`}>
+              {complete ? <Check className="fleet:size-3.5" /> : index + 1}
+            </span>
+            <span className="fleet:flex fleet:min-w-0 fleet:flex-col fleet:justify-center fleet:text-left">
+              <span className="fleet:block fleet:leading-5">{title}</span>
+              {complete && index === 0 && model && <span className="fleet:mt-0.5 fleet:flex"><Badge variant="outline" className={stepSummaryTagClassName} title={model.label}><span className="fleet:truncate">{model.label}</span></Badge></span>}
+              {complete && index === 1 && <ResourceStepSummary rows={rows} />}
+            </span>
+          </button>
+        </li>;
+      })}
+    </ol>
+  </nav>;
+}
+
+type ModelPickerNavigation = { locateSelected: () => void };
+
+function ModelPicker({ models, selected, onSelect, navigationRef }: { models: WizardModel[]; selected?: string; onSelect: (model: WizardModel) => void; navigationRef: Ref<ModelPickerNavigation> }) {
+  const [search, setSearch] = useState("");
+  const [tag, setTag] = useState("");
+  const [catalog, setCatalog] = useState("");
+  const [locateRequest, setLocateRequest] = useState(0);
+  const selectedCard = useRef<HTMLButtonElement>(null);
+  const terms = search.trim().toLowerCase().split(/\s+/).filter(Boolean);
+  const tags = [...new Set(models.flatMap((model) => model.tags))].sort();
+  const catalogs = [...new Set(models.map((model) => model.catalog).filter(Boolean))];
+  const activeCatalog = catalogs.includes(catalog) ? catalog : catalogs[0];
+  const visible = models.filter((model) => model.catalog === activeCatalog && (!tag || model.tags.includes(tag))
+    && terms.every((term) => [model.label, model.name, model.catalog, ...model.tags].some((value) => value.toLowerCase().includes(term))))
+    .sort((a, b) => Number(b.variants.length > 0) - Number(a.variants.length > 0));
+
+  useImperativeHandle(navigationRef, () => ({
+    locateSelected() {
+      const model = models.find((model) => model.id === selected);
+      if (!model) return;
+      setSearch("");
+      setTag("");
+      setCatalog(model.catalog);
+      setLocateRequest((request) => request + 1);
+    },
+  }), [models, selected]);
+
+  useEffect(() => {
+    if (locateRequest) selectedCard.current?.scrollIntoView({ behavior: "smooth", block: "center", inline: "nearest" });
+  }, [locateRequest]);
+
+  return <div className="fleet:space-y-4">
+    <div className="fleet:flex fleet:flex-wrap fleet:items-center fleet:gap-2">
+      <InputGroup className="fleet:max-w-sm fleet:flex-1">
+        <InputGroupAddon><Search aria-hidden className="fleet:size-4" /></InputGroupAddon>
+        <InputGroupInput type="search" aria-label="搜索模型" placeholder="搜索模型名称、目录或标签" value={search} onChange={(event) => setSearch(event.target.value)} />
+      </InputGroup>
+      <FilterSelect title="目录" options={catalogs.map((name) => ({ value: name, label: name }))} value={activeCatalog} onValueChange={(value) => { if (value) setCatalog(value); }} disabled={!catalogs.length} className="fleet:[&>[role=button]]:hidden fleet:[&>span:first-of-type]:after:content-['*'] fleet:[&>span:first-of-type]:after:ml-1 fleet:[&>span:first-of-type]:after:text-destructive" />
+      {tags.length > 0 && <FilterSelect title="标签" options={tags.map((name) => ({ value: name, label: name }))} value={tag} onValueChange={setTag} searchable={tags.length > 8} />}
+    </div>
+    {!visible.length ? <Empty><EmptyHeader><EmptyTitle>{models.length ? "没有匹配的模型" : "当前站点没有可部署模型"}</EmptyTitle></EmptyHeader></Empty> : <div className="fleet:grid fleet:gap-3 fleet:sm:grid-cols-2">
+      {visible.map((model) => <button
+        key={model.id}
+        ref={selected === model.id ? selectedCard : undefined}
+        type="button"
+        aria-pressed={selected === model.id}
+        onClick={() => onSelect(model)}
+        className={`fleet:rounded-lg fleet:border fleet:p-4 fleet:text-left fleet:focus-visible:outline-2 fleet:focus-visible:outline-ring ${selected === model.id ? "fleet:border-primary fleet:bg-primary/5" : "fleet:border-border fleet:bg-card fleet:hover:bg-muted/45"}`}
+      >
+        <div className="fleet:flex fleet:items-start fleet:gap-3">
+          <span className="fleet:flex fleet:size-8 fleet:shrink-0 fleet:items-center fleet:justify-center fleet:rounded-md fleet:bg-muted fleet:text-muted-foreground"><Box aria-hidden className="fleet:size-4" /></span>
+          <div className="fleet:min-w-0 fleet:flex-1">
+            <h3 className="fleet:break-words fleet:text-sm fleet:font-medium fleet:text-foreground">{model.label}</h3>
+            {model.catalog && <p className="fleet:mt-0.5 fleet:break-words fleet:text-xs fleet:text-muted-foreground">{model.catalog}</p>}
+          </div>
+          {selected === model.id && <Check aria-hidden className="fleet:size-4 fleet:shrink-0 fleet:text-primary" />}
+        </div>
+        {model.description && <p className="fleet:mt-3 fleet:line-clamp-2 fleet:text-xs fleet:leading-5 fleet:text-muted-foreground">{model.description}</p>}
+        {!!model.tags.length && <div className="fleet:mt-3 fleet:flex fleet:flex-wrap fleet:gap-1.5">{model.tags.slice(0, 3).map((tag) => <Badge key={tag} variant="outline">{tag}</Badge>)}</div>}
+      </button>)}
+    </div>}
+  </div>;
+}
+
+function selectedRows(data: WizardData, model: WizardModel, groups: Record<string, GroupDraft>): SelectionRow[] {
+  return data.gpuGroups.flatMap((group) => {
+    const choice = groups[group.id];
+    if (!choice) return [];
+    const { recipe, minCards, maxCards } = choice;
+    const selection = { groupId: group.id, recipeId: recipe.id, recipeVersion: recipe.version, minCards, maxCards };
+    const range = matchingRecipes({ ...model, variants: [recipe] }, group).length
+      ? resourceRange(selection, recipe, group)
+      : { minReplicas: 0, maxReplicas: 0, error: "该配方版本与当前 GPU 资源组不兼容。" };
+    return [{ selection, group, recipe, range: !range.error && choice.autoscale && minCards === maxCards
+      ? { ...range, error: "开启自动扩缩时，最多 GPU 卡数须大于最少 GPU 卡数。" } : range }];
+  });
+}
+
+function recipeDefaults(recipe: Recipe): GroupDraft {
+  const cards = recipe.gpusPerNode * recipe.nodes;
+  return { recipe, minCards: cards, maxCards: cards };
+}
+
+function RecipeBadges({ model, recipe }: { model: WizardModel; recipe: Recipe }) {
+  const { isDefault, optimized, baseline, uplift } = recipeInfo(model, recipe);
+  return <span className="fleet:inline-flex fleet:flex-wrap fleet:gap-1">
+    {optimized && <TuningBadge uplift={uplift} />}
+    {isDefault && <Badge variant="outline">默认配方</Badge>}
+    {baseline && <Badge variant="outline">基线配方</Badge>}
+  </span>;
+}
+
+function RecipeSummary({ model, recipe, showName = true }: { model: WizardModel; recipe: Recipe; showName?: boolean }) {
+  return <span className="fleet:flex fleet:min-w-0 fleet:flex-1 fleet:flex-col fleet:gap-1 fleet:text-left">
+    <span className="fleet:flex fleet:flex-wrap fleet:items-center fleet:gap-x-2 fleet:gap-y-1 fleet:text-sm fleet:font-medium">
+      <span>{recipe.engine || "引擎未标注"}</span>
+      <span className="fleet:font-normal">{recipe.nodes} 节点 · {recipe.nodes * recipe.gpusPerNode} 卡</span>
+      <RecipeBadges model={model} recipe={recipe} />
+    </span>
+    {showName && <span className="fleet:break-all fleet:text-xs fleet:font-normal fleet:text-muted-foreground">{recipe.id}</span>}
+  </span>;
+}
+
+function RecipeSetting({ title, label, checked, disabled, onChange, children, hint, expanded = true, surface }: {
+  title: string; label: string; checked: boolean; disabled?: boolean; expanded?: boolean; surface?: ReactNode;
+  onChange: (checked: boolean) => void; children?: ReactNode; hint?: string;
+}) {
+  const id = useId();
+  return <div className="fleet:relative fleet:min-h-[4.25rem] fleet:min-w-0 fleet:rounded-lg fleet:border fleet:border-input fleet:bg-background fleet:p-3 fleet:focus-within:border-ring">
+    {surface}
+    <div className="fleet:relative fleet:z-10 fleet:pointer-events-none fleet:flex fleet:h-4 fleet:items-center fleet:justify-between fleet:gap-3 fleet:transition-transform fleet:duration-250 fleet:ease-in-out fleet:motion-reduce:transition-none"
+      style={{ transform: expanded ? "translateY(0)" : "translateY(0.8125rem)" }}>
+      <div className="fleet:flex fleet:items-center fleet:gap-1 fleet:text-xs fleet:font-normal fleet:leading-4 fleet:text-muted-foreground">{title}
+        {hint && <Tooltip><TooltipTrigger render={<button type="button" aria-label={`${title}说明`} className="fleet:pointer-events-auto fleet:inline-flex" />}><CircleHelp className="fleet:size-3.5" /></TooltipTrigger><TooltipContent>{hint}</TooltipContent></Tooltip>}
+      </div>
+      <div className="fleet:pointer-events-auto fleet:flex fleet:shrink-0 fleet:items-center fleet:gap-2">
+        <Label htmlFor={id} className="fleet:text-xs fleet:font-normal fleet:text-muted-foreground">{label}</Label>
+        <Switch id={id} aria-label={`${title}：${label}`} checked={checked} disabled={disabled} onCheckedChange={onChange} />
+      </div>
+    </div>
+    <div className="fleet:grid fleet:transition-[grid-template-rows,opacity,transform] fleet:duration-250 fleet:ease-in-out fleet:motion-reduce:transition-none"
+      style={{ gridTemplateRows: expanded ? "1fr" : "0fr", opacity: expanded ? 1 : 0, transform: expanded ? "translateY(0)" : "translateY(-0.25rem)", pointerEvents: surface ? "none" : undefined }} inert={!expanded} aria-hidden={!expanded}>
+      <div className="fleet:min-h-0 fleet:overflow-hidden"><div className="fleet:pt-1.5">{children}</div></div>
+    </div>
+  </div>;
+}
+
+function RecipeVersionField({ api, model, recipe, latestVersion, resolving, onChange, latest, onLatestChange }: {
+  api: FleetApi;
+  model: WizardModel;
+  recipe: Recipe;
+  latestVersion?: string;
+  latest: boolean;
+  onLatestChange: (latest: boolean) => void;
+  resolving: boolean;
+  onChange: (version: string) => void;
+}) {
+  const [versions, setVersions] = useState<string[]>([]);
+  const [error, setError] = useState("");
+  const [loading, setLoading] = useState(true);
+  const selectId = useId();
+
+  useEffect(() => {
+    let active = true;
+    setLoading(true);
+    setError("");
+    api.recipeHistory(model.catalog, model.name, recipe.id).then((history) => {
+      if (active) setVersions(history.revisions.map(({ version }) => version).filter((version): version is string => !!version));
+    }, (reason: unknown) => {
+      if (active) setError(errorMessage(reason));
+    }).finally(() => { if (active) setLoading(false); });
+    return () => { active = false; };
+  }, [api, model.catalog, model.name, recipe.id]);
+
+  const options = recipeVersions(versions, latestVersion, recipe.version).map((version) => ({ value: version, label: version === latestVersion ? `${version}（最新）` : version }));
+  return <Select value={recipe.version ?? null} onValueChange={(value) => { if (value) onChange(value); }} disabled={loading || resolving}>
+    <RecipeSetting title="配方版本" label="默认最新" expanded={!latest} checked={latest} disabled={resolving}
+      hint="默认使用目录中的最新配方版本。关闭后可选择历史版本。" onChange={onLatestChange}
+      surface={!latest && options.length > 0 ? <SelectTrigger id={selectId} aria-label="配方版本" className="fleet:absolute fleet:-inset-px fleet:w-auto fleet:opacity-0 fleet:data-[size=default]:h-auto">
+        <span>{options.find(({ value }) => value === recipe.version)?.label ?? "选择版本"}</span>
+      </SelectTrigger> : undefined}>
+      <div aria-hidden className="fleet:flex fleet:h-5 fleet:items-center fleet:justify-between fleet:text-sm fleet:font-normal fleet:leading-5">
+        <span>{options.find(({ value }) => value === recipe.version)?.label ?? recipe.version ?? "目录当前版本"}</span>
+        {options.length > 0 && <ChevronDown className="fleet:size-4 fleet:text-muted-foreground" />}
+      </div>
+      {(loading || resolving || error) && <p role={error ? "alert" : "status"} className="fleet:mt-1 fleet:text-xs fleet:text-muted-foreground">{loading || resolving ? "正在读取配方版本…" : error}</p>}
+    </RecipeSetting>
+    <SelectContent>{options.map(({ value, label }) => <SelectItem key={value} value={value}>{label}</SelectItem>)}</SelectContent>
+  </Select>;
+
+}
+
+function GpuCardInput({ label, rangeLabel, value, min, max, step, disabled, onChange }: {
+  label: string; rangeLabel?: string; value: number; min: number; max?: number; step: number;
+  disabled?: boolean; onChange: (value: number) => void;
+}) {
+  const id = useId();
+  return <div className="fleet:flex fleet:min-w-0 fleet:items-center fleet:gap-2">
+    {rangeLabel && <Label htmlFor={id} className="fleet:shrink-0 fleet:text-xs fleet:font-normal fleet:text-muted-foreground">{rangeLabel}</Label>}
+    <input id={id} type="number" aria-label={label} required min={min} max={max} step={step} value={value || ""} disabled={disabled}
+      className="fleet:h-5 fleet:leading-5 fleet:font-normal fleet:w-full fleet:min-w-0 fleet:border-0 fleet:bg-transparent fleet:p-0 fleet:text-sm fleet:shadow-none fleet:outline-none fleet:disabled:opacity-50"
+      onChange={(event) => onChange(Number.isFinite(event.target.valueAsNumber) ? event.target.valueAsNumber : 0)} />
+  </div>;
+}
+
+function ResourcePicker({ api, data, model, groups, rows, onChange, onVersion }: {
+  api: FleetApi;
+  data: WizardData;
+  model: WizardModel;
+  groups: Record<string, GroupDraft>;
+  rows: SelectionRow[];
+  onChange: (groupId: string, value?: GroupDraft) => void;
+  onVersion: (group: GpuGroup, choice: GroupDraft, version: string) => void;
+}) {
+  const [active, setActive] = useState<string>();
+  const [requested, setRequested] = useState<string>();
+  const requestedRef = useRef<string>(undefined);
+  const hoverTimer = useRef<ReturnType<typeof setTimeout>>(undefined);
+  const [phase, setPhase] = useState<"idle" | "collapsing" | "expanding">("idle");
+  const [lockedHeight, setLockedHeight] = useState<number>();
+  const previewFrameRef = useRef<HTMLDivElement>(null);
+  const recipeSelectId = useId();
+  const pickerRef = useRef<HTMLDivElement>(null);
+  const resourceListRef = useRef<HTMLDivElement>(null);
+  const scrollTimer = useRef<ReturnType<typeof setTimeout>>(undefined);
+  const [scrolling, setScrolling] = useState(false);
+  const [scrollEdges, setScrollEdges] = useState({ above: false, below: false });
+  const scrollHintId = useId();
+  const sortedGroups = sortedGpuGroups(model, data.gpuGroups);
+  const activeGroup = sortedGroups.find((group) => group.id === active) ?? sortedGroups.find((group) => groups[group.id]) ?? sortedGroups[0];
+  const recipes = activeGroup ? matchingRecipes(model, activeGroup) : [];
+  const selectedChoice = activeGroup ? groups[activeGroup.id] : undefined;
+  const choice = selectedChoice ?? (recipes[0] ? recipeDefaults(recipes[0]) : undefined);
+  const row = rows.find(({ group }) => group.id === activeGroup?.id);
+
+  function cancelHover() {
+    clearTimeout(hoverTimer.current);
+    hoverTimer.current = undefined;
+  }
+
+  function requestPreview(groupId: string) {
+    cancelHover();
+    requestedRef.current = groupId;
+    setRequested(groupId);
+  }
+
+  function schedulePreview(groupId: string) {
+    cancelHover();
+    hoverTimer.current = setTimeout(() => requestPreview(groupId), 300);
+  }
+
+  useEffect(() => () => {
+    clearTimeout(hoverTimer.current);
+    clearTimeout(scrollTimer.current);
+  }, []);
+
+  function measureScrollEdges() {
+    const list = resourceListRef.current;
+    if (!list) return;
+    const above = list.scrollTop > 1;
+    const below = list.scrollTop + list.clientHeight < list.scrollHeight - 1;
+    setScrollEdges((current) => current.above === above && current.below === below ? current : { above, below });
+  }
+
+  function onResourceScroll() {
+    // Scrolling through rows should not enqueue a series of recipe previews.
+    cancelHover();
+    measureScrollEdges();
+    setScrolling(true);
+    clearTimeout(scrollTimer.current);
+    scrollTimer.current = setTimeout(() => setScrolling(false), 800);
+  }
+
+  useLayoutEffect(() => {
+    const list = resourceListRef.current;
+    if (!list) return;
+    const observer = new ResizeObserver(measureScrollEdges);
+    observer.observe(list);
+    Array.from(list.children).forEach((child) => observer.observe(child));
+    measureScrollEdges();
+    return () => observer.disconnect();
+  }, [data.gpuGroups]);
+
+  useLayoutEffect(() => {
+    // Keep the previous form's height while showing an incompatible resource.
+    if (phase === "idle" && recipes.length) setLockedHeight(undefined);
+  }, [phase, recipes.length]);
+
+  useLayoutEffect(() => {
+    if (phase !== "idle" || !requested || requested === activeGroup?.id) return;
+    setLockedHeight(previewFrameRef.current?.getBoundingClientRect().height);
+    setPhase("collapsing");
+  }, [requested, activeGroup?.id, phase]);
+
+  useEffect(() => {
+    if (phase === "idle") return;
+    const reducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    const timer = setTimeout(() => {
+      if (phase === "collapsing") {
+        // Use the latest settled hover instead of replaying intermediate resources.
+        setActive(requestedRef.current);
+        setPhase("expanding");
+      } else {
+        setPhase("idle");
+      }
+    }, reducedMotion ? 0 : phase === "collapsing" ? 260 : 440);
+    return () => clearTimeout(timer);
+  }, [phase]);
+
+  useLayoutEffect(() => {
+    const picker = pickerRef.current;
+    if (!picker) return;
+    const elements = [...picker.querySelectorAll<HTMLElement>("[data-resource-row], .fleet-resource-detail > header")];
+    const naturalHeight = (element: HTMLElement) => {
+      const style = getComputedStyle(element);
+      const contentHeight = Math.max(0, ...Array.from(element.children, (child) => {
+        const childStyle = getComputedStyle(child);
+        return child.getBoundingClientRect().height + parseFloat(childStyle.marginTop) + parseFloat(childStyle.marginBottom);
+      }));
+      return contentHeight + parseFloat(style.paddingTop) + parseFloat(style.paddingBottom)
+        + parseFloat(style.borderTopWidth) + parseFloat(style.borderBottomWidth)
+        + (element.tagName === "HEADER" ? 1 : 0);
+    };
+    const measure = () => {
+      const height = Math.max(64, ...elements.map((element) => Math.ceil(naturalHeight(element))));
+      picker.style.setProperty("--fleet-resource-row-height", `${height}px`);
+      const list = resourceListRef.current;
+      if (list) {
+        let scrollArea = picker.parentElement;
+        while (scrollArea && !/(auto|scroll)/.test(getComputedStyle(scrollArea).overflowY)) scrollArea = scrollArea.parentElement;
+        const bottom = Math.min(window.innerHeight, scrollArea?.getBoundingClientRect().bottom ?? window.innerHeight);
+        const top = list.getBoundingClientRect().top + (scrollArea?.scrollTop ?? 0);
+        const footerHeight = picker.closest("form")?.querySelector("footer")?.getBoundingClientRect().height ?? 58;
+        // Leave room for the section padding, the gap and the form's bottom padding.
+        picker.style.setProperty("--fleet-resource-available-height", `${Math.max(0, bottom - top - footerHeight - 40)}px`);
+      }
+    };
+    const observer = new ResizeObserver(measure);
+    // Observe intrinsic content so the shared height can also shrink after a resize.
+    elements.forEach((element) => Array.from(element.children).forEach((child) => observer.observe(child)));
+    window.addEventListener("resize", measure);
+    measure();
+    return () => {
+      observer.disconnect();
+      window.removeEventListener("resize", measure);
+    };
+  }, [data.gpuGroups]);
+
+  if (!activeGroup) return <p className="fleet:rounded-lg fleet:border fleet:border-dashed fleet:border-border fleet:px-4 fleet:py-8 fleet:text-center fleet:text-sm fleet:text-muted-foreground">当前站点未返回可用的 GPU 资源组。</p>;
+
+  return <div ref={pickerRef} className="fleet-resource-picker fleet:space-y-3">
+    <p role="status" className="fleet:text-xs fleet:text-muted-foreground">共 <strong className="fleet:font-medium fleet:tabular-nums fleet:text-foreground">{sortedGroups.length}</strong> 种显卡 · 已选 <strong className="fleet:font-medium fleet:tabular-nums fleet:text-foreground">{rows.length}</strong> 种</p>
+    <p id={scrollHintId} className="fleet:sr-only">显卡列表支持滚轮、触控板和键盘滚动，悬停显卡可预览推荐配方。</p>
+    <div className="fleet-resource-columns fleet:grid fleet:items-start fleet:gap-4 fleet:lg:grid-cols-2">
+      <div className="fleet-resource-list-frame" data-above={scrollEdges.above} data-below={scrollEdges.below} data-scrolling={scrolling}>
+      <div ref={resourceListRef} className="fleet-resource-list fleet:space-y-2" role="region" aria-label="GPU 资源组" aria-describedby={scrollHintId} tabIndex={0} onScroll={onResourceScroll}>
+        {sortedGroups.map((group) => {
+          const groupRecipes = matchingRecipes(model, group);
+          const isActive = activeGroup.id === group.id;
+          const problem = rows.find((item) => item.group.id === group.id)?.range.error;
+          const selected = groups[group.id];
+          const disabled = !groupRecipes.length;
+          return <button key={group.id} type="button" data-resource-row
+            aria-label={`选择 ${group.product}`} aria-pressed={!!selected} aria-disabled={disabled}
+            onMouseEnter={() => schedulePreview(group.id)} onMouseLeave={cancelHover}
+            onFocus={(event) => { if (event.currentTarget.matches(":focus-visible")) requestPreview(group.id); }}
+            onClick={() => {
+              if (disabled) return;
+              requestPreview(group.id);
+              onChange(group.id, selected ? undefined : recipeDefaults(groupRecipes[0]));
+            }}
+            className={`fleet:flex fleet:w-full fleet:items-start fleet:gap-3 fleet:rounded-lg fleet:border fleet:px-3 fleet:py-2.5 fleet:text-left fleet:focus-visible:outline-2 fleet:focus-visible:outline-ring ${selected ? "fleet:border-primary fleet:bg-primary/5" : isActive ? "fleet:border-primary/50 fleet:bg-muted/45" : "fleet:border-border fleet:bg-card"} ${disabled ? "fleet:cursor-not-allowed fleet:text-muted-foreground" : "fleet:cursor-pointer fleet:hover:bg-muted/45"}`}>
+            <span aria-hidden className={`fleet:mt-1 fleet:flex fleet:size-4 fleet:shrink-0 fleet:items-center fleet:justify-center fleet:rounded fleet:border ${selected ? "fleet:border-primary fleet:bg-primary fleet:text-primary-foreground" : disabled ? "fleet:border-input fleet:bg-muted" : "fleet:border-input fleet:bg-background"}`}>
+              {selected && <Check className="fleet:size-3.5" />}
+            </span>
+            <span className="fleet:min-w-0 fleet:flex-1">
+              <span className="fleet-resource-title fleet:block fleet:break-words">{group.product}</span>
+              <span className="fleet-resource-subtitle fleet:flex fleet:flex-wrap fleet:items-center fleet:gap-x-1 fleet:gap-y-1 fleet:text-muted-foreground">
+                <span>{group.totalCards} 卡{group.freeCards === undefined ? " · 空闲未知" : ` · ${group.freeCards} 卡空闲`} ·</span>
+                {selected ? <>
+                  <span>已选配方：{selected.recipe.engine || "引擎未标注"} · {selected.recipe.nodes} 节点 · {selected.recipe.nodes * selected.recipe.gpusPerNode} 卡</span>
+                  <RecipeBadges model={model} recipe={selected.recipe} />
+                </> : <span>{disabled ? "无兼容配方" : `${groupRecipes.length} 个配方`}</span>}
+              </span>
+              {problem && !isActive && <span className="fleet:mt-1 fleet:block fleet:text-xs fleet:text-destructive">{problem}</span>}
+            </span>
+          </button>;
+        })}
+      </div>
+      <div aria-hidden className="fleet-resource-scroll-edge fleet-resource-scroll-edge-top"><ChevronUp className="fleet:size-3.5" /></div>
+      <div aria-hidden className="fleet-resource-scroll-edge fleet-resource-scroll-edge-bottom"><ChevronDown className="fleet:size-3.5" /></div>
+      </div>
+      <div ref={previewFrameRef} className="fleet-resource-preview fleet:min-w-0" data-phase={phase} data-empty={!recipes.length} style={{ height: lockedHeight }}>
+      <SectionCard padded={false} contentClassName="fleet:p-4" className="fleet-resource-detail fleet:min-w-0" title={
+        <span className="fleet:block fleet:min-w-0">
+          <span className="fleet-resource-title fleet:flex fleet:items-center fleet:justify-between fleet:gap-3">
+            <span>选择部署配方</span>
+            {selectedChoice && <Badge variant="info">已选择</Badge>}
+          </span>
+          <span className="fleet-resource-subtitle fleet:flex fleet:flex-wrap fleet:gap-x-3 fleet:text-muted-foreground">
+            <span className="fleet:min-w-0 fleet:break-words">模型：{model.label}</span>
+            <span className="fleet:min-w-0 fleet:break-words">显卡：{activeGroup.product}</span>
+          </span>
+        </span>
+      }>
+        <div className="fleet-resource-preview-motion" data-phase={phase} inert={phase !== "idle"}>
+        {!recipes.length ? <p className="fleet:py-6 fleet:text-center fleet:text-sm fleet:text-muted-foreground">此模型在该资源组没有兼容配方。</p> : <div className="fleet:grid fleet:gap-4">
+          <Select value={choice?.recipe.id ?? null} onValueChange={(value) => {
+            const recipe = recipes.find((item) => item.id === value);
+            if (recipe && recipe.id !== choice?.recipe.id) onChange(activeGroup.id, recipeDefaults(recipe));
+          }}>
+            <SelectTrigger id={recipeSelectId} aria-label="适用配方" aria-required="true" className="fleet:w-full fleet:whitespace-normal fleet:px-3 fleet:py-3 fleet:data-[size=default]:h-auto fleet:min-h-[4.25rem]">
+              <span className="fleet:flex fleet:min-w-0 fleet:flex-1 fleet:flex-col fleet:gap-1.5 fleet:text-left">
+                <span className="fleet:text-xs fleet:font-normal fleet:leading-4 fleet:text-muted-foreground">适用配方</span>
+                {choice ? <RecipeSummary model={model} recipe={choice.recipe} showName={false} /> : <span>选择兼容配方</span>}
+              </span>
+            </SelectTrigger>
+            <SelectContent>
+              {recipes.map((recipe) => <SelectItem key={recipe.id} value={recipe.id}>
+                <RecipeSummary model={model} recipe={recipe.id === choice?.recipe.id ? choice.recipe : recipe} />
+              </SelectItem>)}
+            </SelectContent>
+          </Select>
+          {choice && <>
+            <div className="fleet:grid fleet:gap-4">
+              <RecipeSetting title="GPU卡数" label="自动扩缩容" checked={!!choice.autoscale} disabled={choice.resolvingVersion}
+                hint="默认按配方推荐卡数部署。开启自动扩缩容后，可设置最少和最多 GPU 卡数。"
+                onChange={(autoscale) => {
+                  const cards = choice.recipe.nodes * choice.recipe.gpusPerNode;
+                  onChange(activeGroup.id, { ...choice, autoscale, minCards: autoscale ? choice.minCards : cards,
+                    maxCards: autoscale ? Math.max(choice.maxCards, choice.minCards + cards) : cards });
+                }}>
+                <div className="fleet:grid fleet:transition-[grid-template-columns] fleet:duration-300 fleet:ease-in-out fleet:motion-reduce:transition-none"
+                  style={{ gridTemplateColumns: choice.autoscale ? "minmax(0, 1fr) minmax(0, 1fr)" : "minmax(0, 1fr) minmax(0, 0fr)" }}>
+                  <GpuCardInput label={choice.autoscale ? "最少 GPU 卡数" : "GPU 卡数"} rangeLabel={choice.autoscale ? "最少" : undefined} min={choice.recipe.gpusPerNode * choice.recipe.nodes} max={choice.autoscale ? choice.maxCards - choice.recipe.gpusPerNode * choice.recipe.nodes : undefined} step={choice.recipe.gpusPerNode * choice.recipe.nodes} value={choice.minCards} disabled={choice.resolvingVersion} onChange={(minCards) => onChange(activeGroup.id, { ...choice, minCards, maxCards: choice.autoscale ? choice.maxCards : minCards })} />
+                  <div className="fleet:min-w-0 fleet:overflow-hidden fleet:transition-opacity fleet:duration-300 fleet:motion-reduce:transition-none" style={{ opacity: choice.autoscale ? 1 : 0 }} inert={!choice.autoscale} aria-hidden={!choice.autoscale}>
+                    <div className="fleet:border-l fleet:border-border fleet:pl-3"><GpuCardInput label="最多 GPU 卡数" rangeLabel="最多" min={choice.minCards + choice.recipe.gpusPerNode * choice.recipe.nodes} step={choice.recipe.gpusPerNode * choice.recipe.nodes} value={choice.maxCards} disabled={choice.resolvingVersion || !choice.autoscale} onChange={(maxCards) => onChange(activeGroup.id, { ...choice, maxCards })} /></div>
+                  </div>
+                </div>
+              </RecipeSetting>
+              <RecipeVersionField key={`${activeGroup.id}:${choice.recipe.id}`} api={api} model={model} recipe={choice.recipe} latestVersion={recipes.find(({ id }) => id === choice.recipe.id)?.version} resolving={!!choice.resolvingVersion}
+                latest={!choice.manualVersion} onChange={(version) => onVersion(activeGroup, choice, version)}
+                onLatestChange={(latest) => {
+                  const recipe = recipes.find(({ id }) => id === choice.recipe.id)!;
+                  const changedUnits = recipe.nodes !== choice.recipe.nodes || recipe.gpusPerNode !== choice.recipe.gpusPerNode;
+                  onChange(activeGroup.id, latest
+                    ? { ...(changedUnits ? recipeDefaults(recipe) : choice), recipe, manualVersion: false }
+                    : { ...choice, manualVersion: true });
+                }} />
+            </div>
+            {row?.range.error && <p role="alert" className="fleet:text-xs fleet:text-destructive">{row.range.error}</p>}
+          </>}
+        </div>}
+        </div>
+      </SectionCard>
+      </div>
+    </div>
+  </div>;
+}
+
+function memberProperties(member: MemberPreview, recovery = false) {
+  const weightPath = planWeightPath(member.plan);
+  return [
+    { label: "硬件", value: member.device },
+    { label: "配方", value: member.variant },
+    { label: "配方版本", value: member.version ?? "—" },
+    { label: "Chart", value: member.chart ?? "—" },
+    { label: "部署方式", value: member.applyWith === "llmsvc" ? "LLMService" : "Helm" },
+    ...(weightPath ? [{ label: "模型权重目录", wide: true, value: <code className={recovery ? "fleet:break-all" : "fleet:break-all fleet:text-xs"}>{weightPath}</code> }] : []),
+    ...(recovery && member.diff.exists ? [{ label: "预期修订", value: member.diff.revision }] : []),
+  ];
+}
+
+function MemberWarnings({ member }: { member: MemberPreview }) {
+  return member.warnings.length > 0 ? <ul className="fleet:list-inside fleet:list-disc fleet:space-y-1 fleet:text-xs fleet:text-warning">{member.warnings.map((warning, index) => <li key={index}>{warning}</li>)}</ul> : null;
+}
+
+function MemberPlan({ member }: { member: MemberPreview }) {
+  const [showPlan, setShowPlan] = useState(false);
+  const [showDiff, setShowDiff] = useState(true);
+  const detailsId = useId();
+  const replicas = countRange(member.minReplicas, member.maxReplicas);
+  return <SectionCard title={`${member.namespace}/${member.release}`} actions={<Badge variant="outline">{replicas} 个推理实例</Badge>}>
+    <div className="fleet:min-w-0 fleet:space-y-3">
+      <PropertyList variant="cell" items={memberProperties(member, true)} />
+      <MemberWarnings member={member} />
+      <div className="fleet:flex fleet:flex-wrap fleet:gap-2">
+        <Button type="button" size="sm" variant="outline" aria-expanded={showPlan} aria-controls={`${detailsId}-plan`} onClick={() => setShowPlan((open) => !open)}>查看 Plan</Button>
+        <Button type="button" size="sm" variant="outline" aria-expanded={showDiff} aria-controls={`${detailsId}-diff`} onClick={() => setShowDiff((open) => !open)}><GitCompare aria-hidden className="fleet:size-4" />查看 Diff</Button>
+      </div>
+      <div id={`${detailsId}-plan`} hidden={!showPlan}>
+        {showPlan && <CodeBlock language="json" value={JSON.stringify(member.plan, null, 2)} maxHeight="20rem" lineNumbers />}
+      </div>
+      <div id={`${detailsId}-diff`} hidden={!showDiff}>
+        {showDiff && (member.diff.output ? <CodeBlock language="plaintext" value={member.diff.output} maxHeight="20rem" lineNumbers />
+          : <p className="fleet:text-sm fleet:text-muted-foreground">Swiss 返回的 Diff 为空。</p>)}
+      </div>
+    </div>
+  </SectionCard>;
+}
+
+function DeploymentPreview({ preview, rows, model, loading, error, onRetry, onEditResources, onSave }: {
+  preview?: Preview;
+  rows: SelectionRow[];
+  model?: WizardModel;
+  loading: boolean;
+  error: string;
+  onRetry: () => void;
+  onEditResources: () => void;
+  onSave: (member: MemberPreview, text: string) => Promise<void>;
+}) {
+  const [open, setOpen] = useState(false);
+  const [selectedId, setSelectedId] = useState<string>();
+  const [tab, setTab] = useState("yaml");
+  const [expanded, setExpanded] = useState(false);
+  const [draft, setDraft] = useState<string>();
+  const [saving, setSaving] = useState(false);
+  const [saveError, setSaveError] = useState("");
+  const [saved, setSaved] = useState(false);
+  const selectedIndex = Math.max(0, preview?.members.findIndex(({ id }) => id === selectedId) ?? 0);
+  const member = preview?.members[selectedIndex];
+  const minCards = rows.reduce((total, { selection }) => total + selection.minCards, 0);
+  const maxCards = rows.reduce((total, { selection }) => total + selection.maxCards, 0);
+  const cardRange = (min: number, max: number) => min === max ? String(min) : `${min} ～ ${max}`;
+  const yamlText = member ? stringifyYAML(planValues(member.plan), { lineWidth: 0 }) : "";
+  const savingRef = useRef(false);
+
+  const cancelEdit = () => { setDraft(undefined); setSaveError(""); };
+  const save = async () => {
+    if (!member || draft === undefined || savingRef.current) return;
+    savingRef.current = true;
+    setSaving(true);
+    setSaveError("");
+    try {
+      await onSave(member, draft);
+      setDraft(undefined);
+      setSaved(true);
+    } catch (error) {
+      setSaveError(errorMessage(error));
+    } finally {
+      savingRef.current = false;
+      setSaving(false);
+    }
+  };
+
+  return <Sheet open={open} onOpenChange={(next) => {
+    if (savingRef.current) return;
+    if (!next) cancelEdit();
+    setOpen(next);
+  }} dirty={draft !== undefined && draft !== yamlText} onDiscard={cancelEdit}>
+    <section aria-label="推理实例预览" aria-busy={loading} className="fleet-resource-review fleet:min-h-56 fleet:min-w-0 fleet:overflow-hidden fleet:rounded-xl fleet:border fleet:border-border fleet:bg-card">
+      <header className="fleet:flex fleet:items-center fleet:justify-between fleet:gap-2 fleet:border-b fleet:border-border fleet:px-4 fleet:py-3">
+        <div className="fleet:flex fleet:min-w-0 fleet:items-center fleet:gap-2">
+          <h3 className="fleet:flex fleet:shrink-0 fleet:items-center fleet:gap-2 fleet:text-sm fleet:font-medium">推理实例预览{loading && <Spinner className="fleet:size-4" />}</h3>
+          <span role="status" className="fleet:truncate fleet:text-xs fleet:text-muted-foreground">{loading ? "正在生成…" : `${rows.length} 个成员 · 共计 ${cardRange(minCards, maxCards)} 卡`}</span>
+        </div>
+        <Button type="button" size="sm" variant="ghost" className="fleet:-my-1 fleet:shrink-0" onClick={onEditResources}><Pencil aria-hidden className="fleet:size-3.5" />调整部署配方</Button>
+      </header>
+      <div className="fleet:space-y-2 fleet:p-3">
+        {error && <ErrorNotice onRetry={onRetry}>{error}</ErrorNotice>}
+        <ul className="fleet:space-y-2">{rows.map(({ selection, group, recipe, range }, index) => {
+          const item = preview?.members[index];
+          const minReplicas = item?.minReplicas ?? range.minReplicas;
+          const maxReplicas = item?.maxReplicas ?? range.maxReplicas;
+          const scaling = minReplicas !== maxReplicas;
+          return <li key={group.id} className="fleet:flex fleet:min-w-0 fleet:flex-col fleet:gap-1.5 fleet:rounded-lg fleet:border fleet:border-border fleet:bg-card fleet:p-3">
+            <div className="fleet:flex fleet:items-center fleet:justify-between fleet:gap-3">
+              <h4 className="fleet:min-w-0 fleet:break-words fleet:text-sm fleet:font-semibold fleet:[overflow-wrap:anywhere]">{item?.release ?? (loading ? "正在生成推理实例名称…" : "等待生成推理实例名称")}</h4>
+              {item && <SheetTrigger render={<Button type="button" size="icon-sm" variant="ghost" className="fleet:shrink-0 fleet:text-primary" title="查看 YAML" aria-label={`查看 ${item.release} 的 YAML`} />} onClick={() => {
+                setSelectedId(item.id);
+                setTab("yaml");
+                setExpanded(false);
+                setSaved(false);
+              }}><Eye aria-hidden className="fleet:size-4" /></SheetTrigger>}
+            </div>
+            <ReviewProperties compact items={[
+              { label: "显卡型号", value: item?.device ?? group.product },
+              { label: "配方", value: <span className="fleet:flex fleet:flex-wrap fleet:items-center fleet:gap-2">
+                <span>{model?.label ?? model?.name ?? "—"}</span>
+                <ReviewRecipeBadges model={model} recipe={recipe} />
+              </span> },
+              { label: "实例数量", value: `${cardRange(minReplicas, maxReplicas)}${scaling ? "（自动扩缩）" : ""}` },
+              { label: "显卡数量", value: cardRange(selection.minCards, selection.maxCards) },
+            ]} />
+          </li>;
+        })}</ul>
+        {preview?.members.some((item) => item.warnings.length > 0) && <Alert variant="warning"><AlertDescription className="fleet:space-y-1">{preview.members.flatMap((item) => item.warnings.map((warning, index) => <p key={`${item.id}-${index}`}>{preview.members.length > 1 ? `${item.release}：` : ""}{warning}</p>))}</AlertDescription></Alert>}
+      </div>
+    </section>
+    {/* Plan / Diff need room for unwrapped code; allow widening without leaving the preview. */}
+    <SheetContent side="right" size="auto" className="fleet:gap-0" style={{ width: expanded ? "min(100vw, max(900px, 75vw))" : "min(100vw, max(600px, 40vw))", maxWidth: "100vw" }} aria-describedby={undefined}>
+      {member && preview && <>
+        <SheetHeader className="fleet:shrink-0 fleet:border-b fleet:border-border">
+          <SheetTitle>部署详情</SheetTitle>
+          <p className="fleet:mt-1 fleet:break-all fleet:text-sm fleet:font-medium">{member.namespace}/{member.release}</p>
+          <p className="fleet:mt-1 fleet:text-xs fleet:text-muted-foreground">{member.device} · {countRange(member.minReplicas, member.maxReplicas)} 个推理实例</p>
+          <div className="fleet:mt-3 fleet:flex fleet:flex-wrap fleet:items-center fleet:justify-between fleet:gap-2">
+            <div className="fleet:flex fleet:items-center fleet:gap-2">
+              <Button type="button" size="icon-sm" variant="ghost" title="上一个成员" aria-label="上一个成员" disabled={selectedIndex === 0 || draft !== undefined || saving} onClick={() => { setSelectedId(preview.members[selectedIndex - 1].id); setSaved(false); }}><ChevronLeft aria-hidden className="fleet:size-4" /></Button>
+              <span className="fleet:text-xs fleet:tabular-nums fleet:text-muted-foreground">{selectedIndex + 1} / {preview.members.length}</span>
+              <Button type="button" size="icon-sm" variant="ghost" title="下一个成员" aria-label="下一个成员" disabled={selectedIndex === preview.members.length - 1 || draft !== undefined || saving} onClick={() => { setSelectedId(preview.members[selectedIndex + 1].id); setSaved(false); }}><ChevronRight aria-hidden className="fleet:size-4" /></Button>
+            </div>
+            <Button type="button" size="icon-sm" variant="ghost" title={expanded ? "还原宽度" : "放大查看"} aria-label={expanded ? "还原抽屉宽度" : "放大抽屉"} onClick={() => setExpanded((value) => !value)}>{expanded ? <Minimize2 aria-hidden className="fleet:size-4" /> : <Maximize2 aria-hidden className="fleet:size-4" />}</Button>
+          </div>
+        </SheetHeader>
+        <Tabs value={tab} onValueChange={setTab} className="fleet:min-h-0 fleet:flex-1 fleet:flex-col fleet:gap-0 fleet:overflow-hidden">
+          <div className="fleet:shrink-0 fleet:border-b fleet:border-border fleet:px-4 fleet:pt-2"><PanelTabs items={[{ value: "config", label: "部署配置" }, { value: "yaml", label: "YAML" }, { value: "diff", label: "Diff" }]} /></div>
+          <SheetBody key={member.id} className={tab === "yaml" ? "fleet:flex fleet:min-h-0 fleet:flex-col fleet:gap-3 fleet:overflow-hidden fleet:p-4" : "fleet:space-y-4 fleet:p-4"}>
+            <MemberWarnings member={member} />
+            <TabsContent value="config"><ReviewProperties items={memberProperties(member)} /></TabsContent>
+            <TabsContent value="yaml" className="fleet-deployment-yaml fleet:flex fleet:min-h-0 fleet:flex-col fleet:gap-3 fleet:overflow-hidden">
+              {saveError && <ErrorNotice>{saveError}</ErrorNotice>}
+              {saved && <p role="status" className="fleet:text-xs fleet:text-success">已保存，部署配置和 Diff 已更新。</p>}
+              <YamlEditor value={draft ?? yamlText} readOnly={draft === undefined} onChange={setDraft} onSave={() => void save()} disabled={saving} />
+            </TabsContent>
+            <TabsContent value="diff">{member.diff.output ? <CodeBlock language="plaintext" value={member.diff.output} maxHeight="none" lineNumbers /> : <p className="fleet:text-sm fleet:text-muted-foreground">Swiss 返回的 Diff 为空。</p>}</TabsContent>
+          </SheetBody>
+          {tab === "yaml" && <SheetFooter className="fleet:shrink-0 fleet:flex-row fleet:flex-wrap fleet:items-center fleet:justify-between fleet:gap-2 fleet:border-t fleet:border-border fleet:bg-background">
+            <p className="fleet:text-xs fleet:text-muted-foreground">{draft !== undefined ? "保存后更新部署预览，创建时使用修改后的配置。" : "此成员创建时使用的部署配置。"}</p>
+            <div className="fleet:flex fleet:items-center fleet:gap-2">
+              {draft === undefined ? <Button type="button" size="sm" variant="outline" onClick={() => { setDraft(yamlText); setSaved(false); }}><Pencil aria-hidden className="fleet:size-3.5" />编辑 YAML</Button> : <>
+                <Button type="button" size="sm" variant="outline" disabled={saving} onClick={cancelEdit}>取消</Button>
+                <Button type="button" size="sm" disabled={saving} onClick={() => void save()}>{saving ? <Spinner className="fleet:size-3.5" /> : <Save aria-hidden className="fleet:size-3.5" />}{saving ? "正在保存…" : "保存并提交"}</Button>
+              </>}
+            </div>
+          </SheetFooter>}
+        </Tabs>
+      </>}
+    </SheetContent>
+  </Sheet>;
+}
+
+function ExecutionProgress({ execution, running, onRetry, onRestart, onBack, persistenceError, canRun, reading }: {
+  execution: Execution;
+  running: boolean;
+  onRetry: () => void;
+  onRestart: () => void;
+  onBack: () => void;
+  persistenceError: string;
+  canRun: boolean;
+  reading: boolean;
+}) {
+  const completed = execution.phase === "complete";
+  const publishing = execution.phase === "publishing";
+  return <div className="fleet:mx-auto fleet:w-full fleet:max-w-5xl fleet:space-y-4 fleet:p-4 fleet:md:p-6">
+    <section className="fleet:rounded-lg fleet:border fleet:border-border fleet:bg-card fleet:p-5" aria-live="polite">
+      <div className="fleet:flex fleet:flex-wrap fleet:items-center fleet:justify-between fleet:gap-2">
+        <div>
+          <h2 className="fleet:break-words fleet:text-base fleet:font-semibold">{execution.preview.input.modelName}</h2>
+        </div>
+        {completed ? <Badge variant="success">Fleet 已创建</Badge> : <Badge variant={execution.phase === "failed" ? "warning" : "info"}>{publishing ? "正在创建 Fleet" : execution.phase === "failed" ? "创建待继续" : running ? "正在安装成员" : "可以继续安装"}</Badge>}
+      </div>
+      <ul className="fleet:mt-4 fleet:divide-y fleet:divide-border fleet:border-t fleet:border-border">
+        {execution.preview.members.map((member) => {
+          const status = execution.members.find(({ id }) => id === member.id);
+          const phase = status?.phase ?? "pending";
+          return <li key={member.id} className="fleet:flex fleet:flex-wrap fleet:items-start fleet:justify-between fleet:gap-2 fleet:py-3">
+            <div className="fleet:min-w-0">
+              <p className="fleet:break-words fleet:text-sm fleet:font-medium">{member.release}</p>
+              <p className="fleet:mt-1 fleet:break-words fleet:text-xs fleet:text-muted-foreground">{member.namespace} · {member.device} · {member.variant}{member.version && ` ${member.version}`}</p>
+              {status?.error && <p className="fleet:mt-1 fleet:break-words fleet:text-xs fleet:text-destructive">{status.error}</p>}
+            </div>
+            <Badge variant={phase === "ready" ? "success" : phase === "failed" ? "destructive" : "outline"}>{messages[phase]}</Badge>
+          </li>;
+        })}
+      </ul>
+      {completed && <p className="fleet:border-t fleet:border-border fleet:pt-3 fleet:text-sm fleet:text-muted-foreground">返回列表查看网关同步情况，并通过“调用示例”获取访问地址和请求示例。</p>}
+    </section>
+    {execution.error && <ErrorNotice>{execution.error}</ErrorNotice>}
+    {persistenceError && <ErrorNotice>{persistenceError}</ErrorNotice>}
+    {execution.recovery && <FormSection title="确认成员恢复">
+      <div className="fleet:space-y-3">
+        <p className="fleet:text-sm fleet:text-muted-foreground">{execution.recovery.reason}</p>
+        <MemberPlan key={`${execution.recovery.member.planHash}:${execution.recovery.member.diff.revision}`} member={execution.recovery.member} />
+      </div>
+    </FormSection>}
+    <div className="fleet:flex fleet:flex-wrap fleet:justify-end fleet:gap-2">
+      {completed ? <p role="status" className="fleet:text-sm fleet:text-muted-foreground">正在返回聚合列表…</p> : <>
+        <Button type="button" variant="outline" disabled={running} onClick={onRestart}>
+          重新开始新建
+          <Tooltip>
+            <TooltipTrigger render={<span className="fleet:inline-flex" aria-label="重新开始说明" />}>
+              <CircleHelp className="fleet:size-3.5" />
+            </TooltipTrigger>
+            <TooltipContent>重新开始会清除本地创建进度，已部署的成员服务会保留。</TooltipContent>
+          </Tooltip>
+        </Button>
+        <Button type="button" variant="outline" disabled={running} onClick={onBack}>返回聚合列表</Button>
+        <Button type="button" disabled={reading || running || !canRun} onClick={onRetry}>{reading ? "正在核对站点…" : running ? "正在核对创建状态…" : execution.recovery
+          ? execution.recovery.action === "apply" ? "确认差异并恢复成员" : "确认差异并安装成员"
+          : execution.members.every((member) => member.phase === "ready") ? "重试 Fleet 发布" : "检查状态并继续"}</Button>
+      </>}
+    </div>
+  </div>;
+}
+
+type QuickCreateProps = {
+  api: FleetApi;
+  actor: OperationActor;
+  canCreate: boolean;
+  onBack: (targetId?: string) => void;
+  onComplete: (targetId?: string) => void;
+  recoveryKey: string;
+};
+
+export function QuickCreate(props: QuickCreateProps) {
+  const [attempt, setAttempt] = useState(0);
+  return <QuickCreateWizard key={attempt} {...props} onRestart={() => setAttempt((value) => value + 1)} />;
+}
+
+function QuickCreateWizard({ api, actor, canCreate, onBack, onComplete, recoveryKey, onRestart }: QuickCreateProps & { onRestart: () => void }) {
+  const [site, setSite] = useState<Awaited<ReturnType<FleetApi["loadWizard"]>>>();
+  const [inventory, setInventory] = useState<GpuGroup[]>();
+  const [inventoryError, setInventoryError] = useState("");
+  const [inventoryReload, setInventoryReload] = useState(0);
+  const [weightDefaults, setWeightDefaults] = useState<{ recipeKey: string; paths: string[] }>();
+  const [recoveryContext, setRecoveryContext] = useState<SiteContext>();
+  const [recoveryApi, setRecoveryApi] = useState<FleetApi>();
+  const [reading, setReading] = useState(true);
+  const [loadError, setLoadError] = useState("");
+  const [reload, setReload] = useState(0);
+  const [step, setStep] = useState<Step>(0);
+  const [selected, setSelected] = useState<WizardModel>();
+  const [groups, setGroups] = useState<Record<string, GroupDraft>>({});
+  const [fields, setFields] = useState({ modelName: "", localPath: "" });
+  const [showMoreConfig, setShowMoreConfig] = useState(false);
+  const [preview, setPreview] = useState<Preview>();
+  const [previewing, setPreviewing] = useState(false);
+  const [previewError, setPreviewError] = useState("");
+  const [previewReload, setPreviewReload] = useState(0);
+  const previewActive = useRef(false);
+  const previewRequest = useRef(0);
+  const [saved] = useState(() => recoverExecution(recoveryKey, actor));
+  const [execution, setExecution] = useState(saved.execution);
+  const [working, setWorking] = useState(false);
+  const [problem, setProblem] = useState("");
+  const [persistenceError, setPersistenceError] = useState("");
+  const inFlight = useRef(false);
+  const operation = useRef<AbortController>(null);
+  const mounted = useRef(false);
+  const completedId = useRef<string>(undefined);
+  const modelNameEdited = useRef(false);
+  const versionRequests = useRef(new Map<string, symbol>());
+  const heading = useRef<HTMLHeadingElement>(null);
+  const modelPicker = useRef<ModelPickerNavigation>(null);
+  const modelScrollArea = useRef<HTMLElement>(null);
+  const previousStep = useRef(step);
+  const initializedResources = useRef<string>(undefined);
+  const selectedApi = site ? api : undefined;
+  const targetModel = site?.models.find((model) => model.id === selected?.id);
+  const models = site?.allowDeploy ? site.models : [];
+  const data = useMemo(() => site && inventory ? { ...site, gpuGroups: inventory } : undefined, [site, inventory]);
+  const rows = useMemo(() => data && targetModel ? selectedRows(data, targetModel, groups) : [], [data, targetModel, groups]);
+  const resolvingVersion = Object.values(groups).some((group) => group.resolvingVersion);
+  const context = saved.execution ? recoveryContext : site;
+  const contextError = context && execution ? executionContextError(execution, actor, context) : undefined;
+  const executionApi = saved.execution ? recoveryApi : selectedApi;
+  const canRun = canCreate && !!actor.username && !!executionApi && context?.allowDeploy === true && !contextError && !loadError && !reading;
+
+  const weightRecipes = JSON.stringify((rows.length ? rows.map(({ recipe }) => recipe) : targetModel?.variants.slice(0, 1) ?? [])
+    .map(({ id, version }) => ({ id, version })));
+  const defaultPaths = weightDefaults?.recipeKey === weightRecipes ? weightDefaults.paths : [];
+
+  useEffect(() => {
+    if (!canCreate || !actor.username || saved.error) return;
+    const controller = new AbortController();
+    setReading(true);
+    setLoadError("");
+    const load = (async () => {
+      if (saved.execution) {
+        const result = await api.loadRecoveryContext(controller.signal);
+        if (controller.signal.aborted) return;
+        const defaultTargetId = saved.execution.preview.targetId === undefined ? undefined
+          : (await api.loadTargets(controller.signal)).defaultTarget;
+        if (controller.signal.aborted) return;
+        const migrated = bindSingleBackend(saved.execution, actor, result, defaultTargetId);
+        setExecution(migrated);
+        setRecoveryApi(api);
+        setRecoveryContext(result);
+        return;
+      }
+      const result = await api.loadWizard(controller.signal);
+      if (!controller.signal.aborted) setSite(result);
+    })();
+    load.catch((error: unknown) => {
+      if (!controller.signal.aborted) setLoadError(errorMessage(error));
+    }).finally(() => {
+      if (!controller.signal.aborted) setReading(false);
+    });
+    return () => controller.abort();
+  }, [api, actor.username, canCreate, reload, saved.error, saved.execution]);
+
+  useEffect(() => {
+    if (!canCreate || !site?.allowDeploy || !selectedApi) return;
+    const controller = new AbortController();
+    selectedApi.loadGpuGroups(site.clusterName, controller.signal).then((result) => {
+      if (!controller.signal.aborted) setInventory(result);
+    }, (error: unknown) => {
+      if (!controller.signal.aborted) setInventoryError(errorMessage(error));
+    });
+    return () => controller.abort();
+  }, [selectedApi, canCreate, inventoryReload, site]);
+
+  useEffect(() => {
+    if (!selectedApi || !targetModel) return;
+    const controller = new AbortController();
+    const recipes: { id: string; version?: string }[] = JSON.parse(weightRecipes);
+    const distinctRecipes = new Map(recipes.map((recipe) => [`${recipe.id}/${recipe.version ?? ""}`, recipe]));
+    void Promise.allSettled([...distinctRecipes.values()].map(({ id, version }) =>
+      selectedApi.defaultWeightPath(targetModel.catalog, targetModel.name, id, version, controller.signal))).then((results) => {
+      if (!controller.signal.aborted) setWeightDefaults({ recipeKey: weightRecipes, paths: [...new Set(results.flatMap((result) =>
+        result.status === "fulfilled" && result.value ? [result.value] : []))] });
+    });
+    return () => controller.abort();
+  }, [selectedApi, targetModel, weightRecipes]);
+
+  useEffect(() => {
+    if (step !== 1 || !data || !targetModel || initializedResources.current === targetModel.id) return;
+    initializedResources.current = targetModel.id;
+    const group = sortedGpuGroups(targetModel, data.gpuGroups).find((group) => matchingRecipes(targetModel, group).length);
+    if (group) setGroups({ [group.id]: recipeDefaults(matchingRecipes(targetModel, group)[0]) });
+  }, [step, data, targetModel]);
+
+  useEffect(() => {
+    if (step !== previousStep.current) heading.current?.focus();
+    previousStep.current = step;
+  }, [step]);
+
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+      operation.current?.abort();
+      versionRequests.current.clear();
+    };
+  }, [actor.origin, actor.username, recoveryKey]);
+
+  useEffect(() => {
+    if (execution?.phase !== "complete" || completedId.current === execution.id) return;
+    completedId.current = execution.id;
+    try {
+      if (executionRecord(recoveryKey)?.id === execution.id) localStorage.removeItem(recoveryKey);
+    } catch { /* The persisted completion can be safely ignored on the next visit. */ }
+    onComplete(execution.preview.targetId);
+  }, [execution, onComplete, recoveryKey]);
+
+  useEffect(() => {
+    if (step !== 2 || execution || !canCreate || !actor.username || !data?.allowDeploy || !selectedApi || !targetModel || resolvingVersion) {
+      previewActive.current = false;
+      setPreviewing(false);
+      return;
+    }
+    const delay = previewActive.current ? 500 : 0;
+    previewActive.current = true;
+    const request = ++previewRequest.current;
+    const isCurrent = () => request === previewRequest.current;
+    setPreview(undefined);
+    setPreviewError("");
+    const modelName = fields.modelName.trim();
+    const invalid = rows.find(({ range }) => range.error);
+    if (!modelName || !rows.length || invalid) {
+      setPreviewing(false);
+      setPreviewError(!modelName ? "请填写服务名称。" : invalid ? `${invalid.group.product} · ${invalid.range.error}` : "请为至少一个 GPU 资源组选择配方。");
+      return;
+    }
+    setPreviewing(true);
+    const timer = setTimeout(() => {
+      void (async () => {
+        try {
+          const fleetName = modelName;
+          if (!isCurrent()) return;
+          const result = await previewCreation(selectedApi, data, {
+            fleetName, modelName, localPath: fields.localPath.trim(),
+            catalog: targetModel.catalog, model: targetModel.name,
+            members: rows.map(({ selection }) => selection),
+          });
+          if (isCurrent()) setPreview(result);
+        } catch (error) {
+          if (isCurrent()) setPreviewError(errorMessage(error));
+        } finally {
+          if (isCurrent()) setPreviewing(false);
+        }
+      })();
+    }, delay);
+    return () => {
+      clearTimeout(timer);
+      ++previewRequest.current;
+    };
+  }, [step, execution, canCreate, actor.username, data, selectedApi, targetModel, resolvingVersion, rows, fields.modelName, fields.localPath, previewReload]);
+
+  function goTo(next: Step) {
+    setProblem("");
+    setStep(next);
+  }
+
+  function chooseModel(model: WizardModel) {
+    if (selected?.id === model.id) return;
+    modelNameEdited.current = false;
+    versionRequests.current.clear();
+    initializedResources.current = undefined;
+    setSelected(model);
+    setWeightDefaults(undefined);
+    setGroups({});
+    setFields({ modelName: model.name, localPath: "" });
+    setShowMoreConfig(false);
+    setPreview(undefined);
+    setProblem("");
+  }
+
+  function editGroup(groupId: string, value?: GroupDraft) {
+    versionRequests.current.delete(groupId);
+    setGroups((current) => {
+      const next = { ...current };
+      if (value) next[groupId] = value;
+      else delete next[groupId];
+      return next;
+    });
+    setPreview(undefined);
+    setProblem("");
+  }
+
+  function selectVersion(group: GpuGroup, choice: GroupDraft, version: string) {
+    if (!selectedApi || !targetModel || version === choice.recipe.version) return;
+    editGroup(group.id, { ...choice, resolvingVersion: true });
+    const request = Symbol();
+    versionRequests.current.set(group.id, request);
+    selectedApi.recipeVersion(targetModel.catalog, targetModel.name, choice.recipe.id, version).then((recipe) => {
+      if (versionRequests.current.get(group.id) !== request) return;
+      const changedUnits = recipe.gpusPerNode !== choice.recipe.gpusPerNode || recipe.nodes !== choice.recipe.nodes;
+      editGroup(group.id, changedUnits ? { ...recipeDefaults(recipe), manualVersion: choice.manualVersion } : { ...choice, recipe, resolvingVersion: false });
+    }, (error: unknown) => {
+      if (versionRequests.current.get(group.id) !== request) return;
+      editGroup(group.id, choice);
+      setProblem(`${group.product} · 配方 ${version} 无法读取。${errorMessage(error)}`);
+    });
+  }
+
+  function setField(field: keyof typeof fields, value: string) {
+    if (fields[field] === value) return;
+    ++previewRequest.current;
+    if (field === "modelName") modelNameEdited.current = true;
+    setFields((previous) => ({ ...previous, [field]: value }));
+    setProblem("");
+    setPreview(undefined);
+  }
+
+  async function saveMemberYaml(member: MemberPreview, text: string) {
+    if (!selectedApi || inFlight.current) throw new Error("当前操作尚未完成，请稍后保存。");
+    inFlight.current = true;
+    setWorking(true);
+    try {
+      const updated = await saveDeploymentYaml(selectedApi, member, text);
+      if (mounted.current) setPreview((current) => current && ({
+        ...current, members: current.members.map((item) => item.id === member.id ? updated : item),
+      }));
+    } finally {
+      inFlight.current = false;
+      if (mounted.current) setWorking(false);
+    }
+  }
+
+  async function run(requested: Execution, approveRecovery = false) {
+    if (inFlight.current || !canRun || !executionApi) return;
+    inFlight.current = true;
+    const controller = new AbortController();
+    operation.current = controller;
+    setWorking(true);
+    setPersistenceError("");
+    let persisted: Execution | undefined;
+    const record = (next: Execution) => {
+      controller.signal.throwIfAborted();
+      try {
+        saveExecution(recoveryKey, next);
+      } catch (error) {
+        controller.abort();
+        if (mounted.current) setPersistenceError(`创建进度保存失败，后续请求已暂停。${errorMessage(error)}`);
+        throw error;
+      }
+      persisted = next;
+      setExecution(next);
+    };
+    const proceed = async () => {
+      controller.signal.throwIfAborted();
+      const stored = executionRecord(recoveryKey);
+      let current = stored?.id === requested.id ? stored : requested;
+      if (current.phase === "complete") { setExecution(current); return; }
+      const confirmed = approveRecovery && current.recovery && requested.recovery
+        && current.recovery.action === requested.recovery.action
+        && current.recovery.member.id === requested.recovery.member.id
+        && current.recovery.member.planHash === requested.recovery.member.planHash
+        && current.recovery.member.diff.revision === requested.recovery.member.diff.revision
+        && current.recovery.member.diff.output === requested.recovery.member.diff.output;
+      const latestContext = await executionApi.loadRecoveryContext(controller.signal);
+      controller.signal.throwIfAborted();
+      const defaultTargetId = current.preview.targetId === undefined ? undefined
+        : (await executionApi.loadTargets(controller.signal)).defaultTarget;
+      controller.signal.throwIfAborted();
+      current = bindSingleBackend(current, actor, latestContext, defaultTargetId);
+      const mismatch = executionContextError(current, actor, latestContext);
+      if (mismatch) throw new Error(mismatch);
+      if (!latestContext.allowDeploy) throw new Error("当前站点已禁用部署。");
+      record(current);
+      const result = await executeCreation(executionApi, current, record, controller.signal, !!confirmed);
+      if (!controller.signal.aborted && result !== persisted) record(result);
+    };
+    try {
+      if (navigator.locks) {
+        await navigator.locks.request(recoveryKey, { ifAvailable: true }, (lock) => {
+          if (!lock) throw new Error("另一个页面正在处理创建操作，待该页面结束后继续。");
+          return proceed();
+        });
+      } else await proceed();
+    } catch (error) {
+      if (mounted.current && !controller.signal.aborted) {
+        setPersistenceError(errorMessage(error));
+      }
+    } finally {
+      operation.current = null;
+      if (mounted.current) setWorking(false);
+      inFlight.current = false;
+    }
+  }
+
+  async function restart() {
+    if (inFlight.current || !execution) return;
+    inFlight.current = true;
+    setWorking(true);
+    setPersistenceError("");
+    const clear = () => {
+      const stored = executionRecord(recoveryKey);
+      if (stored && stored.id !== execution.id) {
+        throw new Error("本地创建记录已被其他操作更新，请重新打开向导。");
+      }
+      const warning = namespaceRestartWarning(stored ?? execution);
+      if (warning && !window.confirm(warning)) return;
+      localStorage.removeItem(recoveryKey);
+      onRestart();
+    };
+    try {
+      if (navigator.locks) {
+        await navigator.locks.request(recoveryKey, { ifAvailable: true }, (lock) => {
+          if (!lock) throw new Error("另一个页面正在处理创建操作，待该页面结束后再重新开始。");
+          clear();
+        });
+      } else clear();
+    } catch (error) {
+      if (mounted.current) setPersistenceError(errorMessage(error));
+    } finally {
+      if (mounted.current) setWorking(false);
+      inFlight.current = false;
+    }
+  }
+
+  async function submit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (inFlight.current || !canCreate || resolvingVersion) return;
+    if (step === 0) {
+      if (selected) goTo(1);
+      return;
+    }
+    if (!data?.allowDeploy || !selectedApi || !targetModel) return;
+    if (!rows.length) { setProblem("请为至少一个 GPU 资源组选择配方。"); return; }
+    const invalid = rows.find(({ range }) => range.error);
+    if (invalid) { setProblem(`${invalid.group.product} · ${invalid.range.error}`); return; }
+    if (step === 1) {
+      const servedNames = [...new Set(rows.map(({ recipe }) => recipe.servedName).filter(Boolean))];
+      if (!modelNameEdited.current && servedNames.length === 1 && servedNames[0]) {
+        const modelName = servedNames[0];
+        setFields((value) => ({ ...value, modelName }));
+      }
+      goTo(2);
+      return;
+    }
+    if (preview && !previewing) await run(startExecution(preview, actor));
+  }
+
+  const nextLabel = step === 0 ? "下一步：选择部署配方" : step === 1 ? "下一步：检查配置" : "创建模型服务";
+
+  const pinActions = step === 0 && !execution;
+
+  return <div className={`fleet:flex fleet:flex-col fleet:bg-surface-page ${pinActions ? "fleet:h-full fleet:min-h-0 fleet:overflow-hidden" : "fleet:min-h-full"}`}>
+    <PageBanner className="fleet:shrink-0 fleet:[&>div]:px-4 fleet:[&>div]:py-2" title="创建模型服务" icon={<Layers3 className="fleet:size-5" />} onBack={working ? undefined : () => onBack(execution?.preview.targetId ?? site?.targetId)} />
+    {!canCreate ? <div className="fleet:p-4"><ErrorNotice>当前账号没有创建模型服务的权限。</ErrorNotice></div>
+      : !actor.username ? <div className="fleet:p-4"><ErrorNotice>未能确认登录账号，请重新登录 Console。</ErrorNotice></div>
+      : saved.error ? <div className="fleet:p-4"><ErrorNotice>{saved.error}</ErrorNotice></div>
+      : execution ? <>
+        {(loadError || contextError || context && !context.allowDeploy) && <div className="fleet:mx-auto fleet:w-full fleet:max-w-5xl fleet:px-4 fleet:pt-4"><ErrorNotice onRetry={loadError ? () => setReload((value) => value + 1) : undefined}>{loadError || contextError || "当前站点已禁用部署。"}</ErrorNotice></div>}
+        <ExecutionProgress execution={execution} running={working} reading={reading} canRun={canRun} persistenceError={persistenceError} onBack={() => onBack(execution.preview.targetId)} onRetry={() => void run(execution, !!execution.recovery)} onRestart={() => void restart()} />
+      </>
+      : reading ? <Spinner size="lg" className="fleet:size-12 fleet:shrink-0" wrapperClassName="fleet:min-h-0 fleet:flex-1 fleet:gap-4 fleet:p-5 fleet:text-center" text="正在读取站点和模型目录…" />
+      : loadError || !site?.allowDeploy ? <div className="fleet:p-4"><ErrorNotice onRetry={() => setReload((value) => value + 1)}>
+        {loadError || "当前站点未开放推理部署。"}
+      </ErrorNotice></div>
+      : <form className="fleet-creation-form fleet:flex fleet:min-h-0 fleet:w-full fleet:flex-1 fleet:flex-col" noValidate onSubmit={(event) => void submit(event)}>
+        <div className={`fleet:w-full fleet:flex-1 fleet:p-4 ${pinActions ? "fleet:flex fleet:min-h-0 fleet:flex-col fleet:gap-3" : step === 2 ? "fleet:mx-auto fleet:flex fleet:max-w-[1440px] fleet:flex-col fleet:gap-5 fleet:lg:p-6" : "fleet:space-y-3"}`}>
+        <Stepper step={step} model={targetModel} rows={rows} onChange={(next) => { if (!working) goTo(next); }} />
+        <div className={pinActions ? "fleet:relative fleet:min-h-0 fleet:flex-1" : undefined}>
+        <section ref={modelScrollArea} className={`fleet:min-w-0 ${step === 2 ? "fleet:space-y-4" : "fleet:space-y-3 fleet:rounded-lg fleet:border fleet:border-border fleet:bg-card fleet:p-3"} ${pinActions ? "fleet:h-full fleet:overflow-y-auto fleet:pb-14" : ""}`}>
+          <h2 ref={heading} tabIndex={-1} className={step === 1 ? "fleet:text-base fleet:font-semibold fleet:outline-none" : "fleet:sr-only"}>{steps[step]}</h2>
+          <fieldset disabled={working} className="fleet:min-w-0 fleet:space-y-4">
+            {step === 0 && <ModelPicker models={models} selected={selected?.id} onSelect={chooseModel} navigationRef={modelPicker} />}
+            {step === 1 && <>
+              {inventoryError ? <ErrorNotice onRetry={() => {
+                setInventoryError("");
+                setInventoryReload((value) => value + 1);
+              }}>{inventoryError}</ErrorNotice>
+                : data && targetModel && selectedApi ? <ResourcePicker api={selectedApi} data={data} model={targetModel} groups={groups} rows={rows} onChange={editGroup} onVersion={selectVersion} />
+                : site && <p role="status" className="fleet:flex fleet:items-center fleet:gap-2 fleet:text-sm fleet:text-muted-foreground"><Spinner className="fleet:size-4" />正在读取 GPU 资源…</p>}
+            </>}
+          {step === 2 && <>
+            <DeploymentReview model={targetModel} site={site} fields={fields} onFieldChange={setField}
+              showMoreConfig={showMoreConfig} onMoreConfigChange={setShowMoreConfig} defaultPaths={defaultPaths}
+              onEditModel={() => goTo(0)}>
+              <DeploymentPreview preview={preview} rows={rows} model={targetModel} loading={previewing} error={previewError}
+                onRetry={() => setPreviewReload((value) => value + 1)} onEditResources={() => goTo(1)} onSave={saveMemberYaml} />
+            </DeploymentReview>
+          </>}
+          </fieldset>
+          {(problem || persistenceError) && <ErrorNotice>{problem || persistenceError}</ErrorNotice>}
+        </section>
+        {step === 0 && <Button type="button" variant="outline" size="icon" title="回到顶部" aria-label="回到顶部"
+          className="fleet:absolute fleet:right-4 fleet:bottom-3 fleet:rounded-full fleet:shadow-sm"
+          onClick={() => modelScrollArea.current?.scrollTo({ top: 0, behavior: "smooth" })}>
+          <ArrowUpToLine aria-hidden className="fleet:size-4" />
+        </Button>}
+        </div>
+        </div>
+        <footer className="fleet:sticky fleet:bottom-0 fleet:z-10 fleet:m-0 fleet:flex fleet:shrink-0 fleet:flex-wrap fleet:items-center fleet:justify-between fleet:gap-2 fleet:border-t fleet:border-border fleet:bg-card fleet:p-3 fleet:shadow-sm">
+          {step === 0 ? <div className="fleet:flex fleet:min-w-0 fleet:flex-1 fleet:items-center fleet:gap-1 fleet:text-sm">
+            <span aria-live="polite" className="fleet:truncate" title={selected?.label}>
+              <span className="fleet:text-muted-foreground">已选中：</span>{selected?.label ?? "未选择模型"}
+            </span>
+            <Button type="button" variant="ghost" size="icon-sm" title="定位已选模型" aria-label="定位已选模型" disabled={!selected || working}
+              onClick={() => modelPicker.current?.locateSelected()}><Pin aria-hidden className="fleet:size-4" /></Button>
+          </div> : <Button type="button" variant="outline" disabled={working} onClick={() => goTo((step - 1) as Step)}>上一步</Button>}
+          {step === 2 && <p role="status" className="fleet:min-w-0 fleet:flex-1 fleet:text-xs fleet:leading-5 fleet:text-muted-foreground">{preview ? `已生成 ${preview.members.length} 个成员的部署预览，可确认创建。` : previewError ? "请处理预览中的问题后继续。" : "预览就绪后即可确认创建。"}</p>}
+          <div className="fleet:ml-auto fleet:flex fleet:items-center fleet:gap-2">
+          {step === 0 && <Button type="button" variant="outline" disabled={working} onClick={() => onBack(site?.targetId)}>取消</Button>}
+          <Button type="submit" disabled={working || resolvingVersion || (step === 0 && !selected) || (step === 1 && !rows.length) || (step === 2 && (previewing || !preview))}>
+            {working ? <><Spinner className="fleet:size-4" />正在处理…</> : <>{nextLabel}{step < 2 && <ArrowRight aria-hidden className="fleet:size-4" />}</>}
+          </Button>
+          </div>
+        </footer>
+      </form>}
+  </div>;
+}

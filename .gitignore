@@ -1,0 +1,9 @@
+node_modules/
+frontend/
+dist/
+preview/dist/
+.vite/
+.DS_Store
+__pycache__/
+*.pyc
+/fleetd

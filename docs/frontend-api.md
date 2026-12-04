@@ -1,0 +1,419 @@
+# 模型服务：前端接口契约
+
+Fleet API 由 fleetd 提供，经 Console 动态插件代理访问。快速创建的成员部署依旧调用 Swiss。
+
+## 1. 范围与调用入口
+
+| 项目 | 约定 |
+| --- | --- |
+| 插件页面 | `/inference-fleets`；快速创建 `/inference-fleets/new`。 |
+| Fleet API | 插件后端接口。集合路径为 `/api/inference-fleets/`；详情为 `/api/inference-fleets/{namespace}/{name}`。 |
+| Swiss API | 固定通过 `/api/deploy` 访问当前 Swiss 的 `/api`，与 `/inferences` 保持一致。 |
+| HTTP transport | 使用宿主 `getBusiness().console.apiFetch`，沿用登录与会话处理。 |
+| 请求与响应 | JSON；写请求设置 `Content-Type: application/json`，读取设置 `Accept: application/json`。 |
+| 站点范围 | 插件使用 Console 默认 Fleet 目标及其命名空间、网关配置，不提供集群切换。 |
+| 命名空间来源 | Fleet namespace 取列表响应的 `namespace`；新建成员的部署 namespace 与 Fleet 的 Kubernetes 资源名相同。恢复旧创建任务时沿用已保存的 namespace。 |
+| 前端提交范围 | POST 只提交 Fleet 名、对外模型名、操作 ID、成员 release 引用。Route、硬件、网关、消费者和凭据引用由 fleetd 解析。 |
+
+所有路径参数分别使用 `encodeURIComponent`，查询参数使用 `URLSearchParams`。浏览器不读取后端 API Key，不自行构造 `X-Remote-*`。
+
+集合请求需要尾斜杠以匹配动态代理。插件的 Fleet 列表、详情、创建及电源操作均省略 `target` 参数，使用默认目标。后端仍兼容显式目标参数。
+
+`GET /api/inference-fleets/targets` 返回 `{defaultTarget, items}`。每项包含 `{id, label, swissPrefix, canDeploy, canShutdown, shutdownAvailable}`。多目标模式只返回调用者可读取对应 Swiss backend 的目标，Swiss 前缀为 `/api/inference-fleets/targets/{id}/deploy`。单目标继续使用该 backend 原有前缀。只有 Fleet 读取权限时，单目标的 `swissPrefix` 为空，两个操作权限字段均为 `false`。`canShutdown` 表示可以向此目标的 Swiss 写入，`shutdownAvailable` 表示站点已启用后台关机并配置服务凭据。关机接口仍需对应 Fleet 的 `get/update`。插件仅从发现响应读取默认目标的操作权限，所有 Swiss 请求固定使用 `/api/deploy`。创建向导不显示集群选择；恢复旧记录时校验账号、站点名、Fleet 命名空间及旧目标 ID 是否对应当前默认目标，匹配后移除旧目标 ID。
+
+## 2. Fleet 数据类型
+
+以下是前端依赖的响应字段。允许服务端增加字段，前端忽略未知字段；可选字段缺省表示未知或尚未回填，不补成 `0`、空字符串或成功状态。
+
+```ts
+export interface FleetMemberInput {
+  name: string;
+  namespace: string;
+  release: string;
+}
+
+export interface FleetCreateRequest {
+  name: string;
+  modelName: string;
+  operationId?: string | null; // API 可选，null 视为缺省；插件必须发送非空字符串。
+  members: FleetMemberInput[];
+}
+
+export interface FleetCondition {
+  type: string; // 当前使用 GatewaySynced、Ready、PolicyApplied；允许新增。
+  status: "True" | "False" | "Unknown";
+  observedGeneration?: number;
+  reason?: string;
+  message?: string;
+  lastTransitionTime?: string;
+}
+
+export interface FleetView {
+  metadata: {
+    name: string;
+    namespace: string;
+    uid: string;
+    generation: number;
+    creationTimestamp: string; // RFC3339
+  };
+  spec: {
+    modelName?: string;
+    members: Array<{
+      name: string;
+      hardware: { vendor: string; model: string; replicas?: number };
+      disabled?: boolean;
+      backend: { modelRouteRef: string };
+    }>;
+  };
+  status?: {
+    endpoint?: string;
+    observedGeneration?: number;
+    conditions?: FleetCondition[];
+    totalCapacity?: { readyReplicas?: number; maxConcurrency?: number };
+    members?: Array<{
+      name: string;
+      phase?: string; // Ready、Degraded、NotFound、Disabled；允许新增。
+      readyReplicas?: number;
+      effectiveWeight?: number;
+      maxConcurrency?: number;
+      path?: string;
+      tier?: number;
+    }>;
+  };
+  creation?: {
+    operationId?: string;
+    request: Omit<FleetCreateRequest, "operationId">;
+  };
+  shutdown?: FleetShutdownOperation; // 字段见关机接口。
+}
+
+export interface FleetListResponse {
+  namespace: string;
+  items: FleetView[];
+}
+
+export interface ApiErrorBody {
+  error: string;
+  code?: string;
+  member?: string; // 对应请求 members[].name。
+}
+```
+
+`creation` 是 fleetd 写入并投影返回的恢复记录，不属于 ModelFleet 原生 spec/status。手工创建的 Fleet 可以完全没有该字段；列表照常显示，但不能把它自动认领为本次操作。`creation.request` 保留原始字段值及成员顺序，比较时不排序。不提供 operationId 的 API 创建仍返回 `creation.request`，但省略 `creation.operationId`；插件不能仅凭同名或相同成员自动认领它。
+
+## 3. 新增 Fleet 接口
+
+### 3.1 列表
+
+```http
+GET /api/inference-fleets/
+```
+
+成功：`200 OK`，响应为 `FleetListResponse`。没有分页、搜索或排序参数，前端在返回数据上搜索、排序和展开成员。空列表也返回权威 namespace：
+
+```json
+{
+  "namespace": "llm-route",
+  "items": []
+}
+```
+
+下面是供 mock 使用的单成员示例。Route 名、UID、时间和 endpoint 均为示意，联调时读取实际返回值。
+
+```json
+{
+  "namespace": "llm-route",
+  "items": [
+    {
+      "metadata": {
+        "name": "qwen-trial",
+        "namespace": "llm-route",
+        "uid": "demo-qwen-trial",
+        "generation": 1,
+        "creationTimestamp": "2026-11-26T00:00:00Z"
+      },
+      "spec": {
+        "modelName": "qwen3-8b",
+        "members": [
+          {
+            "name": "h800",
+            "hardware": { "vendor": "nvidia", "model": "H800", "replicas": 1 },
+            "backend": { "modelRouteRef": "qwen-trial-route" }
+          }
+        ]
+      },
+      "status": {
+        "endpoint": "https://inference.example.com/v1",
+        "observedGeneration": 1,
+        "conditions": [
+          { "type": "GatewaySynced", "status": "True", "observedGeneration": 1 },
+          { "type": "Ready", "status": "True", "observedGeneration": 1 },
+          { "type": "PolicyApplied", "status": "True", "observedGeneration": 1 }
+        ],
+        "totalCapacity": { "readyReplicas": 1, "maxConcurrency": 50 },
+        "members": [
+          { "name": "h800", "phase": "Ready", "readyReplicas": 1, "effectiveWeight": 100, "maxConcurrency": 50, "tier": 0 }
+        ]
+      }
+    }
+  ]
+}
+```
+
+### 3.2 详情
+
+```http
+GET /api/inference-fleets/{namespace}/{name}
+```
+
+成功：`200 OK`，直接返回 `FleetView`，没有 `fleet` 或 `item` 包装。
+
+对象不存在，或 namespace 不属于配置站点：`404`、`code: FleetNotFound`。只有确认命中了已上线的 Fleet 详情接口后，才可把这个结果用于“对象缺失”的恢复判断；未知路径的 404、HTML 响应或 JSON 解析失败不能当作空列表或缺失对象。
+
+### 3.3 创建
+
+```http
+POST /api/inference-fleets/
+Content-Type: application/json
+```
+
+```json
+{
+  "name": "qwen-dual",
+  "modelName": "qwen3-8b",
+  "operationId": "b72182703d5c4bf18fb9a7599db51d38",
+  "members": [
+    { "name": "member-01", "namespace": "models", "release": "qwen-dual-01" },
+    { "name": "member-02", "namespace": "models", "release": "qwen-dual-02" }
+  ]
+}
+```
+
+| 字段 | 提交约束 |
+| --- | --- |
+| `name` | Fleet 名。首版 POST 使用 1–63 位 DNS label：小写字母、数字、连字符，首尾为字母或数字。向导派生 release 时采用更严格的“字母开头、最多 50 位”，给 `-01` 后缀保留空间。GET 仍支持读取合法的手工 Fleet 名。 |
+| `modelName` | 1–200 个字符，不能全为空白。用户确认后按原值提交，服务端精确比较，不自动改大小写或替换名称。 |
+| `operationId` | API 可省略，兼容 `null` 视为省略；字符串为 1–128 个字符，显式空字符串返回 400。插件在首次 Install 前生成并持久保存非空字符串，此后重试使用相同值。推荐 UUID 或 32 位随机十六进制字符串。 |
+| `members` | 1–32 项，保留确认时的顺序。 |
+| `members[].name` | 1–63 位 DNS label，在本 Fleet 内唯一；建议使用稳定的 `member-01` 等标识。 |
+| `members[].namespace` | 已安装 release 的 namespace，1–63 位 DNS label。不是 Fleet namespace。 |
+| `members[].release` | Swiss 实际安装的 release 名。向导使用最多 53 位、字母开头的 DNS label，并以 Plan 返回的实际身份核对。 |
+
+后端拒绝重复成员名、重复 `namespace/release` 或重复实际 Route。每个成员必须已安装完成，且 **Swiss `status.model` 与此请求的 `modelName` 精确相等**；Plan 的 `source.model` 是目录身份，不应用它替代 `status.model` 做发布校验。
+
+POST 仅接受上表字段，未知字段（包括自行指定 gateway、硬件或 Route）返回 `400 InvalidRequest`；请求体上限为 1 MiB，且只能包含一个 JSON 对象。网关配置由站点提供：消费者名单必须显式配置，`[]` 可发布但不允许任何消费者；配置缺省、无效 gateway 地址或 openresty 引用不满足站点范围时返回 `503 FleetUnavailable`。各成员完成校验后还会复查 Swiss 状态，期间变更返回 `409 MemberStateConflict`，前端先重新查询实际状态。
+
+成功：`201 Created`，响应体直接为 `FleetView`，`Location` 为详情路径。`creation` 形如：
+
+```json
+{
+  "operationId": "b72182703d5c4bf18fb9a7599db51d38",
+  "request": {
+    "name": "qwen-dual",
+    "modelName": "qwen3-8b",
+    "members": [
+      { "name": "member-01", "namespace": "models", "release": "qwen-dual-01" },
+      { "name": "member-02", "namespace": "models", "release": "qwen-dual-02" }
+    ]
+  }
+}
+```
+
+`201` 表示 Fleet 对象已创建，此时 `status` 可以缺省。前端返回列表并继续查询发布状态。同名 POST 始终 `409`，即使 operationId 相同也不转成成功；先 GET 核对创建结果。
+
+### 3.4 关机
+
+`PATCH /api/inference-fleets/{namespace}/{name}/shutdown` 提交当前 Fleet 的 `{uid, generation}`，创建操作或继续可重试的关机。成功返回 `202` 或 `200`，响应为关机进度对象。同路径 GET 查询当前记录，`404` 表示当前没有进度可展示。列表和详情也可以通过可选的 `shutdown` 字段返回进度对象。
+
+| 字段 | 前端处理 |
+| --- | --- |
+| `id`、`fleetUID` | 识别操作，核对进度属于当前 Fleet。 |
+| `phase` | `pending`、`withdrawing`、`scaling`、`verifying` 显示进度。打开进度面板时轮询，`completed` 或 `blocked` 停止轮询。 |
+| `gateway.state` | `pending` 表示待撤回，`withdrawn` 表示已撤回，`unknown` 表示待核验。 |
+| `members[]` | 按成员显示 release、阶段、失败原因，以及推理引擎和 CART 的期望副本、实际 Pod 数、退出中的 Pod 数。缺失的计数显示「待核验」，真实的 `0` 显示为零。 |
+| `message`、`updatedAt` | 显示服务端原因及最近更新时间。 |
+
+`blocked` 显示「关机未完成」，有权限的用户可以继续关机。前端通过原关机接口请求继续，进度在服务端保存。打开页面时按目标集群重新读取进度。
+
+## 4. 列表与成员显示规则
+
+| UI 内容 | 数据来源与规则 |
+| --- | --- |
+| 行主键 | `metadata.namespace + "/" + metadata.name`。 |
+| 对外模型名 | 非空 `spec.modelName`；缺省或空值回退 `metadata.name`。 |
+| 硬件、成员数 | 从 `spec.members` 取 hardware，成员数用数组长度。 |
+| 就绪副本、并发容量 | `status.totalCapacity.readyReplicas/maxConcurrency`。缺省显示 `—`，零显示 `0`。 |
+| 成员状态关联 | 以 `name` 连接 spec 和 status；不能按数组索引对应。 |
+| 期望副本 | `spec.members[].hardware.replicas`，表示 Fleet 声明值；不是实时伸缩目标。缺省显示 `—`，不从 minReplicas 或就绪数补值。 |
+| 实际权重 | `status.members[].effectiveWeight`，按原值显示。它是层级内的相对权重，不直接加百分号。 |
+| ModelRoute | `backend.modelRouteRef`。短名按 Fleet namespace 展示为 `namespace/name`；已有 `/` 的跨命名空间引用保持原值。 |
+| 统一地址 | 只显示实际 `status.endpoint`，不得从成员 URL 拼接，不再重复追加 `/v1`。创建预览中的预期地址可以来自 Swiss profile，但不能充当发布结果。 |
+
+跨命名空间 Route 在具备该能力的 autoconfig 上受支持，仍须接入同一套 openresty。后端负责校验；前端不因 namespace 不同而拒绝成员。
+
+发布状态按以下顺序判定：
+
+1. 每条 condition 独立判断是否对应当前 `metadata.generation`：优先使用其 `observedGeneration`，缺省才回退 `status.observedGeneration`。两者都缺省或不相等，该 condition 不作为当前结论。
+2. 当前 `GatewaySynced=False`：显示「同步失败」及 reason/message。即使总体 observedGeneration 仍旧、endpoint 已存在，也保留此错误。
+3. 当前 `GatewaySynced` 缺省、Unknown 或尚未 True：显示「发布中」。整个 status 缺省也走此分支。
+4. 当前 `GatewaySynced=True`、`PolicyApplied=False`：显示「流量策略异常」。
+5. 当前 `GatewaySynced=True`、`Ready=True`：显示「已就绪」；其他情况显示「等待成员就绪」。
+
+成员的 `Disabled` 显示「已停用」，`NotFound` 显示「Route 不存在」，`Degraded` 显示「未就绪」，`Ready` 显示「已就绪」；未知或缺省 phase 显示「等待状态」。不能仅凭 `readyReplicas > 0` 覆盖停用或未知状态。
+
+建议可见列表每 5 秒刷新一次；请求失败退避至 15–30 秒并显示错误，页面隐藏或卸载时停止定时器。保留手动刷新，避免并发重复查询。轮询只是读取，不触发重新创建。
+
+## 5. 权限与错误
+
+Console 先按 HTTP 方法检查插件后端权限。GET 对应 `get`，创建和准备命名空间的 POST 对应 `create`，开关机和撤回的 PATCH 对应 `update`，彻底删除的 DELETE 对应 `delete`。fleetd 继续检查下表的 Fleet 对象和 Swiss 授权。
+
+| 操作 | UI 权限 | 服务端实际校验 |
+| --- | --- | --- |
+| 列表入口 | `inference-fleets.view` | IAM `modelfleets` 的 `list`。 |
+| 详情与恢复 GET | 查看权限 | IAM `modelfleets` 的 `get`。 |
+| 快速创建入口 | `inference-fleets.create` | Fleet POST 要求 `modelfleets.create`，并检查配置 Swiss backend 的 `get`。 |
+| 关机、继续关机 | `inference-fleets.shutdown` | IAM `modelfleets` 的 `get/update`，及所选 Swiss backend 的 `get/create`。 |
+| Swiss 读取、Plan/Diff/Install/Apply | 创建流程内 | Swiss 代理 GET 要求 `backends/<swiss-name>.get`，POST 要求 `create`；还受 Swiss `allowDeploy` 控制。 |
+
+上述 IAM 资源均属于 `iam.theriseunion.io`。Fleet 创建角色授予 `modelfleets` 的 list/get/create；创建校验需要 Swiss backend get，向导安装另需 Swiss backend create。Console ServiceAccount 的 Kubernetes Fleet 读取/创建权限由站点命名空间 Role 授予，与用户 IAM 分开。
+
+UI 用 SDK `usePermissions().hasPermission` 控制入口，继续使用 `inference-fleets.view/create`。UI 权限不能证明 IAM 动作权限已授予，接口 403 仍须处理。`allowDeploy=false` 禁止 Plan/Diff/Install/Apply。现有 `/api/capabilities` 的 `canWrite` 同时要求 backend create 和 update，不能直接用其 false 判定本次 Swiss POST 流程无权执行。[权限源码](/Users/cattan/Documents/git_repos/modelsphere/console/internal/server/capabilities.go:33)
+
+Fleet handler 的业务错误包含 `code`；Console 通用登录/授权中间件和 Swiss 错误可能只有 `{ "error": "..." }`，因此 `code` 必须可选。错误适配器保存 HTTP status、error、code、member；不依赖英文 message 做业务分支。
+
+```json
+{
+  "error": "member member-02 serves qwen-other, expected qwen3-8b",
+  "code": "ModelNameMismatch",
+  "member": "member-02"
+}
+```
+
+| HTTP / code | 前端处理 |
+| --- | --- |
+| `400 InvalidRequest` | 展示输入错误，不自动重试。 |
+| `401`，code 可缺省 | Console 用户会话失效时交给宿主恢复登录，保留操作记录，登录后先查询实际状态。 |
+| `403 Forbidden` 或无 code | 提示无权限，保留记录，停止写操作。 |
+| `403 DeploymentDisabled` | 提示站点未开放部署。 |
+| `404 FleetNotFound` | 仅在 Fleet 详情调用中表示缺失。 |
+| `409 FleetAlreadyExists` | GET 同名 Fleet；operationId、原请求及实际引用一致才可视作本次已完成。 |
+| `409 ModelNameConflict` | 提示统一模型名被占用，重新检查输入。 |
+| `409 MemberNotReady` | 查询对应成员状态；正在部署则等待，失败则进入恢复流程。 |
+| `409 MemberRoutePending` | 保留已安装成员，继续查 Route；就绪后重试 Fleet POST。 |
+| `409 MemberStateConflict` | 核对归属或部署状态，不覆盖现有对象。 |
+| `422 ModelNameMismatch/GatewayMismatch/AmbiguousModelRoute/HardwareUnresolved` | 定位 member 并展示原因，修正后重新检查。 |
+| `502 UpstreamError/ClusterAccessDenied` | 上游不可达或 Console ServiceAccount 缺权；不能显示成空列表或成员未创建。 |
+| `503 FleetUnavailable` | 站点配置、连接或 CRD 不可用，提示功能暂不可用。 |
+| `500 InternalError`、其他错误或非 JSON 响应 | 展示失败并保留记录；写请求的结果未知时先查询实际状态。 |
+
+## 6. 快速创建复用的 Swiss API
+
+以下为现有接口摘要，均使用目标发现返回的 `swissPrefix`。完整定义见 [Swiss OpenAPI](/Users/cattan/Documents/git_repos/modelsphere/swiss/docs/openapi.yaml:739) 和 [现有前端 API](/Users/cattan/Documents/git_repos/modelsphere/console/web/src/modules/swiss/lib/api.ts:1051)。
+
+| 方法与相对路径 | 前端使用的响应或请求 |
+| --- | --- |
+| `GET /cluster` | `name`、`namespace?`、`allowDeploy`、`catalogs?`、`llmservice?`、`clusterUID?`。多目标时，Console 使用配置中与目标 Kubernetes 连接配对的 Swiss。Swiss 提供 `clusterUID` 时，Console 拒绝不匹配的请求。 |
+| `GET /profile` | `{profile?, error?, ...}`。HTTP 200 也可能没有 profile 而带 error，必须检查。 |
+| `GET /catalog?catalog=...` | `{name, ref, schema, models, ...}`；多目录逐一读取。 |
+| `GET /catalog/{model}?catalog=...&variant=...&version=...` | 配方详情，含 `variant`、`schema`、当前站点解析后的 `localPath` 等。向导用 `localPath` 预填权重目录，实际生效值以成员 Plan 为准。 |
+| `GET /nodes` | 读取当前 Swiss 的 `{cluster?, nodes, usageError?, ...}`；有 `cluster` 时核对所选集群。基础字段为 `GPUProduct/GPUResource/GPUs/Ready/Schedulable`，用量字段为 `gpusUsed/gpusFree`。缺省用量不能当 0。 |
+| `POST /plans` | 传 PlanRequest，200 直接返回 Plan，保存完整请求和响应。 |
+| `POST /diff` | `{planHash}` → 200 `{planHash, changed, output, revision, exists}`。 |
+| `POST /install` | `{planHash, note, applyWith}` → 200 `{planHash, release, revision, output, status, statusError?}`。 |
+| `POST /apply` | 失败成员恢复用 `{planHash, note, applyWith, expectRevision}`；成功响应同 Install。 |
+| `GET /releases/{namespace}/{release}/status` | `exists, backend?, revision, helmStatus?, planStatus?, llmservice?, model?, route?, uid?, external?, editedInPlace?`。 |
+| `GET /releases/{namespace}/{release}/plan` | 当前 Plan，直接返回对象。 |
+| `GET /releases/{namespace}/{release}/objects` | `{objects:[{ref, live?, missing?, error?}]}`；ref 包含 apiVersion、kind、namespace、name。 |
+| `GET /releases/{namespace}/{release}/revisions` | `{release, namespace, revisions:[...]}`。 |
+| `GET /releases/{namespace}/{release}/revisions/{revision}/plan` | 指定 revision 的 Plan。 |
+| `GET /runs?namespace=...&release=...` | `{runs, hasStore}`；run 包含 action、planHash、note、revision、error、startedAt、endedAt 等。 |
+
+快速创建 PlanRequest 使用这些既有字段：
+
+```ts
+interface FleetMemberPlanRequest {
+  catalog?: string;
+  model: string;
+  version?: string;
+  variant: string;
+  release: string;
+  namespace: string;
+  serviceId: string;
+  localPath?: string;
+  gpuProducts: string[];
+  gpuResource?: string;
+  chartVersion?: string;
+  overrides: Record<string, unknown>;
+}
+```
+
+每组 GPU 独立选兼容配方，`gpuProducts` 只填写该组产品，`serviceId` 使用成员独立 release 名。按配方拓扑把卡数换算成完整推理实例；多节点配方还须检查卡在节点上的分布，不能只用总卡数除法。固定推理实例数写入 `replicaCount` 并关闭 scaler；弹性范围写入已有 `scaler.enabled/minReplicas/maxReplicas`。开启 `modelRoute.enabled`。最终部署能力以 Swiss Plan/Diff 接受的内容为准。
+
+`model` 用所选目录 ID 查找配方，`overrides.model.name` 使用用户填写的 Fleet 对外模型名。同一 Fleet 的每个新成员都使用该覆盖值。
+
+Plan 返回后，核对实际 `release.name/namespace`、配方版本、推理实例范围、警告和模型名，再执行 Diff。模型名按合并 Plan 的 `model.name` 取值，缺省回退 `source.model`，与用户确认的 modelName 精确比较；合并遵循 Swiss layer 顺序和覆盖语义。发布前再次查询实际 `status.model`。`/probe` 不替代此约束。
+
+`applyWith` 为 `helm` 或 `llmsvc`，预览时按站点能力和配方确定并保存；后续恢复不切换后端。已有 release 的恢复使用实际 backend。`expectRevision` 使用本次 Diff 返回值，409 后重新读取和 Diff，不能删除该字段绕过冲突。
+
+## 7. 创建顺序与持久化
+
+```text
+GET Fleet 列表，保存 Fleet namespace
+  → 读取 Swiss 目录、站点、节点
+  → 每个成员 Plan → Diff
+  → 展示实际 release / 配方版本 / 推理实例范围 / 差异
+  → 用户确认一次，保存操作记录
+  → POST /api/inference-fleets/prepare-namespace，提交 {name, operationId}，记录返回的可选 managedNamespaceUID
+  → 逐成员 Install → 查询实际状态与 ModelRoute
+  → 全部完成后 POST Fleet，托管命名空间随请求传入 managedNamespaceUID
+  → 201 或 GET 确认本次已创建 → 返回列表跟踪发布状态
+```
+
+首次写请求发出前持久化以下内容，并在每个状态变化时保存：
+
+- 操作 ID、Console 站点身份、登录用户、Fleet namespace、完整 FleetCreateRequest。
+- 每个成员的原 PlanRequest、完整已确认 Plan、planHash、Diff 内容及 revision、applyWith、推理实例范围。
+- 每个成员的阶段、是否已提交、最近错误、成功 revision、可取得的对象 UID、实际 ModelRoute 引用。
+- Fleet POST 是否已提交及成功返回的 Fleet UID。
+
+Install 的 `note` 统一携带可识别的标记，例如 `inference-fleets:<operationId>:<memberName>`。存储中不包含登录 token 或网关凭据。页面刷新、断线或重新登录后先查询实际状态，再恢复步骤。原始确认之外的计划变化需要重新展示 Diff 并确认。
+
+## 8. 恢复决策
+
+| 查询得到的实际状态 | 下一步 |
+| --- | --- |
+| Fleet 已存在，creation.operationId、creation.request 和实际成员引用均一致 | 本次 Fleet 已创建，记录 UID 并返回列表。存在已保存 UID 时也必须一致。 |
+| Fleet 同名但操作记录缺失、不一致或 UID 已变化 | 显示冲突，不认领、不覆盖。 |
+| 成员 applying、Helm pending 或 operator 正在重试 | 等待并刷新状态，不再次 Install/Apply。 |
+| 成员已安装、身份及确认计划一致，Route 已存在 | 记为完成；后续流程不重新安装它。 |
+| 成员已安装但 Route 尚未生成 | 保留安装完成状态，继续查询 objects。 |
+| 实际 release 未创建，且上次安装已失败或尚未提交 | 使用已确认 hash 重试 Install。 |
+| Install 响应丢失，暂未发现实际对象 | 有限次数查询 status/plan/objects/runs；无进行中证据后才尝试原 hash 的 Install，409 则回到查询。空 runs 本身不能证明操作未开始。 |
+| 留下属于本次操作的失败 release | 核对身份和计划，重新 Diff，展示恢复动作，经用户继续后 Apply，携带新 expectRevision。 |
+| 发现外部管理、卸载中、身份变化或未经确认的配置变化 | 提示冲突，不自动覆盖或卸载。 |
+| 全部成员完成，只有 Fleet POST 失败 | 先 GET Fleet；确认缺失时只重试 Fleet POST。 |
+| Fleet 已创建，GatewaySynced=False | 列表展示失败原因并继续读取状态；不重装成员、不再次创建 Fleet。 |
+
+必须处理的现有 Swiss 语义：
+
+- `status.exists=true` 可能只有 Plan 记录；结合 Helm revision/status、planStatus 和 LLMService 判断真实 release。`/objects` 返回 200 空数组不代表查询失败，逐项的 `missing/error` 也要处理。
+- Swiss 的安装在浏览器请求断开后仍会继续；HTTP 失败不等于部署失败。Install/Apply 成功后也查询实际状态和 Route，再发布 Fleet。
+- 自动伸缩会修改当前 hash 和 note。用原成功 run、原始计划和对象身份核对本次操作，允许已授权的 `layers.autoscale` 及派生内容变化；不重放旧 Plan 重置已成功成员。缺少足够证据时停止自动恢复，提示核对。
+- 计划库丢失时 Install/Apply 可能 404（hash 不存在）或 503（无库）；这不是 FleetNotFound，也不证明 release 缺失。Swiss 没有任意完整 Plan 上传接口，GET 当前 Plan 不会重新登记 hash。使用保存的 PlanRequest 重新 Plan + Diff；仅当 hash、配方身份和确认内容均一致时沿用原确认，否则重新确认。库仍不可用时保留记录等待恢复。
+- `/runs` 无数据库时返回 `{runs:[],hasStore:false}`；不要把它当作“从未执行”。记录可能在操作结束才写入。
+- `additionalAnnotations` 当前只允许 `swiss.modelsphere.dev/inputs`，不向 Swiss 发送自造 operationId annotation。Fleet 的 operationId 由 fleetd 在创建 Fleet 时保存。
+
+相关依据：[Swiss Apply](/Users/cattan/Documents/git_repos/modelsphere/swiss/internal/server/deploy.go:844)、[自动伸缩](/Users/cattan/Documents/git_repos/modelsphere/swiss/internal/server/autoscale_loop.go:384)、[操作记录](/Users/cattan/Documents/git_repos/modelsphere/swiss/internal/server/deploy.go:1216)。
+
+## 9. 前端 agent 的修改与验收清单
+
+1. `src/api.ts`：集合 GET/POST 使用 `/api/inference-fleets/`，详情路径不变；`listFleets()` 保留 `{namespace, items}`。详情和创建按裸 Fleet 解析，保留 metadata、creation、可选 code/member，创建提交 operationId。
+2. `src/creation.ts`：保存原始 PlanRequest 和完整 Plan；恢复比较操作记录、UID、成员顺序及实际 Route；覆盖失败 release 的 Diff/Apply、hash 丢失和自动伸缩分支。
+3. `src/FleetList.tsx`：缺失状态显示「发布中」；按当前 generation 判断条件；正确展示 Disabled/NotFound，保留未知与零的区别。
+4. `src/runtime.tsx`、`src/QuickCreate.tsx`：使用权威 namespace；UI 保留 `inference-fleets.view/create`，API 权限使用原生 `modelfleets` list/get/create，创建另查 Swiss backend get；处理真实 403；保留逐项进度和恢复入口；201 后返回列表并轮询。
+5. preview/mock 使用本文响应格式，覆盖空列表、手工 Fleet、无 status、旧 generation、当前同步失败但 endpoint 存在、实际权重为 0、用户会话过期。已有旧代理错误兼容分支可以保留，但不作为本版 Fleet 新接口的必需契约。
+6. 联调 `llm-route/qwen-trial`：一行 H800、1 成员、1 就绪副本、并发容量 50，展开显示实际 Route。
+7. 验收只读权限、Fleet 与 Swiss 分别缺权、Console SA 缺权、同名冲突、第二成员失败恢复、Install/Fleet 响应丢失、Fleet 单独重试，以及第一成员自动伸缩后恢复第二成员。
+8. 验证带尾斜杠的集合请求经 Console 动态代理直接转发。双硬件验收须得到两个 release、两条 Route、一行 Fleet，并通过实际 status.endpoint 使用统一 modelName 完成真实推理；前端开发完成不等于集群验收已通过。
+
+本文与后端实施方案共同约束实现；原 `docs/design.md` 的接口概述和现有 mock 有差异时，以本文的字段、包装和恢复规则为准。修改交付时运行插件类型检查与构建。

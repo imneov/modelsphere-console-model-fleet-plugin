@@ -1,0 +1,107 @@
+import { TuningBadge } from "./TuningBadge";
+import { useId, type ReactNode } from "react";
+import { Badge, Button, FieldInput, FloatingField, SectionCard } from "@modelsphere/ui";
+import { Box, Check, ExternalLink, Pencil, Settings2 } from "lucide-react";
+import { recipeInfo, type GpuGroup, type GroupSelection, type Recipe, type WizardModel, type WizardSiteData, type resourceRange } from "./creation";
+
+export type SelectionRow = { selection: GroupSelection; group: GpuGroup; recipe: Recipe; range: ReturnType<typeof resourceRange> };
+type ReviewFields = { modelName: string; localPath: string };
+const modelTagLabels: Record<string, string> = {
+  chat: "对话", "tool-use": "工具调用", reasoning: "推理", moe: "MoE", code: "编程",
+  vision: "视觉", multimodal: "多模态", embedding: "向量嵌入",
+  "speculative-decoding": "推测解码",
+};
+
+export function countRange(min: number, max: number) {
+  return min === max ? String(min) : `${min}–${max}`;
+}
+
+export function ReviewProperties({ items, compact = false }: { items: { label: string; value: ReactNode; wide?: boolean }[]; compact?: boolean }) {
+  return <dl className={`fleet:grid fleet:min-w-0 fleet:grid-cols-1 fleet:sm:grid-cols-2 ${compact ? "fleet:gap-x-4 fleet:gap-y-2" : "fleet:gap-x-6 fleet:gap-y-4"}`}>
+    {items.map(({ label, value, wide }) => <div key={label} className={`fleet:min-w-0 ${wide ? "fleet:sm:col-span-2" : ""}`}>
+      <dt className={`${compact ? "fleet:mb-0.5" : "fleet:mb-1"} fleet:text-xs fleet:text-muted-foreground`}>{label}</dt>
+      <dd className={`fleet:break-words fleet:text-sm fleet:text-foreground fleet:[overflow-wrap:anywhere] ${compact ? "fleet:leading-5" : "fleet:leading-6"}`}>{value}</dd>
+    </div>)}
+  </dl>;
+}
+
+export function ReviewRecipeBadges({ model, recipe }: { model?: WizardModel; recipe: Recipe }) {
+  if (!model) return null;
+  const { optimized, uplift, isDefault, baseline } = recipeInfo(model, recipe);
+  const className = "fleet:shrink-0 fleet:h-4 fleet:px-1 fleet:text-[10px] fleet:leading-none";
+  return <>
+    {optimized && <TuningBadge uplift={uplift} className={className} />}
+    {isDefault && <Badge variant="outline" className={className}>默认配方</Badge>}
+    {baseline && <Badge variant="outline" className={className}>基线配方</Badge>}
+  </>;
+}
+
+export function DeploymentReview({ model, site, fields, onFieldChange, showMoreConfig, onMoreConfigChange, defaultPaths, onEditModel, children }: {
+  model?: WizardModel;
+  site: WizardSiteData;
+  fields: ReviewFields;
+  onFieldChange: (field: keyof ReviewFields, value: string) => void;
+  showMoreConfig: boolean;
+  onMoreConfigChange: (open: boolean) => void;
+  defaultPaths: string[];
+  onEditModel: () => void;
+  children: ReactNode;
+}) {
+  const id = useId();
+
+  return <div className="fleet-deployment-review fleet:grid fleet:items-start fleet:gap-3 fleet:lg:grid-cols-[minmax(0,2fr)_minmax(0,3fr)]">
+    <div className="fleet:flex fleet:min-w-0 fleet:flex-col fleet:gap-3">
+    <section aria-labelledby={`${id}-settings`} className="fleet-review-settings fleet:flex fleet:h-56 fleet:min-w-0 fleet:shrink-0 fleet:flex-col fleet:overflow-hidden fleet:rounded-xl fleet:border fleet:border-border fleet:bg-card">
+    <header className="fleet:flex fleet:shrink-0 fleet:items-center fleet:gap-2 fleet:border-b fleet:border-border fleet:px-4 fleet:py-3">
+      <Settings2 aria-hidden className="fleet:size-4 fleet:text-muted-foreground" /><h3 id={`${id}-settings`} className="fleet:text-sm fleet:font-medium">服务设置</h3>
+    </header>
+    <div className="fleet-review-settings-body fleet:min-h-0 fleet:flex-1 fleet:space-y-3 fleet:overflow-y-auto fleet:p-3">
+      <div className="fleet-review-service-name fleet:space-y-2">
+        <FloatingField label="服务名称" required className="fleet:h-12" hint="直接用作资源名称和命名空间；以小写字母开头，仅含小写字母、数字或连字符，以字母或数字结尾，最多 50 个字符。"><FieldInput value={fields.modelName} onChange={(event) => onFieldChange("modelName", event.target.value)} /></FloatingField>
+      </div>
+      <div className="fleet-review-more">
+        <div role="separator" className="fleet-review-divider fleet:mb-2 fleet:border-t fleet:border-border" />
+        <div className="fleet-review-more-header fleet:flex fleet:w-full fleet:items-center fleet:justify-between fleet:gap-2">
+          <h4 className="fleet:text-sm fleet:font-medium">更多配置</h4>
+          <Button type="button" variant="ghost" size="icon-sm" aria-label={showMoreConfig ? "完成编辑更多配置" : "编辑更多配置"} title={showMoreConfig ? "完成编辑" : "编辑配置"} aria-expanded={showMoreConfig} aria-controls={`${id}-config`} onClick={() => onMoreConfigChange(!showMoreConfig)}>
+            {showMoreConfig ? <Check aria-hidden className="fleet:size-4" /> : <Pencil aria-hidden className="fleet:size-4" />}
+          </Button>
+        </div>
+        <div id={`${id}-config`} className="fleet-review-config">
+          {showMoreConfig ? <div className="fleet:min-w-0">
+            <FloatingField label="模型权重目录" className="fleet:h-12" value={fields.localPath || defaultPaths[0]} hint="留空使用站点默认目录；生成预览后可查看各成员实际使用的路径。">
+              <FieldInput autoFocus value={fields.localPath} placeholder={defaultPaths.length === 1 ? defaultPaths[0] : "使用站点默认目录"} onChange={(event) => onFieldChange("localPath", event.target.value)} />
+            </FloatingField>
+          </div> : <ReviewProperties compact items={[
+            { label: "模型权重目录", value: fields.localPath.trim() || (defaultPaths.length === 1 ? defaultPaths[0] : "站点默认权重目录"), wide: true },
+          ]} />}
+        </div>
+      </div>
+
+    </div>
+    </section>
+      <SectionCard title="模型" icon={<Box aria-hidden className="fleet:size-4" />} actions={<Button type="button" size="sm" variant="ghost" onClick={onEditModel}><Pencil aria-hidden className="fleet:size-3.5" />更换模型</Button>} className="fleet-review-model fleet:flex fleet:h-56 fleet:shrink-0 fleet:flex-col fleet:rounded-xl fleet:[&>header]:shrink-0" contentClassName="fleet:flex fleet:min-h-0 fleet:flex-1 fleet:flex-col fleet:gap-3 fleet:overflow-y-auto fleet:p-4">
+        <div className="fleet:min-w-0 fleet:space-y-2">
+          <h4 className="fleet:break-words fleet:text-base fleet:font-semibold fleet:[overflow-wrap:anywhere]">{model?.label ?? "—"}</h4>
+          {!!model?.tags.length && <div aria-label="模型标签" className="fleet:flex fleet:flex-wrap fleet:gap-1.5">
+            {[...new Set(model.tags)].map((tag) => <Badge key={tag} variant="secondary" className="fleet:h-5 fleet:px-1.5 fleet:text-[11px] fleet:font-normal">{modelTagLabels[tag] ?? tag}</Badge>)}
+          </div>}
+        </div>
+          {model?.source?.hf && <p className="fleet:flex fleet:min-w-0 fleet:items-center fleet:gap-2 fleet:text-xs fleet:leading-4 fleet:text-muted-foreground">
+            <span className="fleet:shrink-0">模型来源</span>
+            <a href={`https://huggingface.co/${model.source.hf.split("/").map(encodeURIComponent).join("/")}`} target="_blank" rel="noopener noreferrer" title={model.source.hf}
+              className="fleet:flex fleet:min-w-0 fleet:items-center fleet:gap-1 fleet:text-primary fleet:underline-offset-4 fleet:hover:underline">
+              <span className="fleet:truncate">{model.source.hf}</span><ExternalLink aria-hidden className="fleet:size-3 fleet:shrink-0" />
+            </a>
+          </p>}
+        <div className="fleet:mt-auto fleet:border-t fleet:border-border/60 fleet:pt-3">
+          <ReviewProperties compact items={[
+            { label: "模型目录", value: model?.catalog ?? "—" },
+            { label: "目标集群", value: site.clusterName },
+          ]} />
+        </div>
+      </SectionCard>
+    </div>
+    <div className="fleet:min-w-0">{children}</div>
+  </div>;
+}

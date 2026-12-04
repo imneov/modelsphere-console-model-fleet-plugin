@@ -1,0 +1,53 @@
+registration:
+  active: true
+
+image:
+  repository: ghcr.io/modelsphere/fleetd
+  tag: ""
+  pullPolicy: IfNotPresent
+imagePullSecrets: []
+replicas: 1
+resources:
+  requests: {cpu: 50m, memory: 64Mi}
+  limits: {memory: 256Mi}
+
+console:
+  namespace: ""
+  serviceName: console-console
+  servicePort: 8080
+  podLabels:
+    app.kubernetes.io/name: console
+    app.kubernetes.io/instance: console
+
+inferenceFleets:
+  namespace: llm-route
+  defaultTarget: ""
+  swissBackend: swiss
+  gateway:
+    namespace: ""
+    authConsumers: null
+    upstreamAuthSecretRef: ""
+  targets: []
+  rbac:
+    create: true
+    allowCreate: false
+    allowShutdown: false
+    allowDelete: false
+    allowNamespaceCleanup: false
+
+operations:
+  namespace: ""
+  owner: ""
+
+iam:
+  create: true
+
+# Fallback for direct Helm installs. The plugin CLI supplies the default
+# Swiss endpoint and local Secret reference via consumed.
+swiss:
+  endpoint: ""
+  apiKeyRef: ""
+  apiKeyKey: proxyKey
+consumed: {}
+# Extra or explicitly configured Swiss backends, keyed by their Console IAM name.
+backends: []

@@ -1,0 +1,73 @@
+import assert from "node:assert/strict";
+import { registerHooks } from "node:module";
+import test from "node:test";
+
+registerHooks({
+  resolve(specifier, context, next) {
+    if (context.parentURL?.endsWith(".ts") && /^\.\.?\//.test(specifier) && !/\.[a-z]+$/.test(specifier)) {
+      return next(`${specifier}.ts`, context);
+    }
+    return next(specifier, context);
+  },
+});
+
+const { createApi } = await import("../src/api.ts");
+const { loadSingleBackend, bindSingleBackend } = await import("../src/singleBackend.ts");
+const { mockTargetsTransport, mockTransport, newMockState, secondSite } = await import("../preview/data.ts");
+
+const target = (id, overrides = {}) => ({
+  id, label: id, swissPrefix: `/api/inference-fleets/targets/${id}/deploy`,
+  canDeploy: true, canShutdown: true, canDelete: true, ...overrides,
+});
+
+test("single backend uses the default Fleet scope and fixed Swiss prefix even with additional targets", async () => {
+  const calls = [];
+  const state = newMockState([]);
+  const transport = mockTargetsTransport([
+    { ...target("default"), transport: mockTransport(() => state) },
+    { ...target("other"), transport: mockTransport(() => newMockState([]), undefined, { site: secondSite }) },
+  ], "default");
+  const api = createApi((path, init) => { calls.push(path); return transport(path, init); });
+  const backend = await loadSingleBackend(api);
+  assert.equal(backend.id, "");
+  assert.equal(backend.swissPrefix, "/api/deploy");
+  await api.listFleets();
+  const site = await api.loadWizard();
+  await api.loadGpuGroups(site.clusterName);
+  assert.equal(site.targetId, undefined);
+  assert.ok(calls.includes("/api/deploy/cluster"));
+  assert.ok(calls.includes("/api/deploy/nodes"));
+  assert.ok(calls.includes("/api/inference-fleets/"));
+  assert.ok(calls.every((path) => !path.includes("?target=") && !path.includes("/targets/default/") && !path.includes("/targets/other/")));
+});
+
+test("default backend permissions never fall back to another accessible target", async () => {
+  const load = (items) => loadSingleBackend(createApi(async () => Response.json({ defaultTarget: "default", items })));
+  const hidden = await load([target("other")]);
+  assert.equal(hidden.canDeploy, false);
+  assert.equal(hidden.canShutdown, false);
+  assert.equal(hidden.canDelete, false);
+  assert.equal(hidden.swissPrefix, "");
+  const readOnly = await load([target("default", { swissPrefix: "", canDeploy: false, canShutdown: false, canDelete: false })]);
+  assert.equal(readOnly.canDeploy, false);
+  assert.equal(readOnly.swissPrefix, "");
+  const unavailable = await load([target("default", { shutdownAvailable: false })]);
+  assert.equal(unavailable.canShutdown, false);
+  assert.equal(unavailable.shutdownAvailable, false);
+});
+
+test("saved creation can move to the single backend only after account, site and namespace match", () => {
+  const actor = { origin: "http://localhost", username: "ops" };
+  const context = { clusterName: "east", fleetNamespace: "routing", allowDeploy: true };
+  const execution = { actor, preview: { targetId: "east-id", clusterName: "east", fleetNamespace: "routing" } };
+  assert.equal(bindSingleBackend(execution, actor, context, "east-id").preview.targetId, undefined);
+  assert.equal(execution.preview.targetId, "east-id");
+  assert.throws(() => bindSingleBackend(execution, actor, context, "another-target"), /不一致/);
+  assert.throws(() => bindSingleBackend(execution, actor, context), /不一致/);
+  for (const [field, value] of [["clusterName", "west"], ["fleetNamespace", "other"]]) {
+    assert.throws(() => bindSingleBackend(execution, actor, { ...context, [field]: value }, "east-id"), /不一致/);
+  }
+  for (const [field, value] of [["origin", "http://other"], ["username", "other"]]) {
+    assert.throws(() => bindSingleBackend(execution, { ...actor, [field]: value }, context, "east-id"), /不一致/);
+  }
+});

@@ -1,0 +1,371 @@
+package server
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"net/http"
+	"net/url"
+	"strings"
+	"time"
+
+	"github.com/modelsphere/console-inference-fleets/internal/cluster"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime/schema"
+)
+
+func (s *Server) advanceFleetDeletion(ctx context.Context, record *fleetShutdownRecord) {
+	op := record.Operation.copy()
+	fail := func(err error) { s.blockFleetShutdown(ctx, record, op, err) }
+	scope, err := s.fleetScope(op.TargetID)
+	if err != nil {
+		fail(err)
+		return
+	}
+	if scope.config.Namespace != op.Namespace {
+		fail(errors.New("Fleet target namespace changed"))
+		return
+	}
+	kube, err := s.fleetKube(scope)
+	if err != nil {
+		fail(err)
+		return
+	}
+	client, err := s.newFleetShutdownSwiss(ctx, scope.config.SwissBackend, kube)
+	if err != nil {
+		fail(err)
+		return
+	}
+	if client.clusterUID != op.ClusterUID {
+		fail(errors.New("Fleet target cluster changed"))
+		return
+	}
+	if op.Phase == deletionFleet {
+		obj, err := kube.GetModelFleet(ctx, op.Namespace, op.FleetName)
+		if apierrors.IsNotFound(err) {
+			op.Phase, op.Message, op.CompletedAt = shutdownCompleted, "Fleet and member deployments deleted", time.Now().UTC()
+			if op.NamespaceCleanupResult != "" {
+				op.Message += ". " + op.NamespaceCleanupResult
+			}
+			s.saveFleetShutdown(ctx, record, op)
+			return
+		}
+		if err != nil {
+			fail(err)
+			return
+		}
+		if string(obj.GetUID()) != op.FleetUID {
+			fail(errors.New("Fleet was replaced during deletion"))
+			return
+		}
+		if obj.GetDeletionTimestamp() != nil {
+			if time.Since(op.DeleteAfter) > 20*time.Minute {
+				fail(errors.New("Fleet finalizer has not completed; inspect autoconfig and continue deletion"))
+			}
+			return
+		}
+		// The worker may have stopped after persisting this phase and before submitting Delete.
+		if err := checkShutdownRouteSharing(ctx, kube, op); err != nil {
+			fail(err)
+			return
+		}
+		if shutdownSpecHash(obj) != op.SpecHash || !op.acceptsGeneration(obj) || !confirmShutdownGateway(&op, obj) {
+			fail(fleetShutdownChanged())
+			return
+		}
+		if err := kube.DeleteModelFleet(ctx, obj); err != nil && !apierrors.IsNotFound(err) {
+			fail(err)
+		}
+		return
+	}
+	obj, err := currentShutdownFleet(ctx, kube, op)
+	if err != nil {
+		fail(err)
+		return
+	}
+	if err := checkShutdownRouteSharing(ctx, kube, op); err != nil {
+		fail(err)
+		return
+	}
+	switch op.Phase {
+	case shutdownPending:
+		for i := range op.Members {
+			if err := prepareFleetDeletionMember(ctx, client, &op, i); err != nil {
+				op.Members[i].Phase, op.Members[i].Error = shutdownBlocked, err.Error()
+				fail(err)
+				return
+			}
+		}
+		op.Prepared, op.Phase, op.Message = true, shutdownWithdrawing, "Withdrawing the Fleet gateway"
+	case shutdownWithdrawing:
+		if err := s.withdrawForShutdown(ctx, kube, obj, &op); err != nil {
+			fail(err)
+			return
+		}
+		if op.Phase == shutdownScaling {
+			op.Phase, op.Message, op.DeleteAfter = deletionDraining, "Gateway configuration withdrawn; waiting for the deletion grace period", time.Now().UTC().Add(fleetDeletionGrace)
+		}
+	case deletionDraining:
+		if !confirmShutdownGateway(&op, obj) {
+			fail(errors.New("gateway withdrawal is no longer confirmed"))
+			return
+		}
+		if time.Now().Before(op.DeleteAfter) {
+			return
+		}
+		op.Phase, op.Message = deletionUninstalling, "Uninstalling member deployments"
+	case deletionUninstalling:
+		if !confirmShutdownGateway(&op, obj) {
+			fail(errors.New("gateway withdrawal is no longer confirmed"))
+			return
+		}
+		for i := range op.Members {
+			done, err := s.deleteFleetMember(ctx, record, client, kube, &op, i)
+			if err != nil {
+				op.Members[i].Phase, op.Members[i].Error = shutdownBlocked, err.Error()
+				fail(err)
+				return
+			}
+			if !done {
+				return
+			}
+		}
+		if creation := fleetCreationRecord(obj); creation != nil && creation.ManagedNamespaceUID != "" {
+			op.NamespaceCleanupStarted = time.Now().UTC()
+			op.Phase, op.Message = deletionNamespace, "Checking the service namespace after uninstall"
+			break
+		}
+		fallthrough
+	case deletionNamespace:
+		if err := checkShutdownRouteSharing(ctx, kube, op); err != nil {
+			fail(err)
+			return
+		}
+		current, err := currentShutdownFleet(ctx, kube, op)
+		if err != nil {
+			fail(err)
+			return
+		}
+		if op.Phase == deletionNamespace {
+			if !confirmShutdownGateway(&op, current) {
+				fail(errors.New("gateway withdrawal changed before namespace cleanup"))
+				return
+			}
+			check, cancel := context.WithTimeout(ctx, 2*time.Minute)
+			done, message, err := cleanupFleetNamespace(check, kube, scope, current)
+			cancel()
+			if err != nil {
+				fail(err)
+				return
+			}
+			if !done {
+				if time.Since(op.NamespaceCleanupStarted) > 15*time.Minute {
+					fail(errors.New("namespace cleanup has not finished; inspect the namespace and continue deletion"))
+				} else if message != op.Message {
+					op.Message = message
+					s.saveFleetShutdown(ctx, record, op)
+				}
+				return
+			}
+			op.NamespaceCleanupResult = message
+		}
+		op.Phase, op.Message, op.DeleteAfter = deletionFleet, "Waiting for Fleet gateway cleanup", time.Now().UTC()
+		saved := s.saveFleetShutdown(ctx, record, op)
+		if saved == nil {
+			return
+		}
+		if err := kube.DeleteModelFleet(ctx, current); err != nil && !apierrors.IsNotFound(err) {
+			s.blockFleetShutdown(ctx, saved, op, err)
+		}
+		return
+	default:
+		fail(errors.New("invalid Fleet deletion phase"))
+		return
+	}
+	s.saveFleetShutdown(ctx, record, op)
+}
+
+func fleetDeletionReleasePath(member fleetMemberInput) string {
+	return "releases/" + url.PathEscape(member.Namespace) + "/" + url.PathEscape(member.Release)
+}
+
+func prepareFleetDeletionMember(ctx context.Context, c *fleetShutdownSwiss, op *fleetShutdownOperation, i int) error {
+	member, state := &op.Members[i], &op.MemberStates[i]
+	observation, err := c.observe(ctx, member.fleetMemberInput, state.Route, op.Model)
+	if err != nil {
+		return err
+	}
+	status := observation.Status
+	if status.pending() || status.phase() == "uninstalling" || (status.Backend == "llmsvc" && (status.UID == "" || !status.applied())) {
+		return errors.New("deletion requires an idle, managed SGLang or vLLM member with a verified release")
+	}
+	if observation.Engine.Message != "" || observation.Cart.Message != "" {
+		return errors.New("member workloads could not be verified")
+	}
+	secretUID, err := checkFleetDeletionObjects(ctx, c, member.fleetMemberInput, observation)
+	if err != nil {
+		return err
+	}
+	state.HelmSecretUID = secretUID
+	state.ReleaseUID, state.RouteUID, state.Backend = status.UID, observation.RouteUID, status.Backend
+	state.StartRevision, state.StartPlan = status.Revision, observation.Plan.Hash
+	chart, _ := observation.Plan.Chart["name"].(string)
+	state.DeleteSelectors = []string{"app=" + member.Release + "-" + chart}
+	cartName, _ := fleetValue(mergeFleetValues(observation.Plan.Layers), "cart", "nameOverride").(string)
+	if cartName == "" {
+		cartName = "cart"
+	}
+	cartName = strings.TrimSuffix(cartName[:min(len(cartName), 63)], "-")
+	state.DeleteSelectors = append(state.DeleteSelectors, "app.kubernetes.io/instance="+member.Release+",app.kubernetes.io/name="+cartName)
+	return nil
+}
+
+func checkFleetDeletionObjects(ctx context.Context, c *fleetShutdownSwiss, member fleetMemberInput, observation *fleetShutdownObservation) (string, error) {
+	for _, object := range observation.Objects {
+		if object.Error != "" {
+			return "", errors.New("could not verify all member release objects")
+		}
+		switch object.Ref.Kind {
+		case "PersistentVolume", "PersistentVolumeClaim", "Namespace":
+			return "", fmt.Errorf("member release manages %s; automatic deletion would risk stored data or shared resources", object.Ref.Kind)
+		}
+	}
+	read, cancel := context.WithTimeout(ctx, 20*time.Second)
+	defer cancel()
+	return c.kube.CheckFleetHelmRelease(read, member.Namespace, member.Release, observation.Status.Revision)
+}
+
+func (s *Server) deleteFleetMember(ctx context.Context, record *fleetShutdownRecord, c *fleetShutdownSwiss, kube *cluster.Kube, op *fleetShutdownOperation, i int) (bool, error) {
+	member, state := &op.Members[i], &op.MemberStates[i]
+	path := fleetDeletionReleasePath(member.fleetMemberInput)
+	var status fleetShutdownStatus
+	if err := c.call(ctx, path+"/status", url.Values{"includeCart": {"true"}}, nil, &status, 20*time.Second); err != nil {
+		return false, err
+	}
+	if status.Release != member.Release || status.Namespace != member.Namespace {
+		return false, errors.New("Swiss returned another member's status")
+	}
+	if !status.Exists {
+		if state.DeleteRequestedAt.IsZero() {
+			return false, errors.New("member disappeared before its uninstall was recorded")
+		}
+		gone, err := fleetDeletionResourcesGone(ctx, kube, *state, member.Namespace)
+		if err != nil {
+			return false, err
+		}
+		if !gone {
+			if time.Since(state.DeleteRequestedAt) > 15*time.Minute {
+				return false, errors.New("member resources remain after uninstall; inspect them and continue deletion")
+			}
+			member.Phase = shutdownVerifying
+			s.saveFleetShutdown(ctx, record, *op)
+			return false, nil
+		}
+		member.Phase, member.Error = shutdownStopped, ""
+		return true, nil
+	}
+	if status.UID != state.ReleaseUID || status.Backend != state.Backend || status.External || status.EditedInPlace {
+		return false, errors.New("member release identity or revision changed since deletion was checked")
+	}
+	if status.phase() == "uninstalling" {
+		if state.DeleteRequestedAt.IsZero() {
+			return false, errors.New("member uninstall was started outside this deletion")
+		}
+		if time.Since(state.DeleteRequestedAt) > 15*time.Minute {
+			return false, errors.New("member uninstall has not finished; inspect Swiss and continue deletion")
+		}
+		return false, nil
+	}
+	if status.Model != op.Model || status.Revision != state.StartRevision {
+		return false, errors.New("member release identity or revision changed since deletion was checked")
+	}
+	if !state.DeleteRequestedAt.IsZero() && !state.Retry {
+		if time.Since(state.DeleteRequestedAt) > time.Minute {
+			return false, errors.New("uninstall result is unknown; inspect member state and continue deletion")
+		}
+		return false, nil
+	}
+	if status.pending() {
+		return false, errors.New("member has an unfinished deployment operation")
+	}
+	observation, err := c.observe(ctx, member.fleetMemberInput, state.Route, op.Model)
+	if err != nil {
+		return false, err
+	}
+	if observation.Status.Backend != state.Backend || observation.Status.pending() || observation.Status.phase() == "uninstalling" ||
+		(observation.Status.Backend == "llmsvc" && !observation.Status.applied()) {
+		return false, errors.New("member deployment changed or is no longer idle before uninstall")
+	}
+	if observation.Plan.Hash != state.StartPlan || observation.RouteUID != state.RouteUID || observation.Status.Revision != state.StartRevision || observation.Status.UID != state.ReleaseUID {
+		return false, errors.New("member Plan, route or release changed before uninstall")
+	}
+	current, err := currentShutdownFleet(ctx, kube, *op)
+	if err != nil {
+		return false, err
+	}
+	if !confirmShutdownGateway(op, current) {
+		return false, errors.New("gateway withdrawal changed before uninstall")
+	}
+	if err := checkShutdownRouteSharing(ctx, kube, *op); err != nil {
+		return false, err
+	}
+	secretUID, err := checkFleetDeletionObjects(ctx, c, member.fleetMemberInput, observation)
+	if err != nil {
+		return false, err
+	}
+	if state.HelmSecretUID != "" && state.HelmSecretUID != secretUID {
+		return false, errors.New("member Helm release Secret was replaced before uninstall")
+	}
+	state.HelmSecretUID = secretUID
+	state.DeleteRequestedAt, state.Retry = time.Now().UTC(), false
+	member.Phase = deletionUninstalling
+	saved := s.saveFleetShutdown(ctx, record, *op)
+	if saved == nil {
+		return false, nil
+	}
+	var result struct {
+		PlanError string `json:"planError"`
+	}
+	err = c.callMethod(ctx, http.MethodDelete, path, nil, nil, &result, 16*time.Minute)
+	if err == nil && result.PlanError != "" {
+		err = errors.New(result.PlanError)
+	}
+	if err != nil {
+		member.Phase, member.Error = shutdownBlocked, err.Error()
+		s.blockFleetShutdown(ctx, saved, *op, err)
+	}
+	return false, nil
+}
+
+func fleetDeletionResourcesGone(ctx context.Context, kube *cluster.Kube, state fleetShutdownMemberState, namespace string) (bool, error) {
+	ns, name, err := fleetReference(state.Route, namespace)
+	if err != nil {
+		return false, err
+	}
+	route, err := kube.Dynamic().Resource(shutdownModelRoutesGVR).Namespace(ns).Get(ctx, name, metav1.GetOptions{})
+	if err == nil {
+		if string(route.GetUID()) != state.RouteUID {
+			return false, errors.New("member ModelRoute was replaced during deletion")
+		}
+		return false, nil
+	}
+	if !apierrors.IsNotFound(err) {
+		return false, err
+	}
+	if len(state.DeleteSelectors) == 0 {
+		return false, errors.New("missing member resource selectors")
+	}
+	for _, selector := range state.DeleteSelectors {
+		for _, resource := range []schema.GroupVersionResource{shutdownDeploymentsGVR, shutdownPodsGVR} {
+			list, err := kube.Dynamic().Resource(resource).Namespace(namespace).List(ctx, metav1.ListOptions{LabelSelector: selector})
+			if err != nil {
+				return false, err
+			}
+			if len(list.Items) != 0 {
+				return false, nil
+			}
+		}
+	}
+	return true, nil
+}

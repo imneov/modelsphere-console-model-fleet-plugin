@@ -1,0 +1,165 @@
+package config
+
+import (
+	"fmt"
+	"io"
+	"net/url"
+	"os"
+	"strings"
+
+	"gopkg.in/yaml.v3"
+	"k8s.io/apimachinery/pkg/util/validation"
+)
+
+type Config struct {
+	ConsoleNamespace string           `yaml:"consoleNamespace"`
+	ConsoleURL       string           `yaml:"consoleURL"`
+	Cluster          Cluster          `yaml:"cluster"`
+	InferenceFleets  *InferenceFleets `yaml:"inferenceFleets"`
+	Backends         []Backend        `yaml:"backends"`
+	Operations       Operations       `yaml:"operations"`
+	file             string
+}
+
+type Cluster struct {
+	Kubeconfig string `yaml:"kubeconfig"`
+	Context    string `yaml:"context"`
+}
+
+type Operations struct {
+	Namespace string `yaml:"namespace"`
+	Owner     string `yaml:"owner"`
+	Shutdown  bool   `yaml:"shutdown"`
+	Delete    bool   `yaml:"delete"`
+}
+
+type Backend struct {
+	Name      string `yaml:"name"`
+	URL       string `yaml:"url"`
+	Prefix    string `yaml:"prefix"`
+	APIKeyEnv string `yaml:"apiKeyEnv"`
+}
+
+func (b Backend) APIKey() string { return os.Getenv(b.APIKeyEnv) }
+
+func Load(path string) (*Config, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	dec := yaml.NewDecoder(f)
+	dec.KnownFields(true)
+	cfg := &Config{file: path}
+	if err := dec.Decode(cfg); err != nil {
+		return nil, err
+	}
+	if err := dec.Decode(new(any)); err != io.EOF {
+		return nil, fmt.Errorf("%s: expected one configuration document", path)
+	}
+	return cfg, cfg.Validate()
+}
+
+func (c *Config) origin() string { return c.file }
+
+func (c *Config) Validate() error {
+	if !validURL(c.ConsoleURL, true) {
+		return fmt.Errorf("%s: consoleURL must be an HTTP(S) origin", c.origin())
+	}
+	if c.InferenceFleets == nil {
+		return fmt.Errorf("%s: inferenceFleets is required", c.origin())
+	}
+	seen := make(map[string]bool, len(c.Backends))
+	for _, backend := range c.Backends {
+		if backend.Name == "inference-fleets" || len(validation.IsDNS1123Label(backend.Name)) != 0 || seen[backend.Name] ||
+			!validURL(backend.URL, false) || !strings.HasPrefix(backend.Prefix, "/api/") {
+			return fmt.Errorf("%s: invalid or duplicate Swiss backend %q", c.origin(), backend.Name)
+		}
+		seen[backend.Name] = true
+		if backend.APIKeyEnv != "" && strings.TrimSpace(backend.APIKey()) == "" {
+			return fmt.Errorf("%s: Swiss backend %q requires %s", c.origin(), backend.Name, backend.APIKeyEnv)
+		}
+	}
+	if ns := c.Operations.Namespace; ns != "" && len(validation.IsDNS1123Label(ns)) != 0 {
+		return fmt.Errorf("%s: operations.namespace must be a DNS label", c.origin())
+	}
+	return c.validateFleetTargets()
+}
+
+func validURL(raw string, origin bool) bool {
+	u, err := url.Parse(raw)
+	return err == nil && (u.Scheme == "http" || u.Scheme == "https") && u.Hostname() != "" &&
+		u.User == nil && u.RawQuery == "" && !u.ForceQuery && u.Fragment == "" &&
+		(!origin || u.Path == "" || u.Path == "/")
+}
+
+type InferenceFleets struct {
+	Namespace     string        `yaml:"namespace,omitempty"`
+	SwissBackend  string        `yaml:"swissBackend,omitempty"`
+	Gateway       FleetGateway  `yaml:"gateway,omitempty"`
+	DefaultTarget string        `yaml:"defaultTarget,omitempty"`
+	Targets       []FleetTarget `yaml:"targets,omitempty"`
+}
+
+type FleetTarget struct {
+	ID           string       `yaml:"id"`
+	Label        string       `yaml:"label,omitempty"`
+	Kubeconfig   string       `yaml:"kubeconfig"`
+	Context      string       `yaml:"context,omitempty"`
+	Namespace    string       `yaml:"namespace"`
+	SwissBackend string       `yaml:"swissBackend"`
+	Gateway      FleetGateway `yaml:"gateway,omitempty"`
+}
+
+func (c *InferenceFleets) DefaultTargetID() string {
+	if c.DefaultTarget != "" {
+		return c.DefaultTarget
+	}
+	return "default"
+}
+
+type FleetGateway struct {
+	Namespace             string   `yaml:"namespace,omitempty"`
+	AuthConsumers         []string `yaml:"authConsumers"`
+	UpstreamAuthSecretRef string   `yaml:"upstreamAuthSecretRef,omitempty"`
+}
+
+func (c *Config) validateFleetTargets() error {
+	fleets := c.InferenceFleets
+	if fleets == nil {
+		return nil
+	}
+	defaultID := fleets.DefaultTargetID()
+	if len(validation.IsDNS1123Label(defaultID)) != 0 {
+		return fmt.Errorf("%s: inferenceFleets.defaultTarget must be a DNS label", c.origin())
+	}
+	if len(validation.IsDNS1123Label(fleets.Namespace)) != 0 {
+		return fmt.Errorf("%s: inferenceFleets.namespace must be set for the default target", c.origin())
+	}
+	static := make(map[string]bool, len(c.Backends))
+	for _, backend := range c.Backends {
+		static[backend.Name] = backend.URL != ""
+	}
+	if (fleets.SwissBackend != "" || len(fleets.Targets) != 0) && !static[fleets.SwissBackend] {
+		return fmt.Errorf("%s: inferenceFleets.swissBackend must reference a configured Swiss URL backend for the default target", c.origin())
+	}
+	ids := map[string]bool{defaultID: true}
+	bound := map[string]bool{fleets.SwissBackend: true}
+	for i, target := range fleets.Targets {
+		where := fmt.Sprintf("%s: inferenceFleets.targets[%d]", c.origin(), i)
+		if len(validation.IsDNS1123Label(target.ID)) != 0 || ids[target.ID] {
+			return fmt.Errorf("%s: id must be a unique DNS label", where)
+		}
+		if len(validation.IsDNS1123Label(target.Namespace)) != 0 {
+			return fmt.Errorf("%s: namespace must be a DNS label", where)
+		}
+		if strings.TrimSpace(target.Kubeconfig) == "" {
+			return fmt.Errorf("%s: kubeconfig must name an explicit file", where)
+		}
+		if !static[target.SwissBackend] || bound[target.SwissBackend] {
+			return fmt.Errorf("%s: swissBackend must reference a distinct configured Swiss URL backend", where)
+		}
+		ids[target.ID], bound[target.SwissBackend] = true, true
+	}
+	return nil
+}

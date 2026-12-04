@@ -1,0 +1,288 @@
+.fleet-deployment-yaml > .fleet-yaml-editor {
+  display: flex;
+  flex: 1;
+  min-height: 0;
+}
+
+.fleet-yaml-surface {
+  display: flex;
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+}
+
+.fleet-yaml-surface > .cm-editor {
+  flex: 1;
+  min-width: 0;
+  height: 100%;
+}
+
+.fleet-yaml-editor {
+  position: relative;
+  overflow: hidden;
+  border: 0;
+  border-radius: var(--radius-md, 6px);
+  background: var(--code-bg, var(--background));
+  color: var(--code-fg, var(--foreground));
+}
+
+.fleet-yaml-editor .cm-editor {
+  font-size: var(--code-font-size, 13px);
+}
+
+.fleet-yaml-editor .cm-content {
+  padding: 8px 0;
+}
+
+.fleet-yaml-editor .cm-line {
+  padding: 0 12px;
+}
+
+.fleet-yaml-editor .cm-editor.cm-focused {
+  outline: none;
+}
+
+.fleet-yaml-editor .cm-scroller {
+  overflow: auto;
+  font-family: var(--font-code, ui-monospace, SFMono-Regular, Menlo, monospace);
+  line-height: var(--code-line-height, 1.6);
+}
+
+.fleet-yaml-editor .cm-gutters {
+  background: var(--muted);
+  color: var(--muted-foreground);
+  border-right: 1px solid var(--border);
+}
+
+.fleet-yaml-editor .cm-activeLine,
+.fleet-yaml-editor .cm-activeLineGutter {
+  background: color-mix(in srgb, var(--primary) 7%, transparent);
+}
+
+.fleet-yaml-editor .cm-cursor {
+  border-left-color: var(--code-fg, var(--foreground));
+}
+
+.fleet-yaml-editor .cm-panels,
+.fleet-yaml-editor .cm-tooltip {
+  background: var(--background);
+  color: var(--foreground);
+}
+
+.fleet-creation-form .fleet-resource-review {
+  transition: border-color 200ms ease, box-shadow 200ms ease;
+}
+
+.fleet-creation-form:has(.fleet-resource-overflow:hover) .fleet-resource-review {
+  border-color: color-mix(in srgb, var(--primary) 45%, var(--border));
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--primary) 12%, transparent),
+    0 8px 24px color-mix(in srgb, var(--primary) 14%, transparent);
+  animation: fleet-resource-attention 1.6s ease-in-out infinite;
+}
+
+@keyframes fleet-resource-attention {
+  50% {
+    border-color: color-mix(in srgb, var(--primary) 75%, var(--border));
+    box-shadow: 0 0 0 5px color-mix(in srgb, var(--primary) 20%, transparent),
+      0 12px 32px color-mix(in srgb, var(--primary) 22%, transparent);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .fleet-creation-form .fleet-resource-review {
+    transition: none;
+  }
+
+  .fleet-creation-form:has(.fleet-resource-overflow:hover) .fleet-resource-review {
+    animation: none;
+  }
+}
+
+.fleet-review-settings-body,
+.fleet-review-service-name,
+.fleet-review-more,
+.fleet-review-config {
+  min-width: 0;
+  width: 100%;
+}
+
+.fleet-review-settings-body [role="group"] {
+  padding-bottom: 2px;
+}
+
+.fleet-review-more-header {
+  margin-bottom: 8px;
+}
+
+/* Resource rows and the preview title share one measured height, including wrapped summaries. */
+.fleet-resource-picker [data-resource-row],
+.fleet-resource-detail > header {
+  min-height: var(--fleet-resource-row-height, 64px);
+  box-sizing: border-box;
+}
+
+.fleet-resource-detail > header {
+  min-height: calc(var(--fleet-resource-row-height, 64px) - 1px);
+  align-items: flex-start;
+  padding: 10px 12px;
+}
+
+.fleet-resource-title {
+  font-size: 14px;
+  line-height: 20px;
+  font-weight: 500;
+}
+
+.fleet-resource-detail > header > div,
+.fleet-resource-detail > header h3 {
+  width: 100%;
+}
+
+.fleet-resource-subtitle {
+  margin-top: 4px;
+  font-size: 12px;
+  line-height: 20px;
+  font-weight: 400;
+}
+
+/* Animate the contents inside a fixed frame; collapsing never shrinks the layout. */
+.fleet-resource-preview:is(:not([data-phase="idle"]), [data-empty="true"]) > .fleet-resource-detail {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+}
+
+.fleet-resource-preview:is(:not([data-phase="idle"]), [data-empty="true"]) > .fleet-resource-detail > header {
+  flex-shrink: 0;
+}
+
+.fleet-resource-preview:is(:not([data-phase="idle"]), [data-empty="true"]) > .fleet-resource-detail > div {
+  flex: 1;
+  min-height: 0;
+  overflow: hidden;
+}
+
+.fleet-resource-preview-motion {
+  transform-origin: top;
+}
+
+.fleet-resource-preview-motion[data-phase="collapsing"] {
+  animation: fleet-resource-collapse 260ms cubic-bezier(0.4, 0, 0.6, 1) both;
+}
+
+.fleet-resource-preview-motion[data-phase="expanding"] {
+  animation: fleet-resource-expand 440ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+@keyframes fleet-resource-collapse {
+  from { clip-path: inset(0); opacity: 1; transform: translateY(0); }
+  to { clip-path: inset(0 0 100% 0); opacity: 0; transform: translateY(-8px); }
+}
+
+@keyframes fleet-resource-expand {
+  from { clip-path: inset(0 0 100% 0); opacity: 0; transform: translateY(-8px); }
+  to { clip-path: inset(0); opacity: 1; transform: translateY(0); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .fleet-resource-preview-motion[data-phase] {
+    animation-duration: 0ms;
+  }
+}
+
+/* Keep five to seven rows available without stretching the recipe card. */
+.fleet-resource-picker {
+  --fleet-resource-list-height: clamp(
+    calc(var(--fleet-resource-row-height, 64px) * 5 + 32px),
+    min(60dvh, var(--fleet-resource-available-height, 60dvh)),
+    calc(var(--fleet-resource-row-height, 64px) * 7 + 48px)
+  );
+}
+
+.fleet-resource-list-frame {
+  position: relative;
+  height: var(--fleet-resource-list-height);
+  min-width: 0;
+}
+
+.fleet-resource-list {
+  height: 100%;
+  overflow-x: hidden;
+  overflow-y: auto;
+  overscroll-behavior-y: contain;
+  scrollbar-gutter: stable;
+  scrollbar-width: thin;
+  scrollbar-color: transparent transparent;
+  transition: scrollbar-color 180ms ease;
+  padding-right: 6px;
+  border-radius: var(--radius-lg, 8px);
+}
+
+.fleet-resource-list [data-resource-row]:focus-visible {
+  outline-offset: -2px;
+}
+
+.fleet-resource-list:focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: 2px;
+}
+
+.fleet-resource-list-frame:is(:hover, :focus-within, [data-scrolling="true"]) .fleet-resource-list {
+  scrollbar-color: color-mix(in srgb, var(--muted-foreground) 35%, transparent) transparent;
+}
+
+.fleet-resource-list::-webkit-scrollbar {
+  width: 6px;
+}
+
+.fleet-resource-list::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.fleet-resource-list::-webkit-scrollbar-thumb {
+  border-radius: 999px;
+  background: transparent;
+}
+
+.fleet-resource-list-frame:is(:hover, :focus-within, [data-scrolling="true"]) .fleet-resource-list::-webkit-scrollbar-thumb {
+  background: color-mix(in srgb, var(--muted-foreground) 35%, transparent);
+}
+
+.fleet-resource-scroll-edge {
+  position: absolute;
+  left: 0;
+  right: 12px;
+  height: 32px;
+  display: flex;
+  justify-content: center;
+  color: var(--muted-foreground);
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 180ms ease;
+}
+
+.fleet-resource-scroll-edge-top {
+  top: 0;
+  align-items: flex-start;
+  padding-top: 3px;
+  background: linear-gradient(to bottom, var(--card) 10%, transparent);
+}
+
+.fleet-resource-scroll-edge-bottom {
+  bottom: 0;
+  align-items: flex-end;
+  padding-bottom: 3px;
+  background: linear-gradient(to top, var(--card) 10%, transparent);
+}
+
+.fleet-resource-list-frame[data-above="true"] .fleet-resource-scroll-edge-top,
+.fleet-resource-list-frame[data-below="true"] .fleet-resource-scroll-edge-bottom {
+  opacity: 1;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .fleet-resource-scroll-edge,
+  .fleet-resource-list {
+    transition: none;
+  }
+}

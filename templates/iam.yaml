@@ -1,0 +1,34 @@
+{{- if .Values.iam.create }}
+{{- $swiss := .Values.inferenceFleets.swissBackend -}}
+{{- range $role := list
+  (dict "name" "reader" "ui" "view" "plugin" (list "get") "fleet" (list "list" "get"))
+  (dict "name" "creator" "ui" "create" "plugin" (list "get" "create") "fleet" (list "list" "get" "create") "swiss" (list "get" "create"))
+  (dict "name" "operator" "ui" "shutdown" "plugin" (list "get" "update") "fleet" (list "list" "get" "update") "swiss" (list "get" "create"))
+  (dict "name" "deleter" "ui" "delete" "plugin" (list "get" "delete") "fleet" (list "list" "get" "update" "delete") "swiss" (list "get" "create" "delete"))
+}}
+---
+apiVersion: iam.theriseunion.io/v1alpha1
+kind: IAMRole
+metadata:
+  name: {{ printf "inference-fleets-plugin-%s" $role.name }}
+  labels:
+    iam.theriseunion.io/scope: platform
+    iam.theriseunion.io/scope-value: global
+spec:
+  uiPermissions: {{ list "inference-fleets.view" (printf "inference-fleets.%s" $role.ui) | uniq | toJson }}
+  rules:
+    - apiGroups: [iam.theriseunion.io]
+      resources: [backends]
+      resourceNames: [inference-fleets]
+      verbs: {{ $role.plugin | toJson }}
+    - apiGroups: [iam.theriseunion.io]
+      resources: [modelfleets]
+      verbs: {{ $role.fleet | toJson }}
+    {{- if and $swiss $role.swiss }}
+    - apiGroups: [iam.theriseunion.io]
+      resources: [backends]
+      resourceNames: [{{ $swiss | quote }}]
+      verbs: {{ $role.swiss | toJson }}
+    {{- end }}
+{{- end }}
+{{- end }}

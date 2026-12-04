@@ -1,0 +1,13 @@
+apiVersion: v1
+group: modelsphere.dev
+name: inference-fleets
+version: 0.2.0
+displayName: 模型服务
+description: 查看 ModelFleet 并按硬件创建模型服务
+consumes:
+  - capability: swiss.modelsphere.dev/gateway
+    version: v1
+frontend:
+  type: component
+  runtime: remote
+  entry: index.umd.js
