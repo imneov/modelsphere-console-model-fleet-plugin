@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/modelsphere/console-inference-fleets/internal/cluster"
+	"github.com/modelsphere/console-inference-fleets/internal/config"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
@@ -97,10 +98,17 @@ func TestFleetNamespaceCleanup(t *testing.T) {
 		{"incomplete discovery", "discovery", true},
 		{"replacement namespace", "uid", true},
 		{"external namespace", "unclaimed", true},
+		{"modified member role", "role", true},
+		{"member binding grants another subject", "binding", true},
+		{"unrelated role", "other-role", true},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			scope := fleetScope{}
 			scope.config.Namespace = fleetTestNamespace
+			scope.config.MemberAccess = &config.MemberAccess{
+				Name: "fleetd-fleet-members", ServiceAccount: "fleetd", ServiceAccountNamespace: "modelsphere",
+				Rules: []config.MemberAccessRule{{APIGroups: []string{""}, Resources: []string{"pods"}, Verbs: []string{"list"}}},
+			}
 			const name = "qwen-dual"
 			ns := nsTestObject("Namespace", name)
 			ns.SetUID("uid-ns")
@@ -116,7 +124,16 @@ func TestFleetNamespaceCleanup(t *testing.T) {
 			ca.Object["data"] = map[string]any{"ca.crt": "certificate"}
 			referenceCA := ca.DeepCopy()
 			referenceCA.SetNamespace(fleetTestNamespace)
-			objects := []runtime.Object{ns, defaultSA, ca, referenceCA}
+			role := nsTestObject("Role", scope.config.MemberAccess.Name)
+			role.SetAPIVersion("rbac.authorization.k8s.io/v1")
+			role.SetNamespace(name)
+			role.Object["rules"] = []any{map[string]any{"apiGroups": []any{""}, "resources": []any{"pods"}, "verbs": []any{"list"}}}
+			binding := nsTestObject("RoleBinding", role.GetName())
+			binding.SetAPIVersion(role.GetAPIVersion())
+			binding.SetNamespace(name)
+			binding.Object["roleRef"] = map[string]any{"apiGroup": "rbac.authorization.k8s.io", "kind": "Role", "name": role.GetName()}
+			binding.Object["subjects"] = []any{map[string]any{"kind": "ServiceAccount", "name": "fleetd", "namespace": "modelsphere"}}
+			objects := []runtime.Object{ns, defaultSA, ca, referenceCA, role, binding}
 			gadget := schema.GroupVersionResource{Group: "example.com", Version: "v1", Resource: "gadgets"}
 			switch test.mutate {
 			case "cr":
@@ -134,10 +151,20 @@ func TestFleetNamespaceCleanup(t *testing.T) {
 				ns.SetUID("replacement")
 			case "unclaimed":
 				record.ManagedNamespaceUID = ""
+			case "role":
+				role.Object["rules"].([]any)[0].(map[string]any)["resources"] = []any{"secrets"}
+			case "binding":
+				binding.Object["subjects"].([]any)[0].(map[string]any)["name"] = "other-service"
+			case "other-role":
+				other := role.DeepCopy()
+				other.SetName("unrelated")
+				objects = append(objects, other)
 			}
 			data, _ := json.Marshal(record)
 			fleet.SetAnnotations(map[string]string{fleetCreationAnnotation: string(data)})
 			listKinds := map[schema.GroupVersionResource]string{shutdownPodsGVR: "PodList", gadget: "GadgetList", {Version: "v1", Resource: "serviceaccounts"}: "ServiceAccountList", {Version: "v1", Resource: "configmaps"}: "ConfigMapList"}
+			listKinds[schema.GroupVersionResource{Group: "rbac.authorization.k8s.io", Version: "v1", Resource: "roles"}] = "RoleList"
+			listKinds[schema.GroupVersionResource{Group: "rbac.authorization.k8s.io", Version: "v1", Resource: "rolebindings"}] = "RoleBindingList"
 			dyn := dynamicfake.NewSimpleDynamicClientWithCustomListKinds(runtime.NewScheme(), listKinds, objects...)
 			discover := kfake.NewSimpleClientset()
 			dc := discover.Discovery().(*fake.FakeDiscovery)
@@ -149,6 +176,7 @@ func TestFleetNamespaceCleanup(t *testing.T) {
 				return result
 			}
 			dc.Resources = []*metav1.APIResourceList{{GroupVersion: "v1", APIResources: resources("pods", "serviceaccounts", "configmaps", "events")}, {GroupVersion: "example.com/v1", APIResources: resources("gadgets")}}
+			dc.Resources = append(dc.Resources, &metav1.APIResourceList{GroupVersion: "rbac.authorization.k8s.io/v1", APIResources: resources("roles", "rolebindings")})
 			if test.mutate == "discovery" {
 				dc.PrependReactor("get", "resource", func(a ktesting.Action) (bool, runtime.Object, error) {
 					return true, nil, errors.New("discovery partial")

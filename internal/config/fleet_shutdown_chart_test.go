@@ -10,14 +10,14 @@ import (
 func TestFleetChartShutdownPersistence(t *testing.T) {
 	for _, enabled := range []string{"false", "true"} {
 		t.Run(enabled, func(t *testing.T) {
-			objects := renderFleetChart(t, "inferenceFleets:\n  namespace: llm-route\n  rbac:\n    allowShutdown: "+enabled+"\n")
+			objects := renderFleetChart(t, "inferenceFleets:\n  namespace: llm-route\n  rbac:\n    memberNamespaces: [qwen-service]\n    allowShutdown: "+enabled+"\n")
 			resources := map[string]string{
-				"Role/console-fleetd-fleet-shutdown":                                   "modelsphere",
-				"RoleBinding/console-fleetd-fleet-shutdown":                            "modelsphere",
-				"ClusterRole/console-fleetd-modelsphere-fleet-shutdown-members":        "",
-				"ClusterRoleBinding/console-fleetd-modelsphere-fleet-shutdown-members": "",
-				"ClusterRole/console-fleetd-fleet-identity":                            "",
-				"ClusterRoleBinding/console-fleetd-fleet-identity":                     "",
+				"Role/console-fleetd-fleet-shutdown":               "modelsphere",
+				"RoleBinding/console-fleetd-fleet-shutdown":        "modelsphere",
+				"Role/console-fleetd-fleet-members":                "qwen-service",
+				"RoleBinding/console-fleetd-fleet-members":         "qwen-service",
+				"ClusterRole/console-fleetd-fleet-identity":        "",
+				"ClusterRoleBinding/console-fleetd-fleet-identity": "",
 			}
 			foundEnv := false
 			for _, obj := range objects {
@@ -30,7 +30,7 @@ func TestFleetChartShutdownPersistence(t *testing.T) {
 						t.Fatalf("unexpected shutdown grant %s in namespace %q", key, namespace)
 					}
 					delete(resources, key)
-					if key == "ClusterRole/console-fleetd-modelsphere-fleet-shutdown-members" {
+					if key == "Role/console-fleetd-fleet-members" {
 						want := []any{
 							map[string]any{"apiGroups": []any{"routing.modelsphere.dev"}, "resources": []any{"modelroutes"}, "verbs": []any{"get"}},
 							map[string]any{"apiGroups": []any{"apps"}, "resources": []any{"deployments"}, "verbs": []any{"list"}},

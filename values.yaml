@@ -34,6 +34,32 @@ inferenceFleets:
     allowShutdown: false
     allowDelete: false
     allowNamespaceCleanup: false
+    # Existing local member namespaces. Only these receive lifecycle read access.
+    memberNamespaces: []
+    # Cleanup retains a namespace if discovery finds a resource it cannot list.
+    namespaceCleanupResources:
+      - apiGroup: ""
+        resources: [pods, services, endpoints, configmaps, secrets, serviceaccounts, persistentvolumeclaims, replicationcontrollers, podtemplates, resourcequotas, limitranges]
+      - apiGroup: apps
+        resources: [deployments, replicasets, statefulsets, daemonsets, controllerrevisions]
+      - apiGroup: batch
+        resources: [jobs, cronjobs]
+      - apiGroup: autoscaling
+        resources: [horizontalpodautoscalers]
+      - apiGroup: networking.k8s.io
+        resources: [ingresses, networkpolicies]
+      - apiGroup: policy
+        resources: [poddisruptionbudgets]
+      - apiGroup: discovery.k8s.io
+        resources: [endpointslices]
+      - apiGroup: coordination.k8s.io
+        resources: [leases]
+      - apiGroup: rbac.authorization.k8s.io
+        resources: [roles, rolebindings]
+      - apiGroup: routing.modelsphere.dev
+        resources: [modelroutes, modelfleets]
+      - apiGroup: serving.modelsphere.dev
+        resources: [llmservices]
 
 operations:
   namespace: ""

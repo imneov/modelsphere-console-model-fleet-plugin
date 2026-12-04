@@ -16,7 +16,7 @@ fleetd 记录删除进度并检查已安装的 Helm release。autoconfig 撤回 
 - DELETE `/api/inference-fleets/{namespace}/{name}/deletion` 接收 `{uid,generation,confirmName}`，返回 202 和进度。重复提交返回原任务；blocked 任务在重新核对后继续。
 - GET 同路径，使用 `?uid=…` 查询。Fleet 已删除仍能读取该 UID 的任务，不混淆同名新对象。进度沿用关机视图结构，阶段新增 draining、uninstalling、cleaning-namespace、deleting-fleet，成员 stopped 表示资源已清理。
 - 列表和详情增加可选 deletion 视图。目标发现增加可选 canDelete。前端提供独立 inference-fleets.delete 权限。
-- 后端需要 modelfleets get/update/delete 和 Swiss backend get/create/delete。启用 `inferenceFleets.rbac.allowDelete` 后，Chart 为本地 fleetd worker 授予 Fleet 删除权限，以及集群范围内所有 Secret 的 `get`。自行管理权限时可将 Secret 的读取限制在成员命名空间。额外目标集群需要向插件配置的目标凭据授权。
+- 后端需要 modelfleets get/update/delete 和 Swiss backend get/create/delete。启用 `inferenceFleets.rbac.allowDelete` 后，Chart 只在 `inferenceFleets.rbac.memberNamespaces` 中列出的本地成员空间通过 Role/RoleBinding 授予 Secret `get` 和成员查询权限，不授予全集群成员资源权限。命名空间 patch/delete 按此清单的资源名称限制。额外目标集群需要向插件配置的目标凭据授予对应的 namespaced 权限。[配置与迁移](plugin-backend-migration.md#成员命名空间授权)
 - 卸载前重新核对集群 UID、Fleet UID/generation/成员配置、ModelRoute UID、release 身份与版本。记录每次卸载尝试后才调用 Swiss；请求结果未知时先查状态，显式继续才允许重试。
 - 每次卸载和最终删除前重新检查共享引用。Fleet 删除使用 UID/resourceVersion 前置条件。
 - 确认消息明确提示在途请求可能中断。当前 autoconfig 状态只证明控制面配置已清理，30 秒宽限不代表请求排空；Swiss 未提供原子身份条件，外部工具并发替换 release 的窗口仍存在。
@@ -55,7 +55,7 @@ fleetd 记录删除进度并检查已安装的 Helm release。autoconfig 撤回 
 2. 返回 `200 {namespace,managedNamespaceUID?}`。fleetd 创建的空间带有基于目标、Fleet namespace、服务名、创建人和 operationId 的归属标记；同一操作可重试。原来已存在的外部空间不加标记、不返回 UID。其他创建操作占用的空间返回冲突。
 3. 最终创建 Fleet 时传可选的 `managedNamespaceUID`。服务端独立核对成员 namespace、当前调用人、操作、目标和 Kubernetes UID，才将其与标记一起写入 Fleet 创建记录。旧客户端、已有 Fleet 和借用的空间没有回收凭证。
 4. 完成成员卸载后，worker 只回收名称、归属标记与 UID 均匹配的空间。在动态发现的 namespaced 资源中检查残留；无法完整发现、读取或识别，均保留并给出原因。使用 UID 与 resourceVersion 条件提交 Namespace 删除并等待消失。Kubernetes 不提供跨资源的原子空目录检查，部署方应把自动回收的空间专用于该服务。
-5. “空”允许 Kubernetes 自动生成的原始 default ServiceAccount、kube-root-ca.crt ConfigMap 和短期诊断 Event。自定义资源或被定制的默认对象都会阻止回收。保留空间时，仍在场的原 Fleet 阻止同名新建，worker 核对归属和版本后仅清除自己的预留标记，以供后续同名 Fleet 作为已有空间复用。
+5. “空”允许 Kubernetes 自动生成的原始 default ServiceAccount、kube-root-ca.crt ConfigMap、短期诊断 Event，以及规则和主体均与当前安装配置完全匹配的成员 Role/RoleBinding。被修改的授权、其他自定义资源或被定制的默认对象都会阻止回收。列举权限由成员 Role 中的明确资源清单授予；发现未授权资源时保留 namespace。保留空间时，仍在场的原 Fleet 阻止同名新建，worker 核对归属和版本后仅清除自己的预留标记；保留的 namespace 仍阻止同名服务新建。
 
 ## 卸载前检查
 

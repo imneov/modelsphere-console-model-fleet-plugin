@@ -5,10 +5,12 @@ import (
 	"encoding/json"
 	"fmt"
 	"maps"
+	"reflect"
 	"slices"
 	"strings"
 
 	"github.com/modelsphere/console-inference-fleets/internal/cluster"
+	"github.com/modelsphere/console-inference-fleets/internal/config"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
@@ -84,7 +86,7 @@ func cleanupFleetNamespace(ctx context.Context, kube *cluster.Kube, scope fleetS
 	if err != nil {
 		return release("API discovery incomplete: " + err.Error())
 	}
-	remaining, err := remainingNamespaceResource(ctx, kube.Dynamic(), groups, name, fleet.GetNamespace())
+	remaining, err := remainingNamespaceResource(ctx, kube.Dynamic(), groups, name, fleet.GetNamespace(), scope.config.MemberAccess)
 	if err != nil {
 		return release("could not verify emptiness: " + err.Error())
 	}
@@ -105,7 +107,7 @@ func cleanupFleetNamespace(ctx context.Context, kube *cluster.Kube, scope fleetS
 	return false, waiting, nil
 }
 
-func remainingNamespaceResource(ctx context.Context, dyn dynamic.Interface, groups []*metav1.APIResourceList, name, fleetNamespace string) (string, error) {
+func remainingNamespaceResource(ctx context.Context, dyn dynamic.Interface, groups []*metav1.APIResourceList, name, fleetNamespace string, access *config.MemberAccess) (string, error) {
 	checkedCorePods := false
 	for _, group := range groups {
 		if group == nil {
@@ -139,6 +141,9 @@ func remainingNamespaceResource(ctx context.Context, dyn dynamic.Interface, grou
 				}
 				for i := range list.Items {
 					obj := &list.Items[i]
+					if memberNamespaceRBAC(gvr, obj, access) {
+						continue
+					}
 					if systemNamespaceDefault(gvr, obj) {
 						if gvr.Resource != "configmaps" {
 							continue
@@ -167,6 +172,36 @@ func remainingNamespaceResource(ctx context.Context, dyn dynamic.Interface, grou
 		return "", fmt.Errorf("core/v1 pods absent from API discovery")
 	}
 	return "", nil
+}
+
+func memberNamespaceRBAC(gvr schema.GroupVersionResource, obj *unstructured.Unstructured, access *config.MemberAccess) bool {
+	if access == nil || access.Name == "" || access.ServiceAccount == "" || access.ServiceAccountNamespace == "" ||
+		gvr.Group != "rbac.authorization.k8s.io" || obj.GetName() != access.Name ||
+		len(obj.GetFinalizers()) != 0 || len(obj.GetOwnerReferences()) != 0 {
+		return false
+	}
+	switch gvr.Resource {
+	case "roles":
+		if len(access.Rules) == 0 {
+			return false
+		}
+		rules, _, err := unstructured.NestedSlice(obj.Object, "rules")
+		data, encodeErr := json.Marshal(access.Rules)
+		var expected []any
+		if err != nil || encodeErr != nil || json.Unmarshal(data, &expected) != nil {
+			return false
+		}
+		return reflect.DeepEqual(rules, expected)
+	case "rolebindings":
+		ref, _, err := unstructured.NestedMap(obj.Object, "roleRef")
+		subjects, _, subjectsErr := unstructured.NestedSlice(obj.Object, "subjects")
+		return err == nil && subjectsErr == nil && reflect.DeepEqual(ref, map[string]any{
+			"apiGroup": "rbac.authorization.k8s.io", "kind": "Role", "name": access.Name,
+		}) && reflect.DeepEqual(subjects, []any{map[string]any{
+			"kind": "ServiceAccount", "name": access.ServiceAccount, "namespace": access.ServiceAccountNamespace,
+		}})
+	}
+	return false
 }
 
 func systemNamespaceDefault(gvr schema.GroupVersionResource, obj *unstructured.Unstructured) bool {
@@ -207,21 +242,14 @@ func systemNamespaceDefault(gvr schema.GroupVersionResource, obj *unstructured.U
 }
 
 func sameRootCertificate(ctx context.Context, source dynamic.ResourceInterface, cm *unstructured.Unstructured) (bool, error) {
-	list, err := source.List(ctx, metav1.ListOptions{FieldSelector: "metadata.name=kube-root-ca.crt"})
+	standard, err := source.Get(ctx, "kube-root-ca.crt", metav1.GetOptions{})
 	if err != nil {
 		return false, fmt.Errorf("read Fleet namespace root certificate: %w", err)
 	}
-	for i := range list.Items {
-		standard := &list.Items[i]
-		if standard.GetName() != cm.GetName() {
-			continue
-		}
-		want, _, err := unstructured.NestedStringMap(standard.Object, "data")
-		if err != nil {
-			return false, err
-		}
-		got, _, err := unstructured.NestedStringMap(cm.Object, "data")
-		return maps.Equal(got, want) && cm.GetAnnotations()["kubernetes.io/description"] == standard.GetAnnotations()["kubernetes.io/description"], err
+	want, _, err := unstructured.NestedStringMap(standard.Object, "data")
+	if err != nil {
+		return false, err
 	}
-	return false, nil
+	got, _, err := unstructured.NestedStringMap(cm.Object, "data")
+	return maps.Equal(got, want) && cm.GetAnnotations()["kubernetes.io/description"] == standard.GetAnnotations()["kubernetes.io/description"], err
 }

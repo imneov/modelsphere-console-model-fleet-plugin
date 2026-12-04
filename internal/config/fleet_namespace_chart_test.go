@@ -13,14 +13,13 @@ func TestFleetChartNamespacePermissions(t *testing.T) {
 		name                    string
 		create, remove, cleanup bool
 		namespaceVerbs          []any
-		inventory               bool
 	}{
 		{name: "reader"},
 		{name: "create", create: true, namespaceVerbs: []any{"get", "create"}},
-		{name: "fleet deletion", create: true, remove: true, namespaceVerbs: []any{"get", "create", "patch"}},
+		{name: "fleet deletion", create: true, remove: true, namespaceVerbs: []any{"get", "create"}},
 		{name: "namespace cleanup without deletion", cleanup: true},
-		{name: "namespace cleanup", remove: true, cleanup: true, namespaceVerbs: []any{"get", "patch", "delete"}, inventory: true},
-		{name: "full lifecycle", create: true, remove: true, cleanup: true, namespaceVerbs: []any{"get", "create", "patch", "delete"}, inventory: true},
+		{name: "namespace cleanup", remove: true, cleanup: true, namespaceVerbs: []any{"get"}},
+		{name: "full lifecycle", create: true, remove: true, cleanup: true, namespaceVerbs: []any{"get", "create"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			values := fmt.Sprintf("inferenceFleets:\n  namespace: llm-route\n  rbac:\n    allowCreate: %t\n    allowDelete: %t\n    allowNamespaceCleanup: %t\n", tc.create, tc.remove, tc.cleanup)
@@ -34,9 +33,6 @@ func TestFleetChartNamespacePermissions(t *testing.T) {
 				case "ClusterRole":
 					foundRole = true
 					want := []any{map[string]any{"apiGroups": []any{""}, "resources": []any{"namespaces"}, "verbs": tc.namespaceVerbs}}
-					if tc.inventory {
-						want = append(want, map[string]any{"apiGroups": []any{"*"}, "resources": []any{"*"}, "verbs": []any{"list"}})
-					}
 					if !reflect.DeepEqual(obj["rules"], want) {
 						t.Fatalf("namespace permissions = %v, want %v", obj["rules"], want)
 					}

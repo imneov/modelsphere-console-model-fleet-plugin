@@ -19,6 +19,14 @@ data:
       namespace: {{ $fleets.namespace | quote }}
       swissBackend: {{ if $backends }}{{ $fleets.swissBackend | quote }}{{ else }}""{{ end }}
       defaultTarget: {{ $fleets.defaultTarget | quote }}
+      {{- if and $fleets.rbac.create $fleets.rbac.allowDelete $fleets.rbac.allowNamespaceCleanup }}
+      memberAccess:
+        name: {{ printf "%s-fleet-members" (include "fleetd.fullname" .) | quote }}
+        serviceAccount: {{ include "fleetd.fullname" . | quote }}
+        serviceAccountNamespace: {{ .Release.Namespace | quote }}
+        rules:
+          {{- include "fleetd.memberRules" . | nindent 10 }}
+      {{- end }}
       gateway:
         {{- toYaml $fleets.gateway | nindent 8 }}
       {{- with $fleets.targets }}

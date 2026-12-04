@@ -10,6 +10,42 @@ fleetd 通过 Console 的通用 `POST /api/iam/self-access-review` 检查对象�
 
 ## 配置与安装
 
+### 成员命名空间授权
+
+成员读取权限由管理员按命名空间显式授权，fleetd 不创建 Role/RoleBinding，也不持有 `bind` 或 `escalate` 权限。
+
+```text
+准备成员 namespace -> Swiss 安装成员 -> 管理员更新 memberNamespaces 并升级插件
+ -> Chart 在成员 namespace 创建 Role/RoleBinding -> 开关机、删除与可选回收
+```
+
+| 配置 | 行为 |
+| --- | --- |
+| `inferenceFleets.rbac.memberNamespaces` | 已存在的本地成员 namespace 清单；默认为空，未配置的空间不获授权 |
+| `inferenceFleets.rbac.namespaceCleanupResources` | 回收时允许列举的明确 API group/resource 清单；不接受通配符，未授权的资源导致保留 namespace |
+| `allowNamespaceCleanup` | 仅允许删除清单中的 namespace；保留完整 discovery、UID、归属和空空间检查 |
+
+成员 Role 只读 ModelRoute、Deployment 和 Pod；删除额外允许按名称读取 Helm release Secret。回收所需的列举权限也仅位于成员 Role。Fleet namespace 只额外允许读取指定的 `kube-root-ca.crt`，用于核验系统默认 ConfigMap。
+
+回收时仅忽略当前安装生成且规则及绑定主体完全匹配的成员 Role/RoleBinding；额外授权、修改过的规则或绑定其他主体的对象都会保留 namespace。升级会移除旧的成员 ClusterRoleBinding 和全集群列举规则；管理员在其他位置配置的授权也需要单独移除。额外集群使用各自凭据及站点维护的 namespaced RBAC，不由本地 Chart 跨集群授权。
+
+例如，`qwen-service` 已创建且成员已部署后，在站点 values 中配置：
+
+```yaml
+inferenceFleets:
+  rbac:
+    allowShutdown: true
+    allowDelete: true
+    allowNamespaceCleanup: false
+    memberNamespaces: [qwen-service]
+```
+
+沿用原 release、命名空间及完整站点 values 执行 `helm upgrade <release> <chart> -n <plugin-namespace> -f fleet-site.yaml`。新增服务可以照常创建；在管理员授权其 namespace 前，开关机和删除的预检会因缺权而停止。不要预先创建占位 namespace，创建向导会拒绝已有空间。回收 namespace 后，在下一次升级前将它移出 `memberNamespaces`；列表中的 namespace 必须存在。
+
+开启回收时，默认清单覆盖常见 Kubernetes 资源、ModelRoute/ModelFleet 和 LLMService。集群安装其他 namespaced CRD 后，需由管理员补充 `namespaceCleanupResources` 的完整清单（Helm 会替换整个数组）；未覆盖或不可读的资源会导致 namespace 保留，不会跳过检查。fleetd 只按指定名称读取 Fleet namespace 的根证书，不再列举该空间的全部 ConfigMap。
+
+升级前将已有 Fleet 的所有成员 namespace 加入清单（旧对象可能使用共享 namespace）。采用同一 Helm release 升级可自动移除旧的成员集群授权；跨 release 迁移或手工创建的旧 ClusterRoleBinding 需要管理员另行清理。RBAC 授权叠加，保留旧绑定会使新的范围限制失效。
+
 先构建并发布 fleetd 镜像，再将镜像地址写入站点 values。以实际 Console Service、Service port 和 Deployment 标签填写 `console`，同命名空间安装时可省略 `console.namespace`。若跨命名空间安装，Console 需要读取插件 Helm release 的权限。fleetd Pod 引用的 Swiss Secret 也须在插件 release 命名空间。
 
 ```yaml

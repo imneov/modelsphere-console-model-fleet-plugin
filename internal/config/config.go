@@ -99,6 +99,20 @@ type InferenceFleets struct {
 	Gateway       FleetGateway  `yaml:"gateway,omitempty"`
 	DefaultTarget string        `yaml:"defaultTarget,omitempty"`
 	Targets       []FleetTarget `yaml:"targets,omitempty"`
+	MemberAccess  *MemberAccess `yaml:"memberAccess,omitempty"`
+}
+
+type MemberAccess struct {
+	Name                    string             `yaml:"name"`
+	ServiceAccount          string             `yaml:"serviceAccount"`
+	ServiceAccountNamespace string             `yaml:"serviceAccountNamespace"`
+	Rules                   []MemberAccessRule `yaml:"rules"`
+}
+
+type MemberAccessRule struct {
+	APIGroups []string `yaml:"apiGroups" json:"apiGroups"`
+	Resources []string `yaml:"resources" json:"resources"`
+	Verbs     []string `yaml:"verbs" json:"verbs"`
 }
 
 type FleetTarget struct {
