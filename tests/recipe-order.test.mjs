@@ -36,7 +36,7 @@ test("wizard retains model descriptions, tags and optional Hugging Face sources"
       }
       return response;
     });
-    const loaded = (await api.loadWizard()).models[0];
+    const [loaded] = await api.loadCatalog("models");
     assert.equal(loaded.description, "Model description");
     assert.deepEqual(loaded.tags, ["chat", "tool-use", "moe"]);
     assert.deepEqual(loaded.source, source?.hf ? source : undefined);
@@ -84,7 +84,7 @@ test("wizard loading retains catalog default and tuning metadata for the actual 
     }
     return response;
   });
-  const loaded = (await api.loadWizard()).models[0];
+  const [loaded] = await api.loadCatalog("models");
   assert.equal(loaded.defaultVariant, "vllm-tp1-a100");
   assert.equal(recipeLabel(loaded, matchingRecipes(loaded, group("A100"))[0]), "vllm-tp1-a100 · 默认 · 调优 +33%");
 });

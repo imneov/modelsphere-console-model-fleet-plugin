@@ -117,9 +117,9 @@ test("manual Fleet resolves a paged deployment by its exact cross-namespace Mode
     assert.equal(init.signal, signal);
     calls.push(path);
     switch (path) {
-      case relative("/deployments?page=1&perPage=25"):
+      case relative("/deployments?page=1&perPage=25&catalogRefs=false"):
         return Response.json({ deployments: [wrong], page: 1, perPage: 1, summary: { total: 2 } });
-      case relative("/deployments?page=2&perPage=25"):
+      case relative("/deployments?page=2&perPage=25&catalogRefs=false"):
         return Response.json({ deployments: [right], page: 2, perPage: 1, summary: { total: 2 } });
       case relative("/releases/models/engine/objects"):
         return Response.json({ objects: [modelRoute("other", "route-resource")] });
@@ -248,7 +248,7 @@ test("instance health follows live instance readiness, not Fleet routing state",
   assert.deepEqual(memberHealth({ ...status, ready: 2, total: 2 }), { label: "健康", variant: "success" });
   assert.deepEqual(memberHealth({ ...status, ready: 1, total: 2 }), { label: "部分就绪", variant: "warning" });
   assert.deepEqual(memberHealth({ ...status, ready: 0, total: 2 }), { label: "未就绪", variant: "warning" });
-  assert.deepEqual(memberHealth({ ...status, ready: 0, total: 0 }), { label: "无运行的推理实例", variant: "default" });
+  assert.deepEqual(memberHealth({ ...status, ready: 0, total: 0 }), { label: "无运行实例", variant: "default" });
   assert.deepEqual(memberHealth({ ...status, ready: 0, total: 0, warning: "pod list failed" }), { label: "状态未知", variant: "default" });
   assert.deepEqual(memberHealth(status), { label: "状态未知", variant: "default" });
   assert.deepEqual(memberHealth(), { label: "状态未知", variant: "default" });
@@ -257,7 +257,7 @@ test("instance health follows live instance readiness, not Fleet routing state",
 
 test("instance lifecycle and failed deployments take precedence over stale readiness", () => {
   const status = { namespace: "models", release: "engine", exists: true, revision: 1, ready: 1, total: 1 };
-  assert.equal(memberHealth({ ...status, exists: false }).label, "推理实例不存在");
+  assert.equal(memberHealth({ ...status, exists: false }).label, "实例不存在");
   assert.equal(memberHealth({ ...status, helmStatus: "failed" }).label, "部署异常");
   assert.equal(memberHealth({ ...status, llmservice: { operatorPhase: "Failed" } }).label, "部署异常");
   assert.equal(memberHealth({ ...status, helmStatus: "pending-upgrade" }).label, "部署中");
@@ -274,5 +274,5 @@ test("verified missing instances retain their status instead of becoming an unkn
     listDeployments: () => assert.fail("unexpected fallback"),
   };
   const found = await loadMemberServices(api, fleet([["engine", "route"]], [ref]), new AbortController().signal);
-  assert.equal(memberHealth(found.get("engine").status).label, "推理实例不存在");
+  assert.equal(memberHealth(found.get("engine").status).label, "实例不存在");
 });

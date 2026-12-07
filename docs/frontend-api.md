@@ -8,7 +8,7 @@ Fleet API 由 fleetd 提供，经 Console 动态插件代理访问。快速创�
 | --- | --- |
 | 插件页面 | `/inference-fleets`；快速创建 `/inference-fleets/new`。 |
 | Fleet API | 插件后端接口。集合路径为 `/api/inference-fleets/`；详情为 `/api/inference-fleets/{namespace}/{name}`。 |
-| Swiss API | 固定通过 `/api/deploy` 访问当前 Swiss 的 `/api`，与 `/inferences` 保持一致。 |
+| Swiss API | 通过 `/oapis/swiss.modelsphere.dev/v1alpha1` 访问当前 Swiss 的 `/api`，兼容旧 Console 的 `/api/deploy`。 |
 | HTTP transport | 使用宿主 `getBusiness().console.apiFetch`，沿用登录与会话处理。 |
 | 请求与响应 | JSON；写请求设置 `Content-Type: application/json`，读取设置 `Accept: application/json`。 |
 | 站点范围 | 插件使用 Console 默认 Fleet 目标及其命名空间、网关配置，不提供集群切换。 |
@@ -19,7 +19,7 @@ Fleet API 由 fleetd 提供，经 Console 动态插件代理访问。快速创�
 
 集合请求需要尾斜杠以匹配动态代理。插件的 Fleet 列表、详情、创建及电源操作均省略 `target` 参数，使用默认目标。后端仍兼容显式目标参数。
 
-`GET /api/inference-fleets/targets` 返回 `{defaultTarget, items}`。每项包含 `{id, label, swissPrefix, canDeploy, canShutdown, shutdownAvailable}`。多目标模式只返回调用者可读取对应 Swiss backend 的目标，Swiss 前缀为 `/api/inference-fleets/targets/{id}/deploy`。单目标继续使用该 backend 原有前缀。只有 Fleet 读取权限时，单目标的 `swissPrefix` 为空，两个操作权限字段均为 `false`。`canShutdown` 表示可以向此目标的 Swiss 写入，`shutdownAvailable` 表示站点已启用后台关机并配置服务凭据。关机接口仍需对应 Fleet 的 `get/update`。插件仅从发现响应读取默认目标的操作权限，所有 Swiss 请求固定使用 `/api/deploy`。创建向导不显示集群选择；恢复旧记录时校验账号、站点名、Fleet 命名空间及旧目标 ID 是否对应当前默认目标，匹配后移除旧目标 ID。
+`GET /api/inference-fleets/targets` 返回 `{defaultTarget, items}`。每项包含 `{id, label, swissPrefix, canDeploy, canShutdown, shutdownAvailable}`。多目标模式只返回调用者可读取对应 Swiss backend 的目标，Swiss 前缀为 `/api/inference-fleets/targets/{id}/deploy`。单目标继续使用该 backend 原有前缀。只有 Fleet 读取权限时，单目标的 `swissPrefix` 为空，两个操作权限字段均为 `false`。`canShutdown` 表示可以向此目标的 Swiss 写入，`shutdownAvailable` 表示站点已启用后台关机并配置服务凭据。关机接口仍需对应 Fleet 的 `get/update`。插件从发现响应读取默认目标的操作权限，部署请求使用 Console 的 Swiss 代理。创建向导不显示集群选择；恢复旧记录时校验账号、站点名、Fleet 命名空间及旧目标 ID 是否对应当前默认目标，匹配后移除旧目标 ID。
 
 ## 2. Fleet 数据类型
 
@@ -254,12 +254,33 @@ POST 仅接受上表字段，未知字段（包括自行指定 gateway、硬件�
 发布状态按以下顺序判定：
 
 1. 每条 condition 独立判断是否对应当前 `metadata.generation`：优先使用其 `observedGeneration`，缺省才回退 `status.observedGeneration`。两者都缺省或不相等，该 condition 不作为当前结论。
-2. 当前 `GatewaySynced=False`：显示「同步失败」及 reason/message。即使总体 observedGeneration 仍旧、endpoint 已存在，也保留此错误。
+2. 当前 `GatewaySynced=False`：显示「同步失败」。即使总体 observedGeneration 仍旧、endpoint 已存在，也保留此错误。reason/message 在详情和操作进度查看。
 3. 当前 `GatewaySynced` 缺省、Unknown 或尚未 True：显示「发布中」。整个 status 缺省也走此分支。
-4. 当前 `GatewaySynced=True`、`PolicyApplied=False`：显示「流量策略异常」。
-5. 当前 `GatewaySynced=True`、`Ready=True`：显示「已就绪」；其他情况显示「等待成员就绪」。
+4. 当前 `GatewaySynced=True`、`PolicyApplied=False`：显示「流量异常」。
+5. 当前 `GatewaySynced=True`、`Ready=True`：显示「已就绪」；其他情况显示「待就绪」。
 
-成员的 `Disabled` 显示「已停用」，`NotFound` 显示「Route 不存在」，`Degraded` 显示「未就绪」，`Ready` 显示「已就绪」；未知或缺省 phase 显示「等待状态」。不能仅凭 `readyReplicas > 0` 覆盖停用或未知状态。
+成员的 `Disabled` 显示「已禁用」，`NotFound` 显示「路由不存在」，`Degraded` 显示「未就绪」，`Ready` 显示「已就绪」；未知或缺省 phase 显示「待同步」。不能仅凭 `readyReplicas > 0` 覆盖停用或未知状态。
+
+状态中文不超过 5 字，英文不超过 14 个字符（含空格）。英文随宿主语言切换，映射统一定义于 `src/statusLabels.ts`。
+
+| 场景 | 中文状态 / 英文状态 |
+| --- | --- |
+| 发布及运行 | 发布中 / Publishing；同步失败 / Sync failed；撤回入口中 / Withdrawing；入口已撤回 / Withdrawn；流量异常 / Policy error；已就绪 / Ready；待就绪 / Pending |
+| 关机 | 关机中 / Stopping；已关机 / Stopped；关机受阻 / Stop blocked |
+| 开机 | 开机中 / Starting；已开机 / Started；开机受阻 / Start blocked |
+| 删除 | 删除中 / Deleting；已删除 / Deleted；删除受阻 / Delete blocked |
+
+执行中的主状态分别固定为「开机中」「关机中」「删除中」，具体阶段显示在状态下方的说明字段，并随宿主语言切换。完成和受阻状态单独保留；受阻时停止动画，错误原因可在详情或操作进度查看。
+
+| 主状态 | 说明字段中的阶段 |
+| --- | --- |
+| 开机中 | 待开机 / Start queued；恢复中 / Restoring；恢复入口中 / Publishing |
+| 关机中 | 待关机 / Stop queued；撤回入口中 / Withdrawing；缩容中 / Scaling down；核验关机中 / Checking stop |
+| 删除中 | 删除检查中 / Checking；撤回入口中 / Withdrawing；等待排空 / Draining；卸载中 / Uninstalling；清理服务中 / Cleaning up；回收空间中 / Reclaiming |
+
+列表优先展示删除进度、未完成的开机进度、关机进度，再判断当前控制器状态。开机完成后，列表重新展示控制器状态；「已开机」用于开机进度窗口。删除完成后服务会从列表移除，「已删除」可在删除进度窗口查看。
+
+展开行的推理实例健康状态：读取中 / Loading、状态未知 / Unknown、删除中 / Deleting、实例不存在 / Missing、部署异常 / Deploy failed、部署中 / Deploying、无运行实例 / Stopped、未就绪 / Not ready、部分就绪 / Partly ready、健康 / Healthy。
 
 建议可见列表每 5 秒刷新一次；请求失败退避至 15–30 秒并显示错误，页面隐藏或卸载时停止定时器。保留手动刷新，避免并发重复查询。轮询只是读取，不触发重新创建。
 
@@ -312,9 +333,10 @@ Fleet handler 的业务错误包含 `code`；Console 通用登录/授权中间�
 
 | 方法与相对路径 | 前端使用的响应或请求 |
 | --- | --- |
-| `GET /cluster` | `name`、`namespace?`、`allowDeploy`、`catalogs?`、`llmservice?`、`clusterUID?`。多目标时，Console 使用配置中与目标 Kubernetes 连接配对的 Swiss。Swiss 提供 `clusterUID` 时，Console 拒绝不匹配的请求。 |
+| `GET /cluster?catalogRefs=false` | `name`、`namespace?`、`allowDeploy`、`catalogs?`、`llmservice?`、`clusterUID?`。只读目录配置，跳过目录索引。多目标时，Console 使用配置中与目标 Kubernetes 连接配对的 Swiss。Swiss 提供 `clusterUID` 时，Console 拒绝不匹配的请求。 |
 | `GET /profile` | `{profile?, error?, ...}`。HTTP 200 也可能没有 profile 而带 error，必须检查。 |
-| `GET /catalog?catalog=...` | `{name, ref, schema, models, ...}`；多目录逐一读取。 |
+| `GET /catalog?catalog=...` | `{name, ref, schema, models, ...}`。第一步只读取当前目录，切换时按需加载，向导内复用成功结果。 |
+| `GET /deployments?catalogRefs=false` | 成员定位使用分页部署列表，跳过 catalog ref 漂移比对。 |
 | `GET /catalog/{model}?catalog=...&variant=...&version=...` | 配方详情，含 `variant`、`schema`、当前站点解析后的 `localPath` 等。向导用 `localPath` 预填权重目录，实际生效值以成员 Plan 为准。 |
 | `GET /nodes` | 读取当前 Swiss 的 `{cluster?, nodes, usageError?, ...}`；有 `cluster` 时核对所选集群。基础字段为 `GPUProduct/GPUResource/GPUs/Ready/Schedulable`，用量字段为 `gpusUsed/gpusFree`。缺省用量不能当 0。 |
 | `POST /plans` | 传 PlanRequest，200 直接返回 Plan，保存完整请求和响应。 |
@@ -417,3 +439,9 @@ Install 的 `note` 统一携带可识别的标记，例如 `inference-fleets:<op
 8. 验证带尾斜杠的集合请求经 Console 动态代理直接转发。双硬件验收须得到两个 release、两条 Route、一行 Fleet，并通过实际 status.endpoint 使用统一 modelName 完成真实推理；前端开发完成不等于集群验收已通过。
 
 本文与后端实施方案共同约束实现；原 `docs/design.md` 的接口概述和现有 mock 有差异时，以本文的字段、包装和恢复规则为准。修改交付时运行插件类型检查与构建。
+
+### 成员空间准备与自动授权
+
+`POST /api/inference-fleets/prepare-namespace`（可带 `?target=<id>`）接收 `{name, operationId}`，成功返回 `{namespace, managedNamespaceUID}`。后端核对目标 Swiss 与集群身份、准备带创建归属的 namespace，并用实际 fleetd 凭据确认 ModelRoute、Deployment、Pod 及配置声明的全部成员权限可用后才返回 200。前端随后才安装成员。
+
+权限尚未生效、控制器不可用或手工授权缺失时，返回 `NamespaceAuthorizationPending`；保留原 operationId 重试。不得因空间已经创建就跳过授权检查，也不得换 operationId 认领另一创建操作的空间。自动授权控制器只处理当前插件实例拥有的空间；历史服务需经创建记录与 namespace UID 核验后迁入。

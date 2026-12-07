@@ -36,6 +36,7 @@ type fleetShutdownWorkload struct {
 	Pods        *int   `json:"pods,omitempty"`
 	Terminating *int   `json:"terminating,omitempty"`
 	Message     string `json:"message,omitempty"`
+	deployment  *unstructured.Unstructured
 }
 
 type fleetShutdownPlan struct {
@@ -300,6 +301,7 @@ func (c *fleetShutdownSwiss) workload(ctx context.Context, member fleetMemberInp
 			result.Message = "member Deployment is being deleted"
 		default:
 			result.Deployment = deployment.GetName()
+			result.deployment = deployment
 			replicas, found, readErr := unstructured.NestedInt64(deployment.Object, "spec", "replicas")
 			if readErr == nil && found && replicas >= 0 && replicas <= 2147483647 {
 				desired := int(replicas)

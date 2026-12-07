@@ -51,7 +51,7 @@ npm run package
 
 插件自行添加的 Tailwind 工具类使用 `fleet:` 前缀（例如 `fleet:py-2`、`fleet:sm:p-4`）。独立样式表只编译此前缀，避免覆盖宿主 UI 组件的同名工具类；主题变量仍由宿主提供。
 
-开关机和删除只在管理员通过 `inferenceFleets.rbac.memberNamespaces` 明确授权的成员命名空间中读取资源。新建服务完成后，将实际成员命名空间加入站点 values 并升级插件；升级已有部署时，先列出所有存量成员命名空间。授权与安全回收的配置见[成员命名空间授权](docs/plugin-backend-migration.md#成员命名空间授权)。
+默认安装启用创建、开关机、彻底删除和命名空间回收。独立控制器自动授权由插件管理的成员命名空间，创建流程等待授权生效后继续部署。回收会发现目标集群实际安装的资源类型。历史或共享空间仍可通过 `inferenceFleets.rbac.memberNamespaces` 显式授权。见[成员命名空间授权](docs/plugin-backend-migration.md#成员命名空间授权)。
 
 ## 通过隧道测试服务
 

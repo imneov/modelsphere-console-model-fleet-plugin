@@ -23,6 +23,8 @@ type fleetSwissClient struct {
 	client *http.Client
 }
 
+const swissClusterMetadata = "cluster?catalogRefs=false"
+
 type fleetSwissProfile struct {
 	Namespace string `json:"namespace"`
 	Route     struct {
@@ -103,7 +105,11 @@ func (s *Server) newFleetSwissClient(ctx context.Context, caller *http.Request, 
 }
 
 func (c *fleetSwissClient) get(ctx context.Context, path string, result any) error {
+	path, query, hasQuery := strings.Cut(path, "?")
 	endpoint := c.target.url.JoinPath(path)
+	if hasQuery {
+		endpoint.RawQuery = query
+	}
 	request, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint.String(), nil)
 	if err != nil {
 		return fleetFailure(http.StatusServiceUnavailable, "FleetUnavailable", "invalid Swiss backend address")
@@ -161,7 +167,7 @@ func (c *fleetSwissClient) gateway(ctx context.Context, cfg *config.InferenceFle
 	var cluster struct {
 		AllowDeploy bool `json:"allowDeploy"`
 	}
-	if err := c.get(ctx, "cluster", &cluster); err != nil {
+	if err := c.get(ctx, swissClusterMetadata, &cluster); err != nil {
 		return nil, nil, err
 	}
 	if !cluster.AllowDeploy {

@@ -1,14 +1,18 @@
 package server
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"net/http"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 
 	"github.com/modelsphere/console-inference-fleets/internal/cluster"
 	"github.com/modelsphere/console-inference-fleets/internal/config"
+	authv1 "k8s.io/api/authorization/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
@@ -22,6 +26,11 @@ import (
 
 func TestFleetNamespacePrepareAndCapture(t *testing.T) {
 	srv, dyn := fleetCreateTestServer(t, nil)
+	typed := kfake.NewClientset()
+	typed.PrependReactor("create", "selfsubjectaccessreviews", func(a ktesting.Action) (bool, runtime.Object, error) {
+		return true, &authv1.SelfSubjectAccessReview{Status: authv1.SubjectAccessReviewStatus{Allowed: true}}, nil
+	})
+	srv.kube.WithTyped(typed)
 	dyn.PrependReactor("create", "namespaces", func(a ktesting.Action) (bool, runtime.Object, error) {
 		obj := a.(ktesting.CreateAction).GetObject().(*unstructured.Unstructured)
 		obj.SetUID("managed-ns")
@@ -68,7 +77,7 @@ func TestFleetNamespaceUnmanagedAndActor(t *testing.T) {
 	external.SetUID("existing")
 	dyn := dynamicfake.NewSimpleDynamicClient(runtime.NewScheme(), external)
 	kube := cluster.NewKubeFrom(dyn)
-	got, err := prepareFleetNamespace(t.Context(), kube, "external", "claim")
+	got, err := prepareFleetNamespace(t.Context(), kube, "external", "claim", nil)
 	if err == nil || got.ManagedNamespaceUID != "" || len(dyn.Actions()) != 1 || dyn.Actions()[0].GetVerb() != "get" {
 		t.Fatalf("external namespace claimed: %+v, %v", got, err)
 	}
@@ -95,6 +104,7 @@ func TestFleetNamespaceCleanup(t *testing.T) {
 		{"additional root certificate data", "cm", true},
 		{"modified ca.crt", "custom-ca", true},
 		{"unreadable resource", "forbidden", true},
+		{"automatic cleanup retries unreadable resource", "temporary-forbidden", false},
 		{"incomplete discovery", "discovery", true},
 		{"replacement namespace", "uid", true},
 		{"external namespace", "unclaimed", true},
@@ -108,6 +118,11 @@ func TestFleetNamespaceCleanup(t *testing.T) {
 			scope.config.MemberAccess = &config.MemberAccess{
 				Name: "fleetd-fleet-members", ServiceAccount: "fleetd", ServiceAccountNamespace: "modelsphere",
 				Rules: []config.MemberAccessRule{{APIGroups: []string{""}, Resources: []string{"pods"}, Verbs: []string{"list"}}},
+			}
+			if test.mutate == "temporary-forbidden" || test.mutate == "cr" {
+				scope.config.MemberAccess.Automatic = true
+				scope.config.MemberAccess.ListAllNamespaceResources = true
+				scope.config.MemberAccess.NamespaceVerbs = []string{"patch", "delete"}
 			}
 			const name = "qwen-dual"
 			ns := nsTestObject("Namespace", name)
@@ -182,8 +197,13 @@ func TestFleetNamespaceCleanup(t *testing.T) {
 					return true, nil, errors.New("discovery partial")
 				})
 			}
-			if test.mutate == "forbidden" {
+			if test.mutate == "forbidden" || test.mutate == "temporary-forbidden" {
+				attempts := 0
 				dyn.PrependReactor("list", "gadgets", func(a ktesting.Action) (bool, runtime.Object, error) {
+					attempts++
+					if test.mutate == "temporary-forbidden" && attempts > 1 {
+						return false, nil, nil
+					}
 					return true, nil, apierrors.NewForbidden(gadget.GroupResource(), "", errors.New("unavailable"))
 				})
 			}
@@ -197,18 +217,28 @@ func TestFleetNamespaceCleanup(t *testing.T) {
 				return false, nil, nil
 			})
 			kube := cluster.NewKubeFrom(dyn).WithTyped(discover)
-			done, message, err := cleanupFleetNamespace(t.Context(), kube, scope, fleet)
+			done, message, err := cleanupFleetNamespace(t.Context(), kube, scope, fleet, fleetShutdownOperation{})
+			if test.mutate == "temporary-forbidden" {
+				if done || err != nil || deletes != 0 || !strings.Contains(message, "gadgets.example.com") {
+					t.Fatalf("unreadable namespace did not stay pending: %t, %q, %v", done, message, err)
+				}
+				kept, err := dyn.Resource(fleetNamespacesGVR).Get(t.Context(), name, metav1.GetOptions{})
+				if err != nil || kept.GetAnnotations()[namespaceClaimAnnotation] != record.NamespaceClaim {
+					t.Fatalf("retry lost the namespace claim: %v", err)
+				}
+				done, message, err = cleanupFleetNamespace(t.Context(), kube, scope, fleet, fleetShutdownOperation{})
+			}
 			if err != nil || test.retained != done || test.retained != (deletes == 0) {
 				t.Fatalf("done=%t deletes=%d message=%s err=%v", done, deletes, message, err)
 			}
 			if done && strings.Contains(message, "ownership released") {
-				result, err := prepareFleetNamespace(t.Context(), kube, name, "next-operation")
+				result, err := prepareFleetNamespace(t.Context(), kube, name, "next-operation", nil)
 				if err == nil || result.ManagedNamespaceUID != "" {
 					t.Fatalf("retained namespace was accepted by another creation: %+v error=%v", result, err)
 				}
 			}
 			if !done {
-				done, message, err = cleanupFleetNamespace(t.Context(), kube, scope, fleet)
+				done, message, err = cleanupFleetNamespace(t.Context(), kube, scope, fleet, fleetShutdownOperation{})
 				if !done || err != nil || !strings.Contains(message, "removed") {
 					t.Fatalf("retry did not observe deletion: %t, %s, %v", done, message, err)
 				}
@@ -288,5 +318,126 @@ func TestFleetNameAvailabilityConflicts(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+func TestMemberAccessWaitChecksAllGrants(t *testing.T) {
+	for _, denied := range []string{"", "deployments", "secrets", "configmaps"} {
+		t.Run(denied, func(t *testing.T) {
+			typed := kfake.NewClientset()
+			seen := map[string]bool{}
+			var seenMu sync.Mutex
+			typed.PrependReactor("create", "selfsubjectaccessreviews", func(a ktesting.Action) (bool, runtime.Object, error) {
+				r := a.(ktesting.CreateAction).GetObject().(*authv1.SelfSubjectAccessReview)
+				attrs := r.Spec.ResourceAttributes
+				seenMu.Lock()
+				seen[attrs.Resource] = true
+				seenMu.Unlock()
+				return true, &authv1.SelfSubjectAccessReview{Status: authv1.SubjectAccessReviewStatus{Allowed: attrs.Resource != denied}}, nil
+			})
+			access := &config.MemberAccess{Rules: []config.MemberAccessRule{{APIGroups: []string{""}, Resources: []string{"secrets", "configmaps"}, Verbs: []string{"get", "list"}}}}
+			ctx, cancel := context.WithTimeout(t.Context(), 20*time.Millisecond)
+			defer cancel()
+			err := waitFleetMemberAccess(ctx, cluster.NewKubeFrom(nil).WithTyped(typed), "qwen", access)
+			if (err != nil) != (denied != "") {
+				t.Fatalf("denied=%s error=%v", denied, err)
+			}
+			if denied == "" {
+				for _, r := range []string{"modelroutes", "deployments", "pods", "secrets", "configmaps"} {
+					if !seen[r] {
+						t.Fatal("unchecked resource", r)
+					}
+				}
+			}
+		})
+	}
+}
+
+func TestManualMemberAccessStillVerified(t *testing.T) {
+	typed := kfake.NewClientset()
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if err := waitFleetMemberAccess(ctx, cluster.NewKubeFrom(nil).WithTyped(typed), "qwen", nil); err == nil {
+		t.Fatal("missing configuration bypassed permission verification")
+	}
+}
+
+func TestAutomaticNamespaceCleanupChecksTheScopedListGrant(t *testing.T) {
+	for _, grant := range []bool{false, true} {
+		typed := kfake.NewClientset()
+		typed.PrependReactor("create", "selfsubjectaccessreviews", func(a ktesting.Action) (bool, runtime.Object, error) {
+			attrs := a.(ktesting.CreateAction).GetObject().(*authv1.SelfSubjectAccessReview).Spec.ResourceAttributes
+			if attrs.Resource != "*" {
+				return true, &authv1.SelfSubjectAccessReview{Status: authv1.SubjectAccessReviewStatus{Allowed: true}}, nil
+			}
+			if attrs.Namespace != "qwen" || attrs.Group != "*" || attrs.Verb != "list" {
+				t.Errorf("incorrect Namespace cleanup grant: %+v", attrs)
+			}
+			return true, &authv1.SelfSubjectAccessReview{Status: authv1.SubjectAccessReviewStatus{Allowed: grant}}, nil
+		})
+		access := &config.MemberAccess{Automatic: true, ListAllNamespaceResources: true, NamespaceVerbs: []string{"delete"}}
+		ctx, cancel := context.WithTimeout(t.Context(), 100*time.Millisecond)
+		err := waitFleetMemberAccess(ctx, cluster.NewKubeFrom(nil).WithTyped(typed), "qwen", access)
+		cancel()
+		if grant != (err == nil) {
+			t.Fatalf("list grant %t, got %v", grant, err)
+		}
+	}
+}
+
+func TestMemberRulesReviewRequiresCompleteUnrestrictedRules(t *testing.T) {
+	attrs := authv1.ResourceAttributes{Namespace: "qwen", Group: "apps", Resource: "deployments", Verb: "list"}
+	rule := authv1.ResourceRule{APIGroups: []string{"apps"}, Resources: []string{"deployments"}, Verbs: []string{"list"}, ResourceNames: []string{"one"}}
+	if memberRuleAllows([]authv1.ResourceRule{rule}, attrs) {
+		t.Fatal("named grant authorized namespace-wide list")
+	}
+	rule.ResourceNames = nil
+	if !memberRuleAllows([]authv1.ResourceRule{rule}, attrs) {
+		t.Fatal("valid rule not matched")
+	}
+	attrs.Group = "other"
+	if memberRuleAllows([]authv1.ResourceRule{rule}, attrs) {
+		t.Fatal("wrong API group matched")
+	}
+	for _, incomplete := range []bool{false, true} {
+		typed := kfake.NewClientset()
+		accessReviews := 0
+		typed.PrependReactor("create", "selfsubjectrulesreviews", func(a ktesting.Action) (bool, runtime.Object, error) {
+			return true, &authv1.SelfSubjectRulesReview{Status: authv1.SubjectRulesReviewStatus{Incomplete: incomplete, ResourceRules: []authv1.ResourceRule{{APIGroups: []string{"*"}, Resources: []string{"*"}, Verbs: []string{"*"}}}}}, nil
+		})
+		var mu sync.Mutex
+		typed.PrependReactor("create", "selfsubjectaccessreviews", func(a ktesting.Action) (bool, runtime.Object, error) {
+			mu.Lock()
+			accessReviews++
+			mu.Unlock()
+			return true, &authv1.SelfSubjectAccessReview{Status: authv1.SubjectAccessReviewStatus{Allowed: true}}, nil
+		})
+		if err := waitFleetMemberAccess(t.Context(), cluster.NewKubeFrom(nil).WithTyped(typed), "qwen", nil); err != nil {
+			t.Fatal(err)
+		}
+		if (accessReviews > 0) != incomplete {
+			t.Fatalf("incomplete=%t individual reviews=%d", incomplete, accessReviews)
+		}
+	}
+}
+
+func TestNamespaceWriteUsesExactAccessReview(t *testing.T) {
+	typed := kfake.NewClientset()
+	typed.PrependReactor("create", "selfsubjectrulesreviews", func(a ktesting.Action) (bool, runtime.Object, error) {
+		return true, &authv1.SelfSubjectRulesReview{Status: authv1.SubjectRulesReviewStatus{ResourceRules: []authv1.ResourceRule{{APIGroups: []string{"*"}, Resources: []string{"*"}, Verbs: []string{"*"}}}}}, nil
+	})
+	checked := false
+	typed.PrependReactor("create", "selfsubjectaccessreviews", func(a ktesting.Action) (bool, runtime.Object, error) {
+		attrs := a.(ktesting.CreateAction).GetObject().(*authv1.SelfSubjectAccessReview).Spec.ResourceAttributes
+		if attrs.Namespace != "" || attrs.Resource != "namespaces" || attrs.Name != "qwen" || attrs.Verb != "delete" {
+			t.Errorf("wrong cluster-scoped permission check: %+v", attrs)
+		}
+		checked = true
+		return true, &authv1.SelfSubjectAccessReview{Status: authv1.SubjectAccessReviewStatus{Allowed: false}}, nil
+	})
+	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Millisecond)
+	defer cancel()
+	if err := waitFleetMemberAccess(ctx, cluster.NewKubeFrom(nil).WithTyped(typed), "qwen", &config.MemberAccess{NamespaceVerbs: []string{"delete"}}); err == nil || !checked {
+		t.Fatalf("namespace write was not verified: checked=%t error=%v", checked, err)
 	}
 }

@@ -321,9 +321,10 @@ export interface FleetApi {
   prepareNamespace(name: string, operationId: string, signal?: AbortSignal): Promise<string | undefined>;
   loadRecoveryContext(signal?: AbortSignal): Promise<Pick<WizardData, "targetId" | "clusterName" | "fleetNamespace" | "allowDeploy">>;
   loadWizard(signal?: AbortSignal): Promise<WizardSiteData>;
+  loadCatalog(catalog: string, signal?: AbortSignal): Promise<WizardModel[]>;
   loadGpuGroups(clusterName: string, signal?: AbortSignal): Promise<GpuGroup[]>;
   defaultWeightPath(catalog: string, model: string, variant: string, version?: string, signal?: AbortSignal): Promise<string | undefined>;
-  recipeHistory(catalog: string, model: string, variant: string): Promise<SwissRecipeHistory>;
+  recipeHistory(catalog: string, model: string, variant: string, signal?: AbortSignal): Promise<SwissRecipeHistory>;
   recipeVersion(catalog: string, model: string, variant: string, version?: string): Promise<Recipe>;
   memberRecipe(source: SwissPlan["source"], signal?: AbortSignal): Promise<MemberRecipe>;
   previewMember(input: CreateInput, selection: GroupSelection, group: GpuGroup, recipe: Recipe, memberId: string, release: string, routeOverrides?: WizardData["routeOverrides"]): Promise<MemberPreview>;
@@ -373,7 +374,7 @@ interface SwissCluster {
   name: string;
   namespace?: string;
   allowDeploy: boolean;
-  catalogs?: { name: string }[];
+  catalogs?: WizardSiteData["catalogs"];
   llmservice?: { served?: boolean; available?: boolean; newInstalls?: ApplyWith };
 }
 
@@ -424,7 +425,7 @@ interface SwissModel {
   description?: string;
   tags?: string[];
   source?: { hf?: string };
-  variants: SwissRecipe[];
+  variants?: SwissRecipe[] | null;
   defaultVariant?: string;
   tuning?: WizardModel["tuning"];
 }
@@ -443,12 +444,15 @@ interface SwissModelDetail {
 
 const fleetCollection = "/api/inference-fleets/";
 const fleetTargets = `${fleetCollection}targets`;
-const legacyTarget: FleetTarget = { id: "", label: "当前集群", swissPrefix: "/api/deploy", canDeploy: true, canShutdown: true };
+const legacySwissPrefix = "/api/deploy";
+const consoleSwissPrefix = "/oapis/swiss.modelsphere.dev/v1alpha1";
+const legacyTarget: FleetTarget = { id: "", label: "当前集群", swissPrefix: legacySwissPrefix, canDeploy: true, canShutdown: true };
 const fleetPath = (ns: string, name: string) => `${fleetCollection}${encodeURIComponent(ns)}/${encodeURIComponent(name)}`;
 const targetIdPattern = /^[a-z0-9](?:[-a-z0-9]{0,61}[a-z0-9])?$/;
 const targetDeployPrefix = (id: string) => `${fleetTargets}/${encodeURIComponent(id)}/deploy`;
 
-function isLegacySwissPrefix(prefix: string) {
+function isSingleSwissPrefix(prefix: string) {
+  if (prefix === consoleSwissPrefix) return true;
   return /^\/api(?:\/[A-Za-z0-9_.~-]+)+$/.test(prefix)
     && !prefix.split("/").some((segment) => segment === "." || segment === "..")
     && prefix !== fleetCollection.slice(0, -1) && !prefix.startsWith(fleetCollection);
@@ -634,7 +638,7 @@ function modelRow(model: SwissModel, catalog: string): WizardModel {
     description: model.description,
     tags: model.tags ?? [],
     source: model.source?.hf ? { hf: model.source.hf } : undefined,
-    variants: model.variants.map(recipeRow),
+    variants: (model.variants ?? []).map(recipeRow),
     defaultVariant: model.defaultVariant,
     tuning: model.tuning,
   };
@@ -760,6 +764,31 @@ export function selectModelRoute(objects: SwissObject[], route?: string): SwissO
   return visible[0];
 }
 
+async function consoleRouteMissing(response: Response) {
+  if (response.status !== 404) return false;
+  const body = (await response.clone().text()).trim();
+  if (body === "404 page not found") return true;
+  try {
+    const data: unknown = JSON.parse(body);
+    return isRecord(data) && data.error === "not found" && data.code === undefined;
+  } catch {
+    return false;
+  }
+}
+
+export function createConsoleApi(transport: Transport): FleetApi {
+  let useLegacySwiss = false;
+  return createApi(async (path, init) => {
+    if (useLegacySwiss || !path.startsWith(`${legacySwissPrefix}/`)) return transport(path, init);
+    const response = await transport(`${consoleSwissPrefix}${path.slice(legacySwissPrefix.length)}`, init);
+    if (init?.method !== "GET" || !await consoleRouteMissing(response)) return response;
+    init.signal?.throwIfAborted();
+    const fallback = await transport(path, init);
+    if (fallback.ok) useLegacySwiss = true;
+    return fallback;
+  });
+}
+
 export function createApi(transport: Transport, target: FleetTarget = legacyTarget): FleetApi {
   const { id, swissPrefix: deployPrefix, canDeploy } = target;
   const targetId = id || undefined;
@@ -814,9 +843,10 @@ export function createApi(transport: Transport, target: FleetTarget = legacyTarg
   }
 
   async function cluster(signal?: AbortSignal) {
-    return swissObject<SwissCluster>(await request(`${deployPrefix}/cluster`, { signal }), "站点", (data) =>
+    return swissObject<SwissCluster>(await request(`${deployPrefix}/cluster?catalogRefs=false`, { signal }), "站点", (data) =>
       isString(data.name) && isBoolean(data.allowDeploy) && optionalFields(data, ["namespace"], isString)
-      && optionalFields(data, ["catalogs"], (items) => Array.isArray(items) && items.every((item: unknown) => isRecord(item) && isText(item.name)))
+      && optionalFields(data, ["catalogs"], (items) => Array.isArray(items) && items.every((item: unknown) =>
+        isRecord(item) && isText(item.name) && optionalFields(item, ["default"], isBoolean)))
       && optionalFields(data, ["llmservice"], isRecord));
   }
 
@@ -893,7 +923,7 @@ export function createApi(transport: Transport, target: FleetTarget = legacyTarg
         }
         const singleDefault = rawItems.length === 1 && item.id === defaultTarget;
         if (item.swissPrefix !== targetDeployPrefix(item.id) && (!singleDefault
-          || !(isLegacySwissPrefix(item.swissPrefix) || (item.swissPrefix === "" && !item.canDeploy && !item.canShutdown)))) {
+          || !(isSingleSwissPrefix(item.swissPrefix) || (item.swissPrefix === "" && !item.canDeploy && !item.canShutdown)))) {
           throw new Error("Console 返回的目标集群部署地址无效。");
         }
         return {
@@ -935,9 +965,6 @@ export function createApi(transport: Transport, target: FleetTarget = legacyTarg
       ]);
       if (!isText(site.name)) throw new Error("当前 Swiss 站点尚未配置名称。");
       if (profile.name !== undefined && profile.name !== site.name) throw new Error("Swiss 站点配置与当前目标集群不一致，请重新加载。");
-      const selectors = site.catalogs?.length ? site.catalogs : [{ name: "" }];
-      const indexes = await Promise.all(selectors.map(({ name }) =>
-        request<SwissCatalog>(`${deployPrefix}/catalog${query({ catalog: name })}`, { signal })));
       return {
         targetId,
         clusterName: site.name,
@@ -946,8 +973,13 @@ export function createApi(transport: Transport, target: FleetTarget = legacyTarg
         fleetNamespace: fleets.namespace,
         routeOverrides: fleetRouteOverrides(profile),
         allowDeploy: canDeploy && site.allowDeploy,
-        models: indexes.flatMap((index) => index.models.map((model) => modelRow(model, index.name || ""))),
+        catalogs: site.catalogs?.length ? site.catalogs : [{ name: "" }],
       };
+    },
+    async loadCatalog(catalog, signal) {
+      const index = swissObject<SwissCatalog>(await request(`${deployPrefix}/catalog${query({ catalog })}`, { signal }), "模型目录", (data) =>
+        isString(data.name) && (!catalog || data.name === catalog) && Array.isArray(data.models));
+      return index.models.map((model) => modelRow(model, index.name));
     },
     async loadGpuGroups(clusterName, signal) {
       const site = await cluster(signal);
@@ -971,8 +1003,8 @@ export function createApi(transport: Transport, target: FleetTarget = legacyTarg
       if (path !== undefined && !isString(path)) throw new Error("Swiss 返回的模型权重目录格式无效。");
       return path;
     },
-    async recipeHistory(catalog, model, variant) {
-      const result = await request(`${modelPath(model)}/history${query({ catalog, variant })}`);
+    async recipeHistory(catalog, model, variant, signal) {
+      const result = await request(`${modelPath(model)}/history${query({ catalog, variant })}`, { signal });
       return swissObject<SwissRecipeHistory>(result, "配方版本", (data) => data.model === model && data.variant === variant
         && Array.isArray(data.revisions) && data.revisions.every((item: unknown) => isRecord(item) && isText(item.version)));
     },
@@ -1063,7 +1095,7 @@ export function createApi(transport: Transport, target: FleetTarget = legacyTarg
       return writeMember("apply", member, { note, expectRevision, applyWith });
     },
     async listDeployments(page, signal) {
-      const payload = await request(`${deployPrefix}/deployments?page=${page}&perPage=25`, { signal });
+      const payload = await request(`${deployPrefix}/deployments?page=${page}&perPage=25&catalogRefs=false`, { signal });
       return swissObject<SwissDeployments>(payload, "推理实例列表", (data) => data.page === page
         && isCount(data.perPage) && data.perPage > 0 && isRecord(data.summary) && isCount(data.summary.total)
         && Array.isArray(data.deployments) && data.deployments.every((deployment: unknown) => isRecord(deployment)

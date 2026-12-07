@@ -5,6 +5,7 @@ import (
 	"io"
 	"net/url"
 	"os"
+	"slices"
 	"strings"
 
 	"gopkg.in/yaml.v3"
@@ -103,10 +104,18 @@ type InferenceFleets struct {
 }
 
 type MemberAccess struct {
-	Name                    string             `yaml:"name"`
-	ServiceAccount          string             `yaml:"serviceAccount"`
-	ServiceAccountNamespace string             `yaml:"serviceAccountNamespace"`
-	Rules                   []MemberAccessRule `yaml:"rules"`
+	Automatic                 bool               `yaml:"automatic,omitempty"`
+	ListAllNamespaceResources bool               `yaml:"listAllNamespaceResources,omitempty"`
+	ClusterRole               string             `yaml:"clusterRole,omitempty"`
+	NamespaceVerbs            []string           `yaml:"namespaceVerbs,omitempty"`
+	Name                      string             `yaml:"name"`
+	ServiceAccount            string             `yaml:"serviceAccount"`
+	ServiceAccountNamespace   string             `yaml:"serviceAccountNamespace"`
+	Rules                     []MemberAccessRule `yaml:"rules"`
+}
+
+func (a *MemberAccess) Owner() string {
+	return a.ServiceAccountNamespace + "/" + a.ServiceAccount
 }
 
 type MemberAccessRule struct {
@@ -116,13 +125,14 @@ type MemberAccessRule struct {
 }
 
 type FleetTarget struct {
-	ID           string       `yaml:"id"`
-	Label        string       `yaml:"label,omitempty"`
-	Kubeconfig   string       `yaml:"kubeconfig"`
-	Context      string       `yaml:"context,omitempty"`
-	Namespace    string       `yaml:"namespace"`
-	SwissBackend string       `yaml:"swissBackend"`
-	Gateway      FleetGateway `yaml:"gateway,omitempty"`
+	ID           string        `yaml:"id"`
+	Label        string        `yaml:"label,omitempty"`
+	Kubeconfig   string        `yaml:"kubeconfig"`
+	Context      string        `yaml:"context,omitempty"`
+	Namespace    string        `yaml:"namespace"`
+	SwissBackend string        `yaml:"swissBackend"`
+	Gateway      FleetGateway  `yaml:"gateway,omitempty"`
+	MemberAccess *MemberAccess `yaml:"memberAccess,omitempty"`
 }
 
 func (c *InferenceFleets) DefaultTargetID() string {
@@ -150,6 +160,9 @@ func (c *Config) validateFleetTargets() error {
 	if len(validation.IsDNS1123Label(fleets.Namespace)) != 0 {
 		return fmt.Errorf("%s: inferenceFleets.namespace must be set for the default target", c.origin())
 	}
+	if err := validateMemberAccess(fleets.MemberAccess); err != nil {
+		return fmt.Errorf("%s: %w", c.origin(), err)
+	}
 	static := make(map[string]bool, len(c.Backends))
 	for _, backend := range c.Backends {
 		static[backend.Name] = backend.URL != ""
@@ -173,7 +186,49 @@ func (c *Config) validateFleetTargets() error {
 		if !static[target.SwissBackend] || bound[target.SwissBackend] {
 			return fmt.Errorf("%s: swissBackend must reference a distinct configured Swiss URL backend", where)
 		}
+		if err := validateMemberAccess(target.MemberAccess); err != nil {
+			return fmt.Errorf("%s: %w", where, err)
+		}
 		ids[target.ID], bound[target.SwissBackend] = true, true
+	}
+	return nil
+}
+
+func validateMemberAccess(a *MemberAccess) error {
+	if a == nil {
+		return nil
+	}
+	if len(validation.IsDNS1123Subdomain(a.Name)) != 0 || len(validation.IsDNS1123Label(a.ServiceAccount)) != 0 || len(validation.IsDNS1123Label(a.ServiceAccountNamespace)) != 0 || len(a.Rules) == 0 || slices.ContainsFunc(a.NamespaceVerbs, func(v string) bool { return v != "patch" && v != "delete" }) {
+		return fmt.Errorf("invalid member access configuration")
+	}
+	if a.Automatic && (len(validation.IsDNS1123Subdomain(a.ClusterRole)) != 0 || len(a.ClusterRole) > 200) {
+		return fmt.Errorf("invalid automatic member access ClusterRole")
+	}
+	if a.ListAllNamespaceResources && (!a.Automatic || !slices.Contains(a.NamespaceVerbs, "delete")) {
+		return fmt.Errorf("listing all namespace resources requires automatic namespace cleanup")
+	}
+	for _, rule := range a.Rules {
+		if len(rule.APIGroups) == 0 || len(rule.Resources) == 0 || len(rule.Verbs) == 0 {
+			return fmt.Errorf("empty member access rule")
+		}
+		for _, group := range rule.APIGroups {
+			if group != "" && len(validation.IsDNS1123Subdomain(group)) != 0 {
+				return fmt.Errorf("invalid member access API group")
+			}
+		}
+		for _, resource := range rule.Resources {
+			if resource == "*" || strings.Contains(resource, "/") || len(validation.IsDNS1123Subdomain(resource)) != 0 {
+				return fmt.Errorf("invalid member access resource")
+			}
+		}
+		for _, verb := range rule.Verbs {
+			if verb == "delete" && slices.Equal(rule.APIGroups, []string{"coordination.k8s.io"}) && slices.Equal(rule.Resources, []string{"leases"}) {
+				continue
+			}
+			if verb != "get" && verb != "list" {
+				return fmt.Errorf("member access rules may only grant read access and CART Lease deletion")
+			}
+		}
 	}
 	return nil
 }

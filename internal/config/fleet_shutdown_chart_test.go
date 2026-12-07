@@ -10,7 +10,7 @@ import (
 func TestFleetChartShutdownPersistence(t *testing.T) {
 	for _, enabled := range []string{"false", "true"} {
 		t.Run(enabled, func(t *testing.T) {
-			objects := renderFleetChart(t, "inferenceFleets:\n  namespace: llm-route\n  rbac:\n    memberNamespaces: [qwen-service]\n    allowShutdown: "+enabled+"\n")
+			objects := renderFleetChart(t, "inferenceFleets:\n  namespace: llm-route\n  rbac:\n    memberNamespaces: [qwen-service]\n    allowDelete: false\n    allowShutdown: "+enabled+"\n")
 			resources := map[string]string{
 				"Role/console-fleetd-fleet-shutdown":               "modelsphere",
 				"RoleBinding/console-fleetd-fleet-shutdown":        "modelsphere",

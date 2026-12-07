@@ -1,17 +1,20 @@
 import { useEffect, useRef, useState } from "react";
-import { Alert, AlertDescription, Button, ConfirmDialog, Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle, StatusIndicator, type StatusVariant } from "@modelsphere/ui";
+import { Alert, AlertDescription, Button, ConfirmDialog, Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle, type StatusVariant } from "@modelsphere/ui";
 import { formatApiError, type Fleet, type FleetApi, type FleetDeletionOperation } from "./api";
 import { fleetServiceName } from "./memberServices";
+import { FleetStatusIndicator, FleetStatusText } from "./FleetStatus";
 
 const phases: Record<FleetDeletionOperation["phase"], string> = {
-  pending: "检查删除范围", withdrawing: "撤回统一入口中", draining: "等待删除宽限时间",
-  uninstalling: "卸载成员中", "deleting-fleet": "清理聚合服务中", "cleaning-namespace": "回收成员命名空间中", completed: "已彻底删除", blocked: "删除受阻",
+  pending: "删除检查中", withdrawing: "撤回入口中", draining: "等待排空",
+  uninstalling: "卸载中", "deleting-fleet": "清理服务中", "cleaning-namespace": "回收空间中", completed: "已删除", blocked: "删除受阻",
 };
 
 export function deletionStatus(op: FleetDeletionOperation) {
+  const active = op.phase !== "blocked" && op.phase !== "completed";
   return {
-    label: phases[op.phase], variant: (op.phase === "blocked" ? "error" : op.phase === "completed" ? "success" : "info") as StatusVariant,
-    animated: op.phase !== "blocked" && op.phase !== "completed", message: op.message,
+    label: active ? "删除中" : phases[op.phase], stage: active ? phases[op.phase] : undefined,
+    variant: (op.phase === "blocked" ? "error" : op.phase === "completed" ? "success" : "info") as StatusVariant,
+    animated: active, message: op.message,
   };
 }
 
@@ -100,14 +103,15 @@ export function FleetDeletionDialog({ fleet, api, canDelete, onClose, onRefresh 
           <p className="fleet:text-sm fleet:text-muted-foreground">聚合服务：{namespace}/{name} · 目标集群：{api.targetId || "默认集群"}</p>
           {loading && <p role="status">正在核对删除进度…</p>}
           {status && operation && <div className="fleet:space-y-1" role="status">
-            <StatusIndicator {...status} />
-            <p className="fleet:text-sm">统一入口：{operation.gateway.state === "withdrawn" ? "配置已撤回" : operation.gateway.state === "unknown" ? "待核验" : "等待撤回"}</p>
+            <FleetStatusIndicator label={status.label} variant={status.variant} animated={status.animated} />
+            {status.stage && <p className="fleet:pl-4.5 fleet:text-xs fleet:text-muted-foreground"><FleetStatusText label={status.stage} /></p>}
+            <p className="fleet:text-sm">统一入口：<FleetStatusText label={operation.gateway.state === "withdrawn" ? "已撤回" : operation.gateway.state === "unknown" ? "待核验" : "待撤回"} /></p>
             {operation.phase === "draining" && <p className="fleet:text-sm fleet:text-muted-foreground">入口配置撤回后等待 30 秒，再开始卸载。</p>}
             {operation.message && <p className="fleet:break-words fleet:text-sm fleet:text-muted-foreground">{operation.message}</p>}
           </div>}
           <ul className="fleet:space-y-2 fleet:text-sm">{members.map((member) => <li key={member.name} className="fleet:rounded-md fleet:border fleet:p-3">
             <div className="fleet:flex fleet:justify-between fleet:gap-3"><span>{member.name} · {member.namespace}/{member.release}</span>
-              {"phase" in member && <span>{member.phase === "stopped" ? "已删除" : member.phase === "blocked" ? "受阻" : member.phase === "uninstalling" ? "卸载中" : member.phase === "verifying" ? "核验资源清理" : "待处理"}</span>}
+              {"phase" in member && <span><FleetStatusText label={member.phase === "stopped" ? "已删除" : member.phase === "blocked" ? "受阻" : member.phase === "uninstalling" ? "卸载中" : member.phase === "verifying" ? "清理核验中" : "待处理"} /></span>}
             </div>
             {"error" in member && !!member.error && <p className="fleet:mt-1 fleet:break-words fleet:text-destructive">{String(member.error)}</p>}
           </li>)}</ul>

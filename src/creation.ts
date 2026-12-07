@@ -56,7 +56,7 @@ export interface GpuGroup {
   cardsByNode: number[];
 }
 
-export interface WizardData {
+export interface WizardSiteData {
   targetId?: string;
   clusterName: string;
   namespace: string;
@@ -67,11 +67,13 @@ export interface WizardData {
   };
   fleetNamespace: string;
   allowDeploy: boolean;
-  models: WizardModel[];
-  gpuGroups: GpuGroup[];
+  catalogs: { name: string; default?: boolean }[];
 }
 
-export type WizardSiteData = Omit<WizardData, "gpuGroups">;
+export interface WizardData extends WizardSiteData {
+  model: WizardModel;
+  gpuGroups: GpuGroup[];
+}
 
 export interface GroupSelection {
   groupId: string;
@@ -237,8 +239,8 @@ export async function previewCreation(api: FleetApi, data: WizardData, draft: Om
   if (!input.modelName.trim() || Array.from(input.modelName).length > 200) throw new Error("请输入不超过 200 个字符的名称。");
   if (input.localPath && !input.localPath.startsWith("/")) throw new Error("权重目录必须填写绝对路径。");
   if (!input.members.length || input.members.length > 32) throw new Error("请选择 1 至 32 个 GPU 资源组。");
-  const model = data.models.find((entry) => entry.name === input.model && entry.catalog === input.catalog);
-  if (!model) throw new Error("所选模型不在当前目录中。");
+  const { model } = data;
+  if (model?.name !== input.model || model.catalog !== input.catalog) throw new Error("所选模型不在当前目录中。");
 
   const selected = new Set<string>();
   const fleets = await api.listFleets();

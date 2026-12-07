@@ -1,11 +1,12 @@
-import { useMemo } from "react";
-import { createPlugin, getBusiness, usePermissions } from "@modelsphere/plugin-sdk";
+import { useMemo, type ReactNode } from "react";
+import { createPlugin, getBusiness, getHostSDK, usePermissions } from "@modelsphere/plugin-sdk";
 import { Alert, AlertDescription, LoadingBlock } from "@modelsphere/ui";
 import { Link, useNavigate, useParams, useSearchParams } from "react-router";
-import { createApi, type Transport } from "./api";
+import { createConsoleApi, type Transport } from "./api";
 import { FleetBrowser } from "./FleetBrowser";
 import { MemberServiceDetail } from "./MemberServiceDetail";
 import { QuickCreate } from "./QuickCreate";
+import { FleetStatusLocale } from "./FleetStatus";
 
 declare const __PLUGIN_VERSION__: string;
 
@@ -23,10 +24,17 @@ interface ConsoleBusiness {
   };
 }
 
-const api = createApi((path, init) => {
+const api = createConsoleApi((path, init) => {
   const { console } = getBusiness<ConsoleBusiness>();
   return console.apiFetch(path, init);
 });
+
+function FleetPage({ children }: { children: ReactNode }) {
+  const locale = getHostSDK().useLocale();
+  return <FleetStatusLocale.Provider value={locale}>
+    <div className="fleet-page fleet:h-full fleet:min-h-0">{children}</div>
+  </FleetStatusLocale.Provider>;
+}
 
 function ListPage() {
   const navigate = useNavigate();
@@ -35,7 +43,7 @@ function ListPage() {
   const { hasPermission, loading: permissionsLoading } = usePermissions();
 
   return (
-    <div className="fleet-page fleet:h-full fleet:min-h-0">
+    <FleetPage>
       <FleetBrowser api={api} permissionsLoading={permissionsLoading}
         selectedFleet={fleet ? { name: fleet, namespace: search.get("namespace") ?? "" } : undefined}
         fleetDetailPath={({ metadata }) => `${listPath}/${encodeURIComponent(metadata.name)}/details?${new URLSearchParams({ namespace: metadata.namespace })}`}
@@ -50,7 +58,7 @@ function ListPage() {
           return `${servicePath}/${encodeURIComponent(release)}?${query}`;
         }}
         onCreate={() => navigate(createPath)} />
-    </div>
+    </FleetPage>
   );
 }
 
@@ -63,13 +71,13 @@ function CreatePage() {
   const recoveryKey = `modelsphere.inference-fleets:${username || "current-user"}`;
 
   return (
-    <div className="fleet-page fleet:h-full fleet:min-h-0">
+    <FleetPage>
       {loading ? <LoadingBlock /> : (
         <QuickCreate key={recoveryKey} api={api} actor={actor} canCreate={hasPermission(createPermission)} recoveryKey={recoveryKey}
           onBack={() => navigate(listPath)}
           onComplete={() => navigate(listPath, { replace: true })} />
       )}
-    </div>
+    </FleetPage>
   );
 }
 
@@ -80,7 +88,7 @@ function MemberServicePage() {
   const namespace = searchParams.get("namespace") ?? "";
   const canView = !loading && hasPermission(viewPermission);
   return (
-    <div className="fleet-page fleet:h-full fleet:min-h-0">
+    <FleetPage>
       {loading ? <LoadingBlock /> : canView && namespace && release ? (
         <MemberServiceDetail api={api} member={{ namespace, release }} backTo={listPath} />
       ) : (
@@ -91,7 +99,7 @@ function MemberServicePage() {
           </Alert>
         </div>
       )}
-    </div>
+    </FleetPage>
   );
 }
 

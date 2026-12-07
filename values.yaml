@@ -30,13 +30,15 @@ inferenceFleets:
   targets: []
   rbac:
     create: true
-    allowCreate: false
-    allowShutdown: false
-    allowDelete: false
-    allowNamespaceCleanup: false
-    # Existing local member namespaces. Only these receive lifecycle read access.
+    allowCreate: true
+    allowShutdown: true
+    allowDelete: true
+    allowNamespaceCleanup: true
+    # Authorize newly created member namespaces through a separate controller.
+    autoAuthorizeMembers: true
+    # Optional grants for existing, unmanaged member namespaces.
     memberNamespaces: []
-    # Cleanup retains a namespace if discovery finds a resource it cannot list.
+    # Explicit list grants for memberNamespaces and manual authorization.
     namespaceCleanupResources:
       - apiGroup: ""
         resources: [pods, services, endpoints, configmaps, secrets, serviceaccounts, persistentvolumeclaims, replicationcontrollers, podtemplates, resourcequotas, limitranges]

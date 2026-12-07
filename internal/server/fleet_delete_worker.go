@@ -153,7 +153,7 @@ func (s *Server) advanceFleetDeletion(ctx context.Context, record *fleetShutdown
 				return
 			}
 			check, cancel := context.WithTimeout(ctx, 2*time.Minute)
-			done, message, err := cleanupFleetNamespace(check, kube, scope, current)
+			done, message, err := cleanupFleetNamespace(check, kube, scope, current, op)
 			cancel()
 			if err != nil {
 				fail(err)
@@ -161,7 +161,7 @@ func (s *Server) advanceFleetDeletion(ctx context.Context, record *fleetShutdown
 			}
 			if !done {
 				if time.Since(op.NamespaceCleanupStarted) > 15*time.Minute {
-					fail(errors.New("namespace cleanup has not finished; inspect the namespace and continue deletion"))
+					fail(fmt.Errorf("namespace cleanup has not finished: %s", message))
 				} else if message != op.Message {
 					op.Message = message
 					s.saveFleetShutdown(ctx, record, op)
@@ -316,6 +316,13 @@ func (s *Server) deleteFleetMember(ctx context.Context, record *fleetShutdownRec
 	}
 	if state.HelmSecretUID != "" && state.HelmSecretUID != secretUID {
 		return false, errors.New("member Helm release Secret was replaced before uninstall")
+	}
+	if creation := fleetCreationRecord(current); state.DeleteRequestedAt.IsZero() && creation != nil && creation.ManagedNamespaceUID != "" && member.Namespace == current.GetName() {
+		lease, err := captureFleetCartLease(ctx, kube, observation.Cart.deployment)
+		if err != nil {
+			return false, err
+		}
+		state.CartLease = lease
 	}
 	state.HelmSecretUID = secretUID
 	state.DeleteRequestedAt, state.Retry = time.Now().UTC(), false

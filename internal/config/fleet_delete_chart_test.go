@@ -7,10 +7,10 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 )
 
-func TestFleetChartDeletionIsIndependentAndOptIn(t *testing.T) {
+func TestFleetChartDeletionToggle(t *testing.T) {
 	for _, enabled := range []string{"false", "true"} {
 		t.Run(enabled, func(t *testing.T) {
-			objects := renderFleetChart(t, "inferenceFleets:\n  namespace: llm-route\n  rbac:\n    memberNamespaces: [qwen-service]\n    allowShutdown: false\n    allowDelete: "+enabled+"\n")
+			objects := renderFleetChart(t, "inferenceFleets:\n  namespace: llm-route\n  rbac:\n    memberNamespaces: [qwen-service]\n    allowNamespaceCleanup: false\n    allowShutdown: false\n    allowDelete: "+enabled+"\n")
 			foundRole, foundEnv, foundSecretGet := false, false, false
 			for _, obj := range objects {
 				kind, _, _ := unstructured.NestedString(obj, "kind")

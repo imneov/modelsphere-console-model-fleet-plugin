@@ -17,7 +17,7 @@ import { countRange, DeploymentReview, ReviewProperties, ReviewRecipeBadges, typ
 import {
   executeCreation, matchingRecipes, namespaceRestartWarning, previewCreation, recipeInfo, recipeLabel, resourceRange, sortedGpuGroups, startExecution,
   type Execution, type GpuGroup, type MemberPreview,
-  type OperationActor, type Preview, type Recipe, type WizardData, type WizardModel,
+  type OperationActor, type Preview, type Recipe, type WizardData, type WizardModel, type WizardSiteData,
 } from "./creation";
 
 type Step = 0 | 1 | 2;
@@ -157,53 +157,69 @@ function Stepper({ step, model, rows, onChange }: { step: Step; model?: WizardMo
 }
 
 type ModelPickerNavigation = { locateSelected: () => void };
+const stepLoadingClassName = "fleet:min-h-24 fleet:flex-1 fleet:p-4 fleet:text-center";
 
-function ModelPicker({ models, selected, onSelect, navigationRef }: { models: WizardModel[]; selected?: string; onSelect: (model: WizardModel) => void; navigationRef: Ref<ModelPickerNavigation> }) {
+function ModelPicker({ catalogs, catalog, models, error, selected, onCatalogChange, onRetry, onSelect, navigationRef }: {
+  catalogs: WizardSiteData["catalogs"];
+  catalog: string | undefined;
+  models?: WizardModel[];
+  error: string;
+  selected?: WizardModel;
+  onCatalogChange: (catalog: string) => void;
+  onRetry: () => void;
+  onSelect: (model: WizardModel) => void;
+  navigationRef: Ref<ModelPickerNavigation>;
+}) {
   const [search, setSearch] = useState("");
   const [tag, setTag] = useState("");
-  const [catalog, setCatalog] = useState("");
   const [locateRequest, setLocateRequest] = useState(0);
   const selectedCard = useRef<HTMLButtonElement>(null);
-  const terms = search.trim().toLowerCase().split(/\s+/).filter(Boolean);
-  const tags = [...new Set(models.flatMap((model) => model.tags))].sort();
-  const catalogs = [...new Set(models.map((model) => model.catalog).filter(Boolean))];
-  const activeCatalog = catalogs.includes(catalog) ? catalog : catalogs[0];
-  const visible = models.filter((model) => model.catalog === activeCatalog && (!tag || model.tags.includes(tag))
-    && terms.every((term) => [model.label, model.name, model.catalog, ...model.tags].some((value) => value.toLowerCase().includes(term))))
-    .sort((a, b) => Number(b.variants.length > 0) - Number(a.variants.length > 0));
+  const tags = useMemo(() => [...new Set(models?.flatMap((model) => model.tags))].sort(), [models]);
+  const visible = useMemo(() => {
+    const terms = search.trim().toLowerCase().split(/\s+/).filter(Boolean);
+    return (models ?? []).filter((model) => (!tag || model.tags.includes(tag))
+      && terms.every((term) => [model.label, model.name, model.catalog, ...model.tags].some((value) => value.toLowerCase().includes(term))))
+      .sort((a, b) => Number(b.variants.length > 0) - Number(a.variants.length > 0));
+  }, [models, search, tag]);
 
   useImperativeHandle(navigationRef, () => ({
     locateSelected() {
-      const model = models.find((model) => model.id === selected);
-      if (!model) return;
+      if (!selected) return;
       setSearch("");
       setTag("");
-      setCatalog(model.catalog);
+      if (catalogs.some(({ name }) => name === selected.catalog) && selected.catalog !== catalog) onCatalogChange(selected.catalog);
       setLocateRequest((request) => request + 1);
     },
-  }), [models, selected]);
+  }), [catalog, catalogs, onCatalogChange, selected]);
 
   useEffect(() => {
     if (locateRequest) selectedCard.current?.scrollIntoView({ behavior: "smooth", block: "center", inline: "nearest" });
   }, [locateRequest]);
 
-  return <div className="fleet:space-y-4">
-    <div className="fleet:flex fleet:flex-wrap fleet:items-center fleet:gap-2">
+  return <div className="fleet:flex fleet:min-h-0 fleet:flex-1 fleet:flex-col fleet:gap-4">
+    <div className="fleet:flex fleet:shrink-0 fleet:flex-wrap fleet:items-center fleet:gap-2">
       <InputGroup className="fleet:max-w-sm fleet:flex-1">
         <InputGroupAddon><Search aria-hidden className="fleet:size-4" /></InputGroupAddon>
         <InputGroupInput type="search" aria-label="搜索模型" placeholder="搜索模型名称、目录或标签" value={search} onChange={(event) => setSearch(event.target.value)} />
       </InputGroup>
-      <FilterSelect title="目录" options={catalogs.map((name) => ({ value: name, label: name }))} value={activeCatalog} onValueChange={(value) => { if (value) setCatalog(value); }} disabled={!catalogs.length} className="fleet:[&>[role=button]]:hidden fleet:[&>span:first-of-type]:after:content-['*'] fleet:[&>span:first-of-type]:after:ml-1 fleet:[&>span:first-of-type]:after:text-destructive" />
+      <FilterSelect title="目录" options={catalogs.map(({ name }) => ({ value: name, label: name || "默认目录" }))} value={catalog} onValueChange={(value) => {
+        if (!value || value === catalog) return;
+        setTag("");
+        onCatalogChange(value);
+      }} disabled={catalogs.length < 2} clearable={false} className="fleet:[&>span:first-of-type]:after:content-['*'] fleet:[&>span:first-of-type]:after:ml-1 fleet:[&>span:first-of-type]:after:text-destructive" />
       {tags.length > 0 && <FilterSelect title="标签" options={tags.map((name) => ({ value: name, label: name }))} value={tag} onValueChange={setTag} searchable={tags.length > 8} />}
     </div>
-    {!visible.length ? <Empty><EmptyHeader><EmptyTitle>{models.length ? "没有匹配的模型" : "当前站点没有可部署模型"}</EmptyTitle></EmptyHeader></Empty> : <div className="fleet:grid fleet:gap-3 fleet:sm:grid-cols-2">
+    {error ? <ErrorNotice onRetry={onRetry}>{error}</ErrorNotice>
+      : !models ? <Spinner text="正在读取模型目录…" wrapperClassName={stepLoadingClassName} />
+      : !visible.length ? <Empty><EmptyHeader><EmptyTitle>{models.length ? "没有匹配的模型" : "当前目录没有模型"}</EmptyTitle></EmptyHeader></Empty>
+      : <div className="fleet:grid fleet:gap-3 fleet:sm:grid-cols-2">
       {visible.map((model) => <button
         key={model.id}
-        ref={selected === model.id ? selectedCard : undefined}
+        ref={selected?.id === model.id ? selectedCard : undefined}
         type="button"
-        aria-pressed={selected === model.id}
+        aria-pressed={selected?.id === model.id}
         onClick={() => onSelect(model)}
-        className={`fleet:rounded-lg fleet:border fleet:p-4 fleet:text-left fleet:focus-visible:outline-2 fleet:focus-visible:outline-ring ${selected === model.id ? "fleet:border-primary fleet:bg-primary/5" : "fleet:border-border fleet:bg-card fleet:hover:bg-muted/45"}`}
+        className={`fleet:rounded-lg fleet:border fleet:p-4 fleet:text-left fleet:focus-visible:outline-2 fleet:focus-visible:outline-ring ${selected?.id === model.id ? "fleet:border-primary fleet:bg-primary/5" : "fleet:border-border fleet:bg-card fleet:hover:bg-muted/45"}`}
       >
         <div className="fleet:flex fleet:items-start fleet:gap-3">
           <span className="fleet:flex fleet:size-8 fleet:shrink-0 fleet:items-center fleet:justify-center fleet:rounded-md fleet:bg-muted fleet:text-muted-foreground"><Box aria-hidden className="fleet:size-4" /></span>
@@ -211,7 +227,7 @@ function ModelPicker({ models, selected, onSelect, navigationRef }: { models: Wi
             <h3 className="fleet:break-words fleet:text-sm fleet:font-medium fleet:text-foreground">{model.label}</h3>
             {model.catalog && <p className="fleet:mt-0.5 fleet:break-words fleet:text-xs fleet:text-muted-foreground">{model.catalog}</p>}
           </div>
-          {selected === model.id && <Check aria-hidden className="fleet:size-4 fleet:shrink-0 fleet:text-primary" />}
+          {selected?.id === model.id && <Check aria-hidden className="fleet:size-4 fleet:shrink-0 fleet:text-primary" />}
         </div>
         {model.description && <p className="fleet:mt-3 fleet:line-clamp-2 fleet:text-xs fleet:leading-5 fleet:text-muted-foreground">{model.description}</p>}
         {!!model.tags.length && <div className="fleet:mt-3 fleet:flex fleet:flex-wrap fleet:gap-1.5">{model.tags.slice(0, 3).map((tag) => <Badge key={tag} variant="outline">{tag}</Badge>)}</div>}
@@ -293,24 +309,24 @@ function RecipeVersionField({ api, model, recipe, latestVersion, resolving, onCh
   resolving: boolean;
   onChange: (version: string) => void;
 }) {
-  const [versions, setVersions] = useState<string[]>([]);
+  const [versions, setVersions] = useState<string[]>();
   const [error, setError] = useState("");
-  const [loading, setLoading] = useState(true);
   const selectId = useId();
 
   useEffect(() => {
-    let active = true;
-    setLoading(true);
+    if (latest || versions !== undefined) return;
+    const controller = new AbortController();
     setError("");
-    api.recipeHistory(model.catalog, model.name, recipe.id).then((history) => {
-      if (active) setVersions(history.revisions.map(({ version }) => version).filter((version): version is string => !!version));
+    api.recipeHistory(model.catalog, model.name, recipe.id, controller.signal).then((history) => {
+      if (!controller.signal.aborted) setVersions(history.revisions.map(({ version }) => version));
     }, (reason: unknown) => {
-      if (active) setError(errorMessage(reason));
-    }).finally(() => { if (active) setLoading(false); });
-    return () => { active = false; };
-  }, [api, model.catalog, model.name, recipe.id]);
+      if (!controller.signal.aborted) setError(errorMessage(reason));
+    });
+    return () => controller.abort();
+  }, [api, model.catalog, model.name, recipe.id, latest, versions]);
 
-  const options = recipeVersions(versions, latestVersion, recipe.version).map((version) => ({ value: version, label: version === latestVersion ? `${version}（最新）` : version }));
+  const loading = !latest && versions === undefined && !error;
+  const options = recipeVersions(versions ?? [], latestVersion, recipe.version).map((version) => ({ value: version, label: version === latestVersion ? `${version}（最新）` : version }));
   return <Select value={recipe.version ?? null} onValueChange={(value) => { if (value) onChange(value); }} disabled={loading || resolving}>
     <RecipeSetting title="配方版本" label="默认最新" expanded={!latest} checked={latest} disabled={resolving}
       hint="默认使用目录中的最新配方版本。关闭后可选择历史版本。" onChange={onLatestChange}
@@ -847,7 +863,11 @@ export function QuickCreate(props: QuickCreateProps) {
 }
 
 function QuickCreateWizard({ api, actor, canCreate, onBack, onComplete, recoveryKey, onRestart }: QuickCreateProps & { onRestart: () => void }) {
-  const [site, setSite] = useState<Awaited<ReturnType<FleetApi["loadWizard"]>>>();
+  const [site, setSite] = useState<WizardSiteData>();
+  const [catalog, setCatalog] = useState<string>();
+  const [catalogsLoaded, setCatalogsLoaded] = useState(() => new Map<string, WizardModel[]>());
+  const [catalogError, setCatalogError] = useState<{ catalog: string; message: string }>();
+  const [catalogReload, setCatalogReload] = useState(0);
   const [inventory, setInventory] = useState<GpuGroup[]>();
   const [inventoryError, setInventoryError] = useState("");
   const [inventoryReload, setInventoryReload] = useState(0);
@@ -885,9 +905,9 @@ function QuickCreateWizard({ api, actor, canCreate, onBack, onComplete, recovery
   const previousStep = useRef(step);
   const initializedResources = useRef<string>(undefined);
   const selectedApi = site ? api : undefined;
-  const targetModel = site?.models.find((model) => model.id === selected?.id);
-  const models = site?.allowDeploy ? site.models : [];
-  const data = useMemo(() => site && inventory ? { ...site, gpuGroups: inventory } : undefined, [site, inventory]);
+  const targetModel = site?.allowDeploy ? selected : undefined;
+  const models = catalog === undefined ? undefined : catalogsLoaded.get(catalog);
+  const data = useMemo(() => site && inventory && targetModel ? { ...site, model: targetModel, gpuGroups: inventory } : undefined, [site, inventory, targetModel]);
   const rows = useMemo(() => data && targetModel ? selectedRows(data, targetModel, groups) : [], [data, targetModel, groups]);
   const resolvingVersion = Object.values(groups).some((group) => group.resolvingVersion);
   const context = saved.execution ? recoveryContext : site;
@@ -895,8 +915,7 @@ function QuickCreateWizard({ api, actor, canCreate, onBack, onComplete, recovery
   const executionApi = saved.execution ? recoveryApi : selectedApi;
   const canRun = canCreate && !!actor.username && !!executionApi && context?.allowDeploy === true && !contextError && !loadError && !reading;
 
-  const weightRecipes = JSON.stringify((rows.length ? rows.map(({ recipe }) => recipe) : targetModel?.variants.slice(0, 1) ?? [])
-    .map(({ id, version }) => ({ id, version })));
+  const weightRecipes = JSON.stringify(rows.map(({ recipe: { id, version } }) => ({ id, version })));
   const defaultPaths = weightDefaults?.recipeKey === weightRecipes ? weightDefaults.paths : [];
 
   useEffect(() => {
@@ -918,7 +937,15 @@ function QuickCreateWizard({ api, actor, canCreate, onBack, onComplete, recovery
         return;
       }
       const result = await api.loadWizard(controller.signal);
-      if (!controller.signal.aborted) setSite(result);
+      if (controller.signal.aborted) return;
+      setSite(result);
+      setCatalog((result.catalogs.find((entry) => entry.default) ?? result.catalogs[0])?.name);
+      setCatalogsLoaded(new Map());
+      setCatalogError(undefined);
+      setSelected(undefined);
+      setInventory(undefined);
+      setInventoryError("");
+      setStep(0);
     })();
     load.catch((error: unknown) => {
       if (!controller.signal.aborted) setLoadError(errorMessage(error));
@@ -928,19 +955,33 @@ function QuickCreateWizard({ api, actor, canCreate, onBack, onComplete, recovery
     return () => controller.abort();
   }, [api, actor.username, canCreate, reload, saved.error, saved.execution]);
 
+  const pickingModel = step === 0 && !reading && !execution;
   useEffect(() => {
-    if (!canCreate || !site?.allowDeploy || !selectedApi) return;
+    if (!pickingModel || !canCreate || !site?.allowDeploy || !selectedApi || catalog === undefined || models) return;
     const controller = new AbortController();
+    selectedApi.loadCatalog(catalog, controller.signal).then((result) => {
+      if (!controller.signal.aborted) setCatalogsLoaded((current) => new Map(current).set(catalog, result));
+    }, (error: unknown) => {
+      if (!controller.signal.aborted) setCatalogError({ catalog, message: errorMessage(error) });
+    });
+    return () => controller.abort();
+  }, [pickingModel, selectedApi, canCreate, site, catalog, models, catalogReload]);
+
+  const needsInventory = step > 0 && !reading && !execution;
+  useEffect(() => {
+    if (!needsInventory || !canCreate || !site?.allowDeploy || !selectedApi || inventory) return;
+    const controller = new AbortController();
+    setInventoryError("");
     selectedApi.loadGpuGroups(site.clusterName, controller.signal).then((result) => {
       if (!controller.signal.aborted) setInventory(result);
     }, (error: unknown) => {
       if (!controller.signal.aborted) setInventoryError(errorMessage(error));
     });
     return () => controller.abort();
-  }, [selectedApi, canCreate, inventoryReload, site]);
+  }, [needsInventory, selectedApi, canCreate, inventory, inventoryReload, site]);
 
   useEffect(() => {
-    if (!selectedApi || !targetModel) return;
+    if (step !== 2 || execution || !selectedApi || !targetModel) return;
     const controller = new AbortController();
     const recipes: { id: string; version?: string }[] = JSON.parse(weightRecipes);
     const distinctRecipes = new Map(recipes.map((recipe) => [`${recipe.id}/${recipe.version ?? ""}`, recipe]));
@@ -950,7 +991,7 @@ function QuickCreateWizard({ api, actor, canCreate, onBack, onComplete, recovery
         result.status === "fulfilled" && result.value ? [result.value] : []))] });
     });
     return () => controller.abort();
-  }, [selectedApi, targetModel, weightRecipes]);
+  }, [step, execution, selectedApi, targetModel, weightRecipes]);
 
   useEffect(() => {
     if (step !== 1 || !data || !targetModel || initializedResources.current === targetModel.id) return;
@@ -1214,9 +1255,14 @@ function QuickCreateWizard({ api, actor, canCreate, onBack, onComplete, recovery
 
   const nextLabel = step === 0 ? "下一步：选择部署配方" : step === 1 ? "下一步：检查配置" : "创建模型服务";
 
-  const pinActions = step === 0 && !execution;
+  const catalogMessage = catalogError && catalogError.catalog === catalog ? catalogError.message : "";
+  const loadingModels = step === 0 && !models && !catalogMessage;
+  const loadingInventory = step === 1 && !data && !inventoryError;
+  const loadingStep = loadingModels || loadingInventory;
+  const fillStep = !execution && (step === 0 || loadingInventory);
+  const panelLayout = step === 2 ? "fleet:space-y-4" : loadingStep ? "fleet:flex fleet:flex-col fleet:gap-3" : "fleet:space-y-3";
 
-  return <div className={`fleet:flex fleet:flex-col fleet:bg-surface-page ${pinActions ? "fleet:h-full fleet:min-h-0 fleet:overflow-hidden" : "fleet:min-h-full"}`}>
+  return <div className={`fleet:flex fleet:flex-col fleet:bg-surface-page ${fillStep ? "fleet:h-full fleet:min-h-0 fleet:overflow-hidden" : "fleet:min-h-full"}`}>
     <PageBanner className="fleet:shrink-0 fleet:[&>div]:px-4 fleet:[&>div]:py-2" title="创建模型服务" icon={<Layers3 className="fleet:size-5" />} onBack={working ? undefined : () => onBack(execution?.preview.targetId ?? site?.targetId)} />
     {!canCreate ? <div className="fleet:p-4"><ErrorNotice>当前账号没有创建模型服务的权限。</ErrorNotice></div>
       : !actor.username ? <div className="fleet:p-4"><ErrorNotice>未能确认登录账号，请重新登录 Console。</ErrorNotice></div>
@@ -1225,25 +1271,28 @@ function QuickCreateWizard({ api, actor, canCreate, onBack, onComplete, recovery
         {(loadError || contextError || context && !context.allowDeploy) && <div className="fleet:mx-auto fleet:w-full fleet:max-w-5xl fleet:px-4 fleet:pt-4"><ErrorNotice onRetry={loadError ? () => setReload((value) => value + 1) : undefined}>{loadError || contextError || "当前站点已禁用部署。"}</ErrorNotice></div>}
         <ExecutionProgress execution={execution} running={working} reading={reading} canRun={canRun} persistenceError={persistenceError} onBack={() => onBack(execution.preview.targetId)} onRetry={() => void run(execution, !!execution.recovery)} onRestart={() => void restart()} />
       </>
-      : reading ? <Spinner size="lg" className="fleet:size-12 fleet:shrink-0" wrapperClassName="fleet:min-h-0 fleet:flex-1 fleet:gap-4 fleet:p-5 fleet:text-center" text="正在读取站点和模型目录…" />
+      : reading ? <Spinner size="lg" className="fleet:size-12 fleet:shrink-0" wrapperClassName="fleet:min-h-0 fleet:flex-1 fleet:gap-4 fleet:p-5 fleet:text-center" text="正在读取站点配置…" />
       : loadError || !site?.allowDeploy ? <div className="fleet:p-4"><ErrorNotice onRetry={() => setReload((value) => value + 1)}>
         {loadError || "当前站点未开放推理部署。"}
       </ErrorNotice></div>
       : <form className="fleet-creation-form fleet:flex fleet:min-h-0 fleet:w-full fleet:flex-1 fleet:flex-col" noValidate onSubmit={(event) => void submit(event)}>
-        <div className={`fleet:w-full fleet:flex-1 fleet:p-4 ${pinActions ? "fleet:flex fleet:min-h-0 fleet:flex-col fleet:gap-3" : step === 2 ? "fleet:mx-auto fleet:flex fleet:max-w-[1440px] fleet:flex-col fleet:gap-5 fleet:lg:p-6" : "fleet:space-y-3"}`}>
+        <div className={`fleet:w-full fleet:flex-1 fleet:p-4 ${fillStep ? "fleet:flex fleet:min-h-0 fleet:flex-col fleet:gap-3" : step === 2 ? "fleet:mx-auto fleet:flex fleet:max-w-[1440px] fleet:flex-col fleet:gap-5 fleet:lg:p-6" : "fleet:space-y-3"}`}>
         <Stepper step={step} model={targetModel} rows={rows} onChange={(next) => { if (!working) goTo(next); }} />
-        <div className={pinActions ? "fleet:relative fleet:min-h-0 fleet:flex-1" : undefined}>
-        <section ref={modelScrollArea} className={`fleet:min-w-0 ${step === 2 ? "fleet:space-y-4" : "fleet:space-y-3 fleet:rounded-lg fleet:border fleet:border-border fleet:bg-card fleet:p-3"} ${pinActions ? "fleet:h-full fleet:overflow-y-auto fleet:pb-14" : ""}`}>
-          <h2 ref={heading} tabIndex={-1} className={step === 1 ? "fleet:text-base fleet:font-semibold fleet:outline-none" : "fleet:sr-only"}>{steps[step]}</h2>
-          <fieldset disabled={working} className="fleet:min-w-0 fleet:space-y-4">
-            {step === 0 && <ModelPicker models={models} selected={selected?.id} onSelect={chooseModel} navigationRef={modelPicker} />}
+        <div className={fillStep ? "fleet:relative fleet:min-h-0 fleet:flex-1" : undefined}>
+        <section ref={modelScrollArea} className={`fleet:min-w-0 ${panelLayout} ${step !== 2 ? "fleet:rounded-lg fleet:border fleet:border-border fleet:bg-card fleet:p-3" : ""} ${fillStep ? "fleet:h-full fleet:overflow-y-auto" : ""} ${step === 0 && !loadingModels ? "fleet:pb-14" : ""}`}>
+          <h2 ref={heading} tabIndex={-1} className={step === 1 ? "fleet:shrink-0 fleet:text-base fleet:font-semibold fleet:outline-none" : "fleet:sr-only"}>{steps[step]}</h2>
+          <fieldset disabled={working} className={`fleet:min-w-0 ${loadingStep ? "fleet:flex fleet:min-h-0 fleet:flex-1 fleet:flex-col" : "fleet:space-y-4"}`}>
+            {step === 0 && <ModelPicker catalogs={site.catalogs} catalog={catalog} models={models} error={catalogMessage} selected={selected}
+              onCatalogChange={(name) => { setCatalog(name); setCatalogError(undefined); }}
+              onRetry={() => { setCatalogError(undefined); setCatalogReload((value) => value + 1); }}
+              onSelect={chooseModel} navigationRef={modelPicker} />}
             {step === 1 && <>
               {inventoryError ? <ErrorNotice onRetry={() => {
                 setInventoryError("");
                 setInventoryReload((value) => value + 1);
               }}>{inventoryError}</ErrorNotice>
                 : data && targetModel && selectedApi ? <ResourcePicker api={selectedApi} data={data} model={targetModel} groups={groups} rows={rows} onChange={editGroup} onVersion={selectVersion} />
-                : site && <p role="status" className="fleet:flex fleet:items-center fleet:gap-2 fleet:text-sm fleet:text-muted-foreground"><Spinner className="fleet:size-4" />正在读取 GPU 资源…</p>}
+                : <Spinner text="正在读取 GPU 资源…" wrapperClassName={stepLoadingClassName} />}
             </>}
           {step === 2 && <>
             <DeploymentReview model={targetModel} site={site} fields={fields} onFieldChange={setField}
@@ -1256,7 +1305,7 @@ function QuickCreateWizard({ api, actor, canCreate, onBack, onComplete, recovery
           </fieldset>
           {(problem || persistenceError) && <ErrorNotice>{problem || persistenceError}</ErrorNotice>}
         </section>
-        {step === 0 && <Button type="button" variant="outline" size="icon" title="回到顶部" aria-label="回到顶部"
+        {step === 0 && !loadingModels && <Button type="button" variant="outline" size="icon" title="回到顶部" aria-label="回到顶部"
           className="fleet:absolute fleet:right-4 fleet:bottom-3 fleet:rounded-full fleet:shadow-sm"
           onClick={() => modelScrollArea.current?.scrollTo({ top: 0, behavior: "smooth" })}>
           <ArrowUpToLine aria-hidden className="fleet:size-4" />

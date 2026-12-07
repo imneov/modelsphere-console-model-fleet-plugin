@@ -1,16 +1,17 @@
 import { useEffect, useRef, useState } from "react";
 import {
   Alert, AlertDescription, Button, Dialog, DialogContent, DialogDescription, DialogFooter,
-  DialogHeader, DialogTitle, StatusIndicator, type StatusVariant,
+  DialogHeader, DialogTitle, type StatusVariant,
 } from "@modelsphere/ui";
 import { formatApiError, type Fleet, type FleetApi, type FleetStartupMember, type FleetStartupOperation } from "./api";
+import { FleetStatusIndicator, FleetStatusText } from "./FleetStatus";
 
 const states: Record<FleetStartupOperation["phase"], { label: string; variant: StatusVariant }> = {
-  pending: { label: "开机待执行", variant: "info" },
-  restoring: { label: "恢复成员中", variant: "info" },
-  publishing: { label: "恢复统一入口中", variant: "info" },
+  pending: { label: "待开机", variant: "info" },
+  restoring: { label: "恢复中", variant: "info" },
+  publishing: { label: "恢复入口中", variant: "info" },
   completed: { label: "已开机", variant: "success" },
-  blocked: { label: "开机未完成", variant: "warning" },
+  blocked: { label: "开机受阻", variant: "warning" },
 };
 
 const memberLabels: Record<FleetStartupMember["phase"], string> = {
@@ -25,9 +26,12 @@ function startupMessage(message?: string) {
 }
 
 export function startupStatus(operation: FleetStartupOperation) {
+  const active = operation.phase !== "completed" && operation.phase !== "blocked";
   return {
     ...states[operation.phase],
-    animated: operation.phase !== "completed" && operation.phase !== "blocked",
+    label: active ? "开机中" : states[operation.phase].label,
+    stage: active ? states[operation.phase].label : undefined,
+    animated: active,
     message: operation.phase === "blocked" ? startupMessage(operation.message) : undefined,
   };
 }
@@ -113,7 +117,8 @@ export function FleetStartupDialog({ fleet, api, canStart, onClose, onRefresh }:
         {operation && status && (
           <div className="fleet:max-h-[60dvh] fleet:space-y-3 fleet:overflow-y-auto">
             <div className="fleet:space-y-1" role="status">
-              <StatusIndicator label={status.label} variant={status.variant} animated={status.animated} />
+              <FleetStatusIndicator label={status.label} variant={status.variant} animated={status.animated} />
+              {status.stage && <p className="fleet:pl-4.5 fleet:text-xs fleet:text-muted-foreground"><FleetStatusText label={status.stage} /></p>}
               {status.message && <p className="fleet:text-muted-foreground">{status.message}</p>}
             </div>
             <ul className="fleet:space-y-2">
@@ -123,7 +128,7 @@ export function FleetStartupDialog({ fleet, api, canStart, onClose, onRefresh }:
                   <li key={member.name} className="fleet:space-y-1 fleet:rounded-md fleet:border fleet:p-3">
                     <div className="fleet:flex fleet:flex-wrap fleet:items-center fleet:justify-between fleet:gap-2">
                       <span className="fleet:break-all fleet:font-medium">{member.namespace}/{member.release}</span>
-                      <span className="fleet:text-xs fleet:text-muted-foreground">{memberLabels[member.phase]}</span>
+                      <span className="fleet:text-xs fleet:text-muted-foreground"><FleetStatusText label={memberLabels[member.phase]} /></span>
                     </div>
                     {error && <p className="fleet:break-words fleet:text-destructive">{error}</p>}
                   </li>

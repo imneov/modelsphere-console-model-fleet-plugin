@@ -29,41 +29,46 @@ fleetd 通过 Console 的通用 `POST /api/iam/self-access-review` 检查对象�
 | Kubernetes 中的 fleetd Pod | Kubernetes 自动注入并轮转的 ServiceAccount 凭据，无需手工签发 Token 或配置 kubeconfig |
 | 本机运行的 fleetd | 单独签发短期 ServiceAccount Token，写入仅本机用户可读的 kubeconfig；测试凭据到期后需要重新签发 |
 
-SA 的创建、Pod 绑定和凭据轮转已由部署流程处理。动态创建成员 namespace 后的 Role/RoleBinding 授权仍按下面的显式清单流程管理，是当前 WIP 的独立待完善项。
+SA 的创建、Pod 绑定和凭据轮转由部署流程处理。默认安装开启创建、开关机、删除和命名空间回收，并部署独立授权控制器。站点可通过 `allowCreate`、`allowShutdown`、`allowDelete` 和 `allowNamespaceCleanup` 按需关闭这些能力。
 
 ### 成员命名空间授权
 
-成员读取权限由管理员按命名空间显式授权，fleetd 不创建 Role/RoleBinding，也不持有 `bind` 或 `escalate` 权限。
-
 ```text
-准备成员 namespace -> Swiss 安装成员 -> 管理员更新 memberNamespaces 并升级插件
- -> Chart 在成员 namespace 创建 Role/RoleBinding -> 开关机、删除与可选回收
+Fleet 创建 namespace，记录插件账号归属与操作 claim
+ -> 独立控制器绑定预定义成员权限
+ -> fleetd 用实际目标凭据确认全部所需权限可用
+ -> Swiss 安装成员 -> 后续开关机、删除与可选回收
 ```
+
+fleetd 不创建 Role/RoleBinding，也不持有 `bind` 或 `escalate` 权限。授权控制器使用单独的 ServiceAccount，无用户 API；成员 ClusterRole 仅通过各 namespace 内的 RoleBinding 生效，不绑定到全集群。namespace patch/delete 使用按名称限定的独立 ClusterRole，并以 namespace UID 建立 ownerReference。
+
+控制器是受信任的管理组件：Kubernetes RBAC 不能按 namespace 标签限制创建 RoleBinding，因此归属校验由控制器代码执行；其 ServiceAccount 持有绑定固定成员角色，以及管理 namespace 回收授权所需的权限，应与 fleetd 隔离。它不直接读取成员 Secret。不要把控制器凭据交给业务 Pod 或 fleetd。
 
 | 配置 | 行为 |
 | --- | --- |
-| `inferenceFleets.rbac.memberNamespaces` | 已存在的本地成员 namespace 清单；默认为空，未配置的空间不获授权 |
-| `inferenceFleets.rbac.namespaceCleanupResources` | 回收时允许列举的明确 API group/resource 清单；不接受通配符，未授权的资源导致保留 namespace |
-| `allowNamespaceCleanup` | 仅允许删除清单中的 namespace；保留完整 discovery、UID、归属和空空间检查 |
+| `inferenceFleets.rbac.autoAuthorizeMembers` | 默认为 true；创建与生命周期操作启用时自动部署授权控制器 |
+| `inferenceFleets.rbac.memberNamespaces` | 保留用于历史、共享或外部管理的本地空间；无需每次为新服务修改 |
+| `inferenceFleets.rbac.namespaceCleanupResources` | 静态成员角色允许列举的明确 API group/resource 清单 |
+| `allowNamespaceCleanup` | 启用空间回收，并在成员空间授予 Lease `get` 和 `delete`。fleetd 先核对 CART Lease 归属，再执行删除和空空间检查 |
 
-成员 Role 只读 ModelRoute、Deployment 和 Pod；删除额外允许按名称读取 Helm release Secret。回收所需的列举权限也仅位于成员 Role。Fleet namespace 只额外允许读取指定的 `kube-root-ca.crt`，用于核验系统默认 ConfigMap。
+创建请求等待实际权限生效，超时返回 `NamespaceAuthorizationPending`，保留同一 operationId 可重试。手工授权模式也会检查 ModelRoute get、Deployment list、Pod list 和声明的成员权限。控制器重启后重新协调，已释放或移除归属标记的空间会撤权；冲突或被修改的授权对象不会被覆盖。namespace 删除后相关动态授权随 ownerReference 回收。
 
-回收时仅忽略当前安装生成且规则及绑定主体完全匹配的成员 Role/RoleBinding；额外授权、修改过的规则或绑定其他主体的对象都会保留 namespace。升级会移除旧的成员 ClusterRoleBinding 和全集群列举规则；管理员在其他位置配置的授权也需要单独移除。额外集群使用各自凭据及站点维护的 namespaced RBAC，不由本地 Chart 跨集群授权。
+存量独占空间不会仅凭一个管理标签被自动认领。先安装新控制器，再用创建记录核对 UID、claim 与成员路由后迁移：
 
-例如，`qwen-service` 已创建且成员已部署后，在站点 values 中配置：
-
-```yaml
-inferenceFleets:
-  rbac:
-    allowShutdown: true
-    allowDelete: true
-    allowNamespaceCleanup: false
-    memberNamespaces: [qwen-service]
+```sh
+python3 scripts/adopt-member-namespace.py qwen-service \
+  --fleet-namespace llm-route --owner plugin-namespace/release-fleetd \
+  --kubeconfig /path/to/admin.kubeconfig
+# 核对 dry-run 结果后，用相同参数加 --apply 写入归属标记。
 ```
 
-沿用原 release、命名空间及完整站点 values 执行 `helm upgrade <release> <chart> -n <plugin-namespace> -f fleet-site.yaml`。新增服务可以照常创建；在管理员授权其 namespace 前，开关机和删除的预检会因缺权而停止。不要预先创建占位 namespace，创建向导会拒绝已有空间。回收 namespace 后，在下一次升级前将它移出 `memberNamespaces`；列表中的 namespace 必须存在。
+脚本只写带 UID/resourceVersion 前置条件的归属标记，授权仍由控制器建立。共享空间、没有可信创建记录或 namespace 已重建的旧服务，继续用 `memberNamespaces` 显式授权。不要预先创建占位 namespace，创建向导会拒绝已有空间。
 
-开启回收时，默认清单覆盖常见 Kubernetes 资源、ModelRoute/ModelFleet 和 LLMService。集群安装其他 namespaced CRD 后，需由管理员补充 `namespaceCleanupResources` 的完整清单（Helm 会替换整个数组）；未覆盖或不可读的资源会导致 namespace 保留，不会跳过检查。fleetd 只按指定名称读取 Fleet namespace 的根证书，不再列举该空间的全部 ConfigMap。
+额外目标集群需要在该集群部署相同控制器及预定义成员角色，使用该目标 fleetd 凭据的 ServiceAccount 身份，并在 `inferenceFleets.targets[].memberAccess` 配置对应的 `automatic/name/clusterRole/serviceAccount/serviceAccountNamespace/rules/namespaceVerbs`。如果远端使用 Chart 的自动回收权限，同时配置 `listAllNamespaceResources: true`。本地 Chart 不跨集群安装控制器。每个目标会独立校验权限，不能借用默认集群的身份或授权配置。
+
+回收时仅忽略当前安装生成且规则、主体、namespace UID 完全匹配的成员授权对象。额外授权或修改过的对象会保留空间。保留空间释放管理归属后，控制器撤销自动授权。
+
+自动回收使用目标集群的 API discovery。成员角色通过平台管理的 Namespace 内的 RoleBinding 授予所有 namespaced 资源的 `list`，包括安装后新增的 CRD。只有确认空空间才删除 Namespace。检查或授权受阻时，删除任务保留归属并重试，超时后可继续原任务。静态授权仍使用 `namespaceCleanupResources`。fleetd 只按指定名称读取 Fleet namespace 的根证书。
 
 升级前将已有 Fleet 的所有成员 namespace 加入清单（旧对象可能使用共享 namespace）。采用同一 Helm release 升级可自动移除旧的成员集群授权；跨 release 迁移或手工创建的旧 ClusterRoleBinding 需要管理员另行清理。RBAC 授权叠加，保留旧绑定会使新的范围限制失效。
 
@@ -87,11 +92,6 @@ inferenceFleets:
     namespace: higress-system
     authConsumers: [ops]
     upstreamAuthSecretRef: llm-route/openresty-api-keys:keys
-  rbac:
-    allowCreate: true
-    allowShutdown: true
-    allowDelete: true
-    allowNamespaceCleanup: false
 operations:
   namespace: console
   owner: console-console
@@ -125,3 +125,14 @@ Chart 创建角色。管理员将角色绑定给用户或组。保留旧的自�
 4. 核对同一任务 ID 的进度、创建人注解、各角色能执行的请求，以及普通应用 Pod 无法访问 fleetd。若回退，先停止 fleetd worker，再恢复旧 Console worker。
 
 只读取已有 Fleet 的站点可以先保持写操作关闭。开启命名空间回收前，应审查对应集群范围 RBAC。运行 NetworkPolicy 的网络插件需支持并实际执行入站策略。
+
+### 自动授权集群验收
+
+在已运行授权控制器的测试集群中，准备一份使用实际受限 fleetd kubeconfig、且含对应 `memberAccess` 的配置，再执行：
+
+```sh
+FLEET_MEMBER_ACCESS_LIVE_CONFIG=/path/to/fleetd-test.yaml \
+  go test ./internal/server -run '^TestLiveAutomaticMemberAuthorization$' -count=1 -v
+```
+
+此验收只创建一个唯一命名的空 namespace，验证权限等待、创建重试、实际资源读取和越界拒绝，最后通过 UID 前置条件删除该空间；不会安装模型或使用 GPU。若授权失败导致测试账号无法回收空间，测试会报告准确名称供管理员清理。

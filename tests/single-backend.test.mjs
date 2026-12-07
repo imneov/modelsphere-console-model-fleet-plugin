@@ -35,7 +35,7 @@ test("single backend uses the default Fleet scope and fixed Swiss prefix even wi
   const site = await api.loadWizard();
   await api.loadGpuGroups(site.clusterName);
   assert.equal(site.targetId, undefined);
-  assert.ok(calls.includes("/api/deploy/cluster"));
+  assert.ok(calls.includes("/api/deploy/cluster?catalogRefs=false"));
   assert.ok(calls.includes("/api/deploy/nodes"));
   assert.ok(calls.includes("/api/inference-fleets/"));
   assert.ok(calls.every((path) => !path.includes("?target=") && !path.includes("/targets/default/") && !path.includes("/targets/other/")));

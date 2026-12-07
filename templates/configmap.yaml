@@ -19,13 +19,9 @@ data:
       namespace: {{ $fleets.namespace | quote }}
       swissBackend: {{ if $backends }}{{ $fleets.swissBackend | quote }}{{ else }}""{{ end }}
       defaultTarget: {{ $fleets.defaultTarget | quote }}
-      {{- if and $fleets.rbac.create $fleets.rbac.allowDelete $fleets.rbac.allowNamespaceCleanup }}
+      {{- if and $fleets.rbac.create (or $fleets.rbac.allowShutdown $fleets.rbac.allowDelete) }}
       memberAccess:
-        name: {{ printf "%s-fleet-members" (include "fleetd.fullname" .) | quote }}
-        serviceAccount: {{ include "fleetd.fullname" . | quote }}
-        serviceAccountNamespace: {{ .Release.Namespace | quote }}
-        rules:
-          {{- include "fleetd.memberRules" . | nindent 10 }}
+        {{- include "fleetd.memberAccess" . | nindent 8 }}
       {{- end }}
       gateway:
         {{- toYaml $fleets.gateway | nindent 8 }}
@@ -42,6 +38,10 @@ data:
           swissBackend: {{ required "target Swiss backend is required" .swissBackend | quote }}
           kubeconfig: {{ printf "/etc/fleet-targets/%s/kubeconfig" $id | quote }}
           context: {{ .context | default "" | quote }}
+          {{- with .memberAccess }}
+          memberAccess:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
           gateway:
             {{- toYaml (.gateway | default dict) | nindent 12 }}
         {{- end }}

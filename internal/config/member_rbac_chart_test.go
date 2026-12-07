@@ -16,7 +16,7 @@ import (
 func TestFleetMemberRBACIsNamespaceScoped(t *testing.T) {
 	for i, namespaces := range []string{"[]", "[qwen-one, qwen-two, qwen-one]"} {
 		t.Run(fmt.Sprint(i), func(t *testing.T) {
-			objects := renderFleetChart(t, "inferenceFleets:\n  rbac:\n    allowDelete: true\n    allowNamespaceCleanup: true\n    memberNamespaces: "+namespaces+"\n")
+			objects := renderFleetChart(t, "inferenceFleets:\n  rbac:\n    autoAuthorizeMembers: false\n    memberNamespaces: "+namespaces+"\n")
 			want := []string{}
 			if namespaces != "[]" {
 				want = []string{"qwen-one", "qwen-two"}
@@ -49,6 +49,9 @@ func TestFleetMemberRBACIsNamespaceScoped(t *testing.T) {
 					if slices.Contains(resources, "secrets") && (kind != "Role" || !slices.Contains(want, ns)) {
 						t.Fatalf("Secret grant outside member namespaces: %v", obj)
 					}
+					if slices.Contains(resources, "leases") && slices.Contains(verbs, "delete") && (kind != "Role" || !slices.Contains(want, ns)) {
+						t.Fatalf("Lease deletion grant outside member namespaces: %v", obj)
+					}
 				}
 				if name == "console-fleetd-fleet-members" {
 					switch kind {
@@ -80,7 +83,7 @@ func TestFleetMemberRBACIsNamespaceScoped(t *testing.T) {
 }
 
 func TestFleetDeploymentUsesTheBoundServiceAccount(t *testing.T) {
-	objects := renderFleetChart(t, "inferenceFleets:\n  rbac:\n    allowDelete: true\n    memberNamespaces: [qwen-service]\n")
+	objects := renderFleetChart(t, "inferenceFleets:\n  rbac:\n    autoAuthorizeMembers: false\n    memberNamespaces: [qwen-service]\n")
 	var account, deployment bool
 	for _, obj := range objects {
 		switch obj["kind"] {
@@ -130,5 +133,56 @@ func TestFleetMemberRBACRejectsUnboundedValues(t *testing.T) {
 				t.Fatalf("unsafe values accepted: %v\n%s", err, out)
 			}
 		})
+	}
+}
+
+func TestAutomaticMemberAccessUsesSeparateIdentity(t *testing.T) {
+	objects := renderFleetChart(t, "{}")
+	var automatic, controller, bound, listGranted bool
+	const memberRole = "console-fleetd-modelsphere-members"
+	for _, obj := range objects {
+		name, _, _ := unstructured.NestedString(obj, "metadata", "name")
+		rules, _, _ := unstructured.NestedSlice(obj, "rules")
+		for _, raw := range rules {
+			rule := raw.(map[string]any)
+			groups, _, _ := unstructured.NestedStringSlice(rule, "apiGroups")
+			resources, _, _ := unstructured.NestedStringSlice(rule, "resources")
+			verbs, _, _ := unstructured.NestedStringSlice(rule, "verbs")
+			if slices.Contains(groups, "*") || slices.Contains(resources, "*") || slices.Contains(verbs, "*") {
+				if obj["kind"] != "ClusterRole" || name != memberRole || !slices.Equal(groups, []string{"*"}) || !slices.Equal(resources, []string{"*"}) || !slices.Equal(verbs, []string{"list"}) {
+					t.Fatalf("unexpected wildcard permissions in %s: %v", name, rule)
+				}
+				listGranted = true
+			}
+		}
+		switch {
+		case obj["kind"] == "ConfigMap" && name == "console-fleetd":
+			cfg := loadRenderedConfig(t, obj)
+			a := cfg.InferenceFleets.MemberAccess
+			automatic = a != nil && a.Automatic && a.ListAllNamespaceResources && a.ClusterRole == memberRole && cfg.Operations.Delete && cfg.Operations.Shutdown
+			if !automatic || !slices.ContainsFunc(a.Rules, func(rule MemberAccessRule) bool {
+				return slices.Equal(rule.APIGroups, []string{"coordination.k8s.io"}) && slices.Equal(rule.Resources, []string{"leases"}) && slices.Equal(rule.Verbs, []string{"get", "delete"})
+			}) {
+				t.Fatal("automatic member access is missing the scoped CART Lease grant")
+			}
+		case obj["kind"] == "Deployment" && name == "console-fleetd-access":
+			account, _, _ := unstructured.NestedString(obj, "spec", "template", "spec", "serviceAccountName")
+			controller = account == "console-fleetd-access"
+		case obj["kind"] == "ClusterRoleBinding" || obj["kind"] == "RoleBinding":
+			subjects, _, _ := unstructured.NestedSlice(obj, "subjects")
+			if strings.Contains(name, "-access-") {
+				bound = true
+				if len(subjects) != 1 || subjects[0].(map[string]any)["name"] != "console-fleetd-access" {
+					t.Fatalf("controller grant given to fleetd: %v", obj)
+				}
+			}
+			role, _, _ := unstructured.NestedString(obj, "roleRef", "name")
+			if role == memberRole {
+				t.Fatal("member resources bound outside an automatically managed namespace")
+			}
+		}
+	}
+	if !automatic || !controller || !bound || !listGranted {
+		t.Fatalf("automatic=%t controller=%t bound=%t listGranted=%t", automatic, controller, bound, listGranted)
 	}
 }

@@ -52,7 +52,7 @@ func (s *Server) fleetScopes() []fleetScope {
 		}
 		scopes = append(scopes, fleetScope{
 			id: target.ID, label: label, additional: true, protected: protected,
-			config: config.InferenceFleets{Namespace: target.Namespace, SwissBackend: target.SwissBackend, Gateway: target.Gateway},
+			config: config.InferenceFleets{Namespace: target.Namespace, SwissBackend: target.SwissBackend, Gateway: target.Gateway, MemberAccess: target.MemberAccess},
 		})
 	}
 	return scopes
@@ -246,12 +246,17 @@ func (s *Server) handleFleetSwissProxy(w http.ResponseWriter, r *http.Request) {
 		writeFleetError(w, err)
 		return
 	}
-	identity, err := client.verifiedCluster(ctx, kube)
+	clusterRequest := r.Method == http.MethodGet && r.URL.Path == prefix+"/cluster"
+	clusterPath := swissClusterMetadata
+	if clusterRequest && r.URL.Query().Get("catalogRefs") != "false" {
+		clusterPath = "cluster"
+	}
+	identity, err := client.verifiedCluster(ctx, kube, clusterPath)
 	if err != nil {
 		writeFleetError(w, err)
 		return
 	}
-	if r.Method == http.MethodGet && r.URL.Path == prefix+"/cluster" {
+	if clusterRequest {
 		w.Header().Set("Cache-Control", "no-store")
 		writeJSON(w, http.StatusOK, identity)
 		return
@@ -260,17 +265,17 @@ func (s *Server) handleFleetSwissProxy(w http.ResponseWriter, r *http.Request) {
 }
 
 func (c *fleetSwissClient) verifyCluster(ctx context.Context, kube *cluster.Kube) error {
-	_, err := c.verifiedCluster(ctx, kube)
+	_, err := c.verifiedCluster(ctx, kube, swissClusterMetadata)
 	return err
 }
 
-func (c *fleetSwissClient) verifiedCluster(ctx context.Context, kube *cluster.Kube) (json.RawMessage, error) {
+func (c *fleetSwissClient) verifiedCluster(ctx context.Context, kube *cluster.Kube, path string) (json.RawMessage, error) {
 	unverified := fleetFailure(http.StatusServiceUnavailable, "FleetClusterUnverified", "unable to verify that Swiss and the Fleet Kubernetes connection reach the same cluster")
 	var raw json.RawMessage
 	var identity *struct {
 		ClusterUID string `json:"clusterUID"`
 	}
-	if err := c.get(ctx, "cluster", &raw); err != nil || json.Unmarshal(raw, &identity) != nil || identity == nil {
+	if err := c.get(ctx, path, &raw); err != nil || json.Unmarshal(raw, &identity) != nil || identity == nil {
 		return nil, unverified
 	}
 	if identity.ClusterUID == "" {

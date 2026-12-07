@@ -7,7 +7,7 @@ fleetd 记录删除进度并检查已安装的 Helm release。autoconfig 撤回 
 ```text
 确认名称和 Fleet UID/generation -> 记录任务 -> 核对所有成员与共享引用
  -> 禁用全部成员 -> 等待当前 generation 的 AllMembersDisabled
- -> 宽限 30 秒 -> 逐项 Swiss 卸载并核验 -> 回收空的专用 namespace 或记录保留原因
+ -> 宽限 30 秒 -> 逐项 Swiss 卸载并核验 -> 清理已核验的 CART Lease -> 回收空的专用 namespace 或记录保留原因
  -> 删除 Fleet -> 等待 finalizer 完成
 ```
 
@@ -56,6 +56,7 @@ fleetd 记录删除进度并检查已安装的 Helm release。autoconfig 撤回 
 3. 最终创建 Fleet 时传可选的 `managedNamespaceUID`。服务端独立核对成员 namespace、当前调用人、操作、目标和 Kubernetes UID，才将其与标记一起写入 Fleet 创建记录。旧客户端、已有 Fleet 和借用的空间没有回收凭证。
 4. 完成成员卸载后，worker 只回收名称、归属标记与 UID 均匹配的空间。在动态发现的 namespaced 资源中检查残留；无法完整发现、读取或识别，均保留并给出原因。使用 UID 与 resourceVersion 条件提交 Namespace 删除并等待消失。Kubernetes 不提供跨资源的原子空目录检查，部署方应把自动回收的空间专用于该服务。
 5. “空”允许 Kubernetes 自动生成的原始 default ServiceAccount、kube-root-ca.crt ConfigMap、短期诊断 Event，以及规则和主体均与当前安装配置完全匹配的成员 Role/RoleBinding。被修改的授权、其他自定义资源或被定制的默认对象都会阻止回收。列举权限由成员 Role 中的明确资源清单授予；发现未授权资源时保留 namespace。保留空间时，仍在场的原 Fleet 阻止同名新建，worker 核对归属和版本后仅清除自己的预留标记；保留的 namespace 仍阻止同名服务新建。
+6. 卸载前从已核验的 CART Deployment 读取 `hagate` 指定的 Lease 并记录其 UID。卸载后在专用 namespace 内再次确认成员工作负载消失，按 UID 和 resourceVersion 删除该 Lease，再检查 namespace 是否为空。同名替换的 Lease 会作为剩余资源保留。
 
 ## 卸载前检查
 

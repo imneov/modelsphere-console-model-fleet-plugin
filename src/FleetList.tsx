@@ -14,7 +14,6 @@ import {
   PageBanner,
   ResourceTable,
   useListState,
-  StatusIndicator,
   TableBody,
   TableCell,
   TableHead,
@@ -35,6 +34,7 @@ import { fleetModelKey, fleetServiceName, loadFleetModels, loadMemberServices, m
 import { FleetInvocationSheet } from "./FleetInvocationSheet";
 import { useMemberTableLayout } from "./useMemberTableLayout";
 import { FleetHardwareProvider, HardwareTag, hardwareFleetKey, useFleetHardware } from "./FleetHardware";
+import { FleetStatusIndicator, FleetStatusText } from "./FleetStatus";
 
 interface FleetListProps {
   fleets: Fleet[];
@@ -58,6 +58,7 @@ interface DisplayStatus {
   label: string;
   variant: StatusVariant;
   animated?: boolean;
+  stage?: string;
   reason?: string;
   message?: string;
 }
@@ -98,14 +99,14 @@ export function publishedStatus(fleet: Fleet): DisplayStatus {
   }
   if (gateway.reason === "AllMembersDisabled") return { label: "入口已撤回", variant: "default" };
   if (policy?.status === "False") {
-    return { label: "流量策略异常", variant: "warning", reason: policy.reason, message: policy.message };
+    return { label: "流量异常", variant: "warning", reason: policy.reason, message: policy.message };
   }
   if (ready?.status === "True") return { label: "已就绪", variant: "success" };
-  return { label: "等待成员就绪", variant: "info", animated: true, message: ready?.message };
+  return { label: "待就绪", variant: "info", animated: true, message: ready?.message };
 }
 
 function statusIndicator(status: DisplayStatus) {
-  return <StatusIndicator label={status.label} variant={status.variant} animated={status.animated} size="sm" />;
+  return <FleetStatusIndicator label={status.label} variant={status.variant} animated={status.animated} size="sm" />;
 }
 
 function MemberTable({ fleet, memberApi, memberServicePath }:
@@ -278,10 +279,9 @@ const columns: FleetColumn[] = [
     width: 126,
     render: (fleet) => {
       const status = publishedStatus(fleet);
-      const detail = [status.reason, status.message].filter(Boolean).join(" · ");
       return <div className="fleet:space-y-1">
         {statusIndicator(status)}
-        {detail && <p className="fleet:break-words fleet:text-xs fleet:text-muted-foreground">{detail}</p>}
+        {status.stage && <p className="fleet:break-words fleet:pl-4 fleet:text-xs fleet:text-muted-foreground"><FleetStatusText label={status.stage} /></p>}
       </div>;
     },
   },
