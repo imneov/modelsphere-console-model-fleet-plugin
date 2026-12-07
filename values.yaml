@@ -30,10 +30,38 @@ inferenceFleets:
   targets: []
   rbac:
     create: true
-    allowCreate: false
-    allowShutdown: false
-    allowDelete: false
-    allowNamespaceCleanup: false
+    allowCreate: true
+    allowShutdown: true
+    allowDelete: true
+    allowNamespaceCleanup: true
+    # Authorize newly created member namespaces through a separate controller.
+    autoAuthorizeMembers: true
+    # Optional grants for existing, unmanaged member namespaces.
+    memberNamespaces: []
+    # Explicit list grants for memberNamespaces and manual authorization.
+    namespaceCleanupResources:
+      - apiGroup: ""
+        resources: [pods, services, endpoints, configmaps, secrets, serviceaccounts, persistentvolumeclaims, replicationcontrollers, podtemplates, resourcequotas, limitranges]
+      - apiGroup: apps
+        resources: [deployments, replicasets, statefulsets, daemonsets, controllerrevisions]
+      - apiGroup: batch
+        resources: [jobs, cronjobs]
+      - apiGroup: autoscaling
+        resources: [horizontalpodautoscalers]
+      - apiGroup: networking.k8s.io
+        resources: [ingresses, networkpolicies]
+      - apiGroup: policy
+        resources: [poddisruptionbudgets]
+      - apiGroup: discovery.k8s.io
+        resources: [endpointslices]
+      - apiGroup: coordination.k8s.io
+        resources: [leases]
+      - apiGroup: rbac.authorization.k8s.io
+        resources: [roles, rolebindings]
+      - apiGroup: routing.modelsphere.dev
+        resources: [modelroutes, modelfleets]
+      - apiGroup: serving.modelsphere.dev
+        resources: [llmservices]
 
 operations:
   namespace: ""

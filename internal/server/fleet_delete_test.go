@@ -20,6 +20,7 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/client-go/discovery/fake"
 	dynamicfake "k8s.io/client-go/dynamic/fake"
 	k8sfake "k8s.io/client-go/kubernetes/fake"
 	k8stesting "k8s.io/client-go/testing"
@@ -37,6 +38,7 @@ type deletionFixture struct {
 	fail         bool
 	exists       bool
 	revision     int
+	namespace    string
 	typed        *k8sfake.Clientset
 	backend      string
 	uid          string
@@ -45,28 +47,61 @@ type deletionFixture struct {
 
 func newDeletionFixture(t *testing.T) *deletionFixture {
 	t.Helper()
+	return newDeletionFixtureInNamespace(t, "models")
+}
+
+func newDeletionFixtureInNamespace(t *testing.T, memberNS string) *deletionFixture {
+	t.Helper()
 	t.Setenv("POD_NAMESPACE", "console-system")
 	t.Setenv("FLEET_DELETE_TEST_KEY", "server-delete-key")
 	fleet := fleetTestObject("qwen-dual")
 	fleet.SetResourceVersion("1")
-	fleet.SetAnnotations(map[string]string{fleetCreationAnnotation: `{"request":{"name":"qwen-dual","modelName":"qwen3-8b","members":[{"name":"h800","namespace":"models","release":"qwen"}]}}`})
-	if err := unstructured.SetNestedSlice(fleet.Object, []any{map[string]any{"name": "h800", "backend": map[string]any{"modelRouteRef": "models/qwen"}}}, "spec", "members"); err != nil {
+	creation := fleetCreation{Request: fleetRequest{Name: "qwen-dual", ModelName: "qwen3-8b", Members: []fleetMemberInput{{Name: "h800", Namespace: memberNS, Release: "qwen"}}}}
+	if err := unstructured.SetNestedSlice(fleet.Object, []any{map[string]any{"name": "h800", "backend": map[string]any{"modelRouteRef": memberNS + "/qwen"}}}, "spec", "members"); err != nil {
 		t.Fatal(err)
 	}
 	system := &unstructured.Unstructured{Object: map[string]any{"apiVersion": "v1", "kind": "Namespace", "metadata": map[string]any{"name": "kube-system", "uid": "target-uid"}}}
-	route := &unstructured.Unstructured{Object: map[string]any{"apiVersion": "routing.modelsphere.dev/v1alpha1", "kind": "ModelRoute", "metadata": map[string]any{"name": "qwen", "namespace": "models", "uid": "route-uid"}}}
-	pod := &unstructured.Unstructured{Object: map[string]any{"apiVersion": "v1", "kind": "Pod", "metadata": map[string]any{"name": "qwen-pod", "namespace": "models", "labels": map[string]any{"app": "qwen-vllm"}}}}
+	route := &unstructured.Unstructured{Object: map[string]any{"apiVersion": "routing.modelsphere.dev/v1alpha1", "kind": "ModelRoute", "metadata": map[string]any{"name": "qwen", "namespace": memberNS, "uid": "route-uid"}}}
+	pod := &unstructured.Unstructured{Object: map[string]any{"apiVersion": "v1", "kind": "Pod", "metadata": map[string]any{"name": "qwen-pod", "namespace": memberNS, "labels": map[string]any{"app": "qwen-vllm"}}}}
+	engine := shutdownSwissTestDeployment("qwen", map[string]any{"app": "qwen-vllm"}, 1)
+	cart := shutdownSwissTestDeployment("qwen-cart", map[string]any{"app.kubernetes.io/instance": "qwen", "app.kubernetes.io/name": "cart"}, 2)
+	for _, deploy := range []*unstructured.Unstructured{engine, cart} {
+		deploy.SetNamespace(memberNS)
+		deploy.SetAnnotations(map[string]string{"meta.helm.sh/release-name": "qwen", "meta.helm.sh/release-namespace": memberNS})
+	}
+	_ = unstructured.SetNestedSlice(cart.Object, []any{map[string]any{"name": "hagate", "args": []any{"--lease", "qwen-cart-ha"}}}, "spec", "template", "spec", "containers")
+	objects := []runtime.Object{fleet, system, route, pod, engine, cart}
+	if memberNS == fleet.GetName() {
+		ns := nsTestObject("Namespace", memberNS)
+		ns.SetUID("uid-member-namespace")
+		ns.SetResourceVersion("1")
+		ns.SetLabels(map[string]string{managedByLabel: namespaceManager})
+		ns.SetAnnotations(map[string]string{namespaceClaimAnnotation: "claim"})
+		creation.ManagedNamespaceUID, creation.NamespaceClaim = string(ns.GetUID()), "claim"
+		objects = append(objects, ns)
+	}
+	data, err := json.Marshal(creation)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fleet.SetAnnotations(map[string]string{fleetCreationAnnotation: string(data)})
 	dyn := dynamicfake.NewSimpleDynamicClientWithCustomListKinds(runtime.NewScheme(), map[schema.GroupVersionResource]string{
 		cluster.ModelFleetsGVR: "ModelFleetList", fleetShutdownConfigMaps: "ConfigMapList", shutdownDeploymentsGVR: "DeploymentList", shutdownPodsGVR: "PodList",
-	}, fleet, system, route, pod, shutdownSwissTestDeployment("qwen", map[string]any{"app": "qwen-vllm"}, 1), shutdownSwissTestDeployment("qwen-cart", map[string]any{"app.kubernetes.io/instance": "qwen", "app.kubernetes.io/name": "cart"}, 2))
+		fleetCartLeasesGVR: "LeaseList",
+	}, objects...)
 	dyn.PrependReactor("create", "configmaps", func(action k8stesting.Action) (bool, runtime.Object, error) {
 		obj := action.(k8stesting.CreateAction).GetObject().(*unstructured.Unstructured)
 		obj.SetUID("record-uid")
 		obj.SetResourceVersion("1")
 		return false, nil, nil
 	})
-	f := &deletionFixture{dyn: dyn, typed: k8sfake.NewSimpleClientset(), exists: true, revision: 1, backend: "helm"}
+	f := &deletionFixture{dyn: dyn, typed: k8sfake.NewSimpleClientset(), namespace: memberNS, exists: true, revision: 1, backend: "helm"}
+	f.typed.Discovery().(*fake.FakeDiscovery).Resources = []*metav1.APIResourceList{
+		{GroupVersion: "v1", APIResources: []metav1.APIResource{{Name: "pods", Namespaced: true, Verbs: metav1.Verbs{"list"}}}},
+		{GroupVersion: "coordination.k8s.io/v1", APIResources: []metav1.APIResource{{Name: "leases", Namespaced: true, Verbs: metav1.Verbs{"list"}}}},
+	}
 	f.storeRelease(t, "ConfigMap")
+	releasePath := "/api/releases/" + memberNS + "/qwen"
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Header.Get("Authorization") != "Bearer server-delete-key" || r.Header.Get("Cookie") != "" {
 			t.Error("invalid Swiss identity")
@@ -75,17 +110,19 @@ func newDeletionFixture(t *testing.T) *deletionFixture {
 		switch r.URL.Path {
 		case "/api/cluster":
 			write(map[string]any{"clusterUID": "target-uid", "allowDeploy": true})
-		case "/api/releases/models/qwen/status":
+		case releasePath + "/status":
 			phase, rev, model := "applied", f.revision, "qwen3-8b"
 			if f.uninstalling {
 				phase, rev, model = "uninstalling", 0, ""
 			}
-			write(map[string]any{"exists": f.exists, "uid": f.uid, "release": "qwen", "namespace": "models", "revision": rev, "backend": f.backend, "model": model, "helmStatus": "deployed", "planStatus": map[string]any{"phase": phase}})
-		case "/api/releases/models/qwen/plan":
-			write(shutdownWorkerTestPlan(false))
-		case "/api/releases/models/qwen/objects":
-			fmt.Fprint(w, `{"objects":[{"ref":{"apiVersion":"routing.modelsphere.dev/v1alpha1","kind":"ModelRoute","name":"qwen","namespace":"models"},"live":{"spec":{"nginx":{}}}}]}`)
-		case "/api/releases/models/qwen":
+			write(map[string]any{"exists": f.exists, "uid": f.uid, "release": "qwen", "namespace": memberNS, "revision": rev, "backend": f.backend, "model": model, "helmStatus": "deployed", "planStatus": map[string]any{"phase": phase}})
+		case releasePath + "/plan":
+			plan := shutdownWorkerTestPlan(false)
+			plan["release"].(map[string]any)["namespace"] = memberNS
+			write(plan)
+		case releasePath + "/objects":
+			fmt.Fprintf(w, `{"objects":[{"ref":{"apiVersion":"routing.modelsphere.dev/v1alpha1","kind":"ModelRoute","name":"qwen","namespace":%q},"live":{"spec":{"nginx":{}}}}]}`, memberNS)
+		case releasePath:
 			if r.Method != http.MethodDelete {
 				t.Errorf("unexpected method %s", r.Method)
 			}
@@ -104,9 +141,9 @@ func newDeletionFixture(t *testing.T) *deletionFixture {
 			}
 			f.exists = f.backend == "llmsvc"
 			f.uninstalling = f.exists
-			_ = dyn.Resource(shutdownModelRoutesGVR).Namespace("models").Delete(t.Context(), "qwen", metav1.DeleteOptions{})
-			_ = dyn.Resource(shutdownDeploymentsGVR).Namespace("models").Delete(t.Context(), "qwen", metav1.DeleteOptions{})
-			_ = dyn.Resource(shutdownDeploymentsGVR).Namespace("models").Delete(t.Context(), "qwen-cart", metav1.DeleteOptions{})
+			_ = dyn.Resource(shutdownModelRoutesGVR).Namespace(memberNS).Delete(t.Context(), "qwen", metav1.DeleteOptions{})
+			_ = dyn.Resource(shutdownDeploymentsGVR).Namespace(memberNS).Delete(t.Context(), "qwen", metav1.DeleteOptions{})
+			_ = dyn.Resource(shutdownDeploymentsGVR).Namespace(memberNS).Delete(t.Context(), "qwen-cart", metav1.DeleteOptions{})
 			write(map[string]any{"output": "uninstalled", "planError": ""})
 		default:
 			t.Errorf("unexpected Swiss path %s", r.URL.Path)
@@ -127,10 +164,10 @@ const deletionReleaseSecret = "sh.helm.release.v1.qwen.v1"
 
 func (f *deletionFixture) storeRelease(t *testing.T, kind string) {
 	t.Helper()
-	secrets := f.typed.CoreV1().Secrets("models")
+	secrets := f.typed.CoreV1().Secrets(f.namespace)
 	storage := driver.NewSecrets(secrets)
 	r := &release.Release{
-		Name: "qwen", Namespace: "models", Version: 1, Info: &release.Info{Status: release.StatusDeployed},
+		Name: "qwen", Namespace: f.namespace, Version: 1, Info: &release.Info{Status: release.StatusDeployed},
 		Manifest: "apiVersion: v1\nkind: " + kind + "\nmetadata:\n  name: qwen",
 	}
 	err := storage.Create(deletionReleaseSecret, r)
@@ -251,6 +288,97 @@ func TestFleetDeletionResumesAndWaitsForResources(t *testing.T) {
 	}
 	if _, err := f.s.kube.GetModelFleet(t.Context(), fleetTestNamespace, "qwen-dual"); !apierrors.IsNotFound(err) {
 		t.Fatal("Fleet still exists")
+	}
+}
+
+func TestFleetDeletionCleansUpOnlyTheRecordedCARTLease(t *testing.T) {
+	for _, scenario := range []string{"removed", "replacement", "unrelated", "foreign-holder"} {
+		t.Run(scenario, func(t *testing.T) {
+			const namespace = "qwen-dual"
+			f := newDeletionFixtureInNamespace(t, namespace)
+			leases := f.dyn.Resource(fleetCartLeasesGVR).Namespace(namespace)
+			lease := nsTestObject("Lease", "qwen-cart-ha")
+			lease.SetAPIVersion("coordination.k8s.io/v1")
+			lease.SetNamespace(namespace)
+			lease.SetUID("cart-lease")
+			lease.SetResourceVersion("10")
+			lease.Object["spec"] = map[string]any{"holderIdentity": "qwen-cart-replicaset-pod"}
+			if _, err := leases.Create(t.Context(), lease, metav1.CreateOptions{}); err != nil {
+				t.Fatal(err)
+			}
+			f.submit(t)
+			f.withdraw(t)
+			f.step(t, deletionUninstalling)
+			if state := f.record(t).Operation.MemberStates[0]; state.CartLease != (fleetCartLease{Name: "qwen-cart-ha", UID: "cart-lease"}) || state.DeleteRequestedAt.IsZero() {
+				t.Fatalf("Lease identity was not persisted before uninstall: %+v", state)
+			}
+			f.step(t, deletionUninstalling)
+			if _, err := leases.Get(t.Context(), lease.GetName(), metav1.GetOptions{}); err != nil {
+				t.Fatalf("Lease removed before member Pods disappeared: %v", err)
+			}
+			if err := f.dyn.Resource(shutdownPodsGVR).Namespace(namespace).Delete(t.Context(), "qwen-pod", metav1.DeleteOptions{}); err != nil {
+				t.Fatal(err)
+			}
+			lease.SetResourceVersion("11") // hagate can update the same object during shutdown.
+			switch scenario {
+			case "replacement":
+				lease.SetUID("replacement-lease")
+			case "foreign-holder":
+				lease.Object["spec"] = map[string]any{"holderIdentity": "unrelated-pod"}
+			case "unrelated":
+				other := lease.DeepCopy()
+				other.SetName("other-cart-ha")
+				other.SetUID("unrelated-lease")
+				if _, err := leases.Create(t.Context(), other, metav1.CreateOptions{}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if _, err := leases.Update(t.Context(), lease, metav1.UpdateOptions{}); err != nil {
+				t.Fatal(err)
+			}
+			f.step(t, deletionNamespace)
+			f.s.fleetShutdown = newFleetShutdownStore(f.s.kube, "console-test", "console")
+			if scenario == "removed" || scenario == "unrelated" {
+				f.step(t, deletionNamespace)
+				if _, err := leases.Get(t.Context(), lease.GetName(), metav1.GetOptions{}); !apierrors.IsNotFound(err) {
+					t.Fatalf("recorded Lease still exists: %v", err)
+				}
+				for _, action := range f.dyn.Actions() {
+					if action.Matches("delete", "leases") {
+						p := action.(k8stesting.DeleteAction).GetDeleteOptions().Preconditions
+						if p == nil || p.UID == nil || *p.UID != "cart-lease" || p.ResourceVersion == nil || *p.ResourceVersion != "11" {
+							t.Fatalf("Lease delete did not use the captured UID and latest resourceVersion: %+v", p)
+						}
+					}
+				}
+			} else if other, err := leases.Get(t.Context(), lease.GetName(), metav1.GetOptions{}); err != nil || other.GetUID() != lease.GetUID() {
+				t.Fatalf("replacement or foreign Lease changed: %v, %v", other, err)
+			}
+			if scenario == "removed" {
+				f.step(t, deletionNamespace)
+			}
+			f.step(t, deletionFleet)
+			f.step(t, shutdownCompleted)
+			want := http.StatusConflict
+			if scenario == "removed" {
+				want = http.StatusOK
+			}
+			response := do(f.handler, "POST", "/api/inference-fleets/validate-name", f.token, `{"name":"qwen-dual"}`)
+			if response.Code != want {
+				t.Fatalf("same-name validation returned %d, want %d: %s", response.Code, want, response.Body)
+			}
+			if scenario == "removed" {
+				f.dyn.PrependReactor("create", "namespaces", func(action k8stesting.Action) (bool, runtime.Object, error) {
+					obj := action.(k8stesting.CreateAction).GetObject().(*unstructured.Unstructured)
+					obj.SetUID("uid-recreated-namespace")
+					return false, nil, nil
+				})
+				ns, err := prepareFleetNamespace(t.Context(), f.s.kube, namespace, "next-creation", nil)
+				if err != nil || ns.ManagedNamespaceUID != "uid-recreated-namespace" {
+					t.Fatalf("could not allocate a new same-name Namespace: %+v, %v", ns, err)
+				}
+			}
+		})
 	}
 }
 

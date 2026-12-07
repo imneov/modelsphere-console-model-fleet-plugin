@@ -1,0 +1,131 @@
+{{- if eq (include "fleetd.autoMemberAccess" .) "true" -}}
+{{- $name := include "fleetd.accessController" . -}}
+{{- $role := include "fleetd.memberClusterRole" . -}}
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: {{ $name }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: {{ $role }}
+rules:
+  {{- include "fleetd.memberWorkloadRules" . | nindent 2 }}
+  {{- if and .Values.inferenceFleets.rbac.allowDelete .Values.inferenceFleets.rbac.allowNamespaceCleanup }}
+  # This role is bound only by RoleBindings in plugin-managed member namespaces.
+  - apiGroups: ["*"]
+    resources: ["*"]
+    verbs: [list]
+  {{- end }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: {{ $name }}-{{ .Release.Namespace }}
+rules:
+  - apiGroups: [""]
+    resources: [namespaces]
+    verbs: [get, list{{ if .Values.inferenceFleets.rbac.allowDelete }}, patch{{ if .Values.inferenceFleets.rbac.allowNamespaceCleanup }}, delete{{ end }}{{ end }}]
+  - apiGroups: [rbac.authorization.k8s.io]
+    resources: [clusterroles]
+    resourceNames: [{{ $role | quote }}]
+    verbs: [get, bind]
+  - apiGroups: [rbac.authorization.k8s.io]
+    resources: [rolebindings]
+    verbs: [create]
+  - apiGroups: [rbac.authorization.k8s.io]
+    resources: [rolebindings]
+    resourceNames: [{{ printf "%s-fleet-members" (include "fleetd.fullname" .) | quote }}]
+    verbs: [get, list, delete]
+  - apiGroups: [rbac.authorization.k8s.io]
+    resources: [clusterroles, clusterrolebindings]
+    verbs: [get, delete{{ if .Values.inferenceFleets.rbac.allowDelete }}, create{{ end }}]
+  {{- if .Values.inferenceFleets.rbac.allowDelete }}
+  - apiGroups: [rbac.authorization.k8s.io]
+    resources: [clusterroles]
+    verbs: [update]
+  {{- end }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: {{ $name }}-{{ .Release.Namespace }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: {{ $name }}-{{ .Release.Namespace }}
+subjects:
+  - kind: ServiceAccount
+    name: {{ $name }}
+    namespace: {{ .Release.Namespace | quote }}
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ $name }}
+data:
+  fleetd.yaml: |
+    consoleURL: {{ printf "http://%s.%s.svc:%d" .Values.console.serviceName (include "fleetd.consoleNamespace" .) (int .Values.console.servicePort) | quote }}
+    consoleNamespace: {{ include "fleetd.consoleNamespace" . | quote }}
+    operations:
+      namespace: {{ include "fleetd.operationsNamespace" . | quote }}
+    inferenceFleets:
+      namespace: {{ .Values.inferenceFleets.namespace | quote }}
+      gateway:
+        namespace: {{ .Values.inferenceFleets.gateway.namespace | quote }}
+      memberAccess:
+        {{- include "fleetd.memberAccess" . | nindent 8 }}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ $name }}
+spec:
+  replicas: 1
+  selector:
+    matchLabels: {app.kubernetes.io/name: {{ $name | quote }}, app.kubernetes.io/instance: {{ .Release.Name | quote }}}
+  template:
+    metadata:
+      labels: {app.kubernetes.io/name: {{ $name | quote }}, app.kubernetes.io/instance: {{ .Release.Name | quote }}}
+      annotations:
+        checksum/config: {{ include "fleetd.memberAccess" . | sha256sum }}
+    spec:
+      serviceAccountName: {{ $name }}
+      {{- with .Values.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        seccompProfile: {type: RuntimeDefault}
+      containers:
+        - name: member-access
+          image: {{ printf "%s:%s" .Values.image.repository (.Values.image.tag | default .Chart.AppVersion) | quote }}
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          args: [-provision-member-access]
+          resources:
+            requests: {cpu: 10m, memory: 32Mi}
+            limits: {memory: 128Mi}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: {drop: [ALL]}
+          volumeMounts:
+            - {name: config, mountPath: /etc/fleetd, readOnly: true}
+      volumes:
+        - name: config
+          configMap: {name: {{ $name }}}
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ $name }}
+spec:
+  podSelector:
+    matchLabels: {app.kubernetes.io/name: {{ $name | quote }}, app.kubernetes.io/instance: {{ .Release.Name | quote }}}
+  policyTypes: [Ingress]
+  ingress: []
+{{- end }}

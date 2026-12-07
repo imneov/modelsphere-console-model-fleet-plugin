@@ -1,6 +1,6 @@
 import { readFile, writeFile } from "node:fs/promises";
 import { createRequire } from "node:module";
-import { dirname } from "node:path";
+import { dirname, resolve } from "node:path";
 import { compile } from "tailwindcss";
 
 const require = createRequire(import.meta.url);
@@ -17,8 +17,8 @@ const compiler = await compile(`
   @custom-variant fleet (&);
   @layer utilities { @tailwind utilities; }
 `, {
-  async loadStylesheet(id) {
-    const path = require.resolve(id);
+  async loadStylesheet(id, base) {
+    const path = id.startsWith(".") ? resolve(base, id) : require.resolve(id);
     return { path, base: dirname(path), content: await readFile(path, "utf8") };
   },
   async loadModule(id) {

@@ -38,6 +38,10 @@ consumed:
 		kind := object["kind"].(string)
 		switch kind {
 		case "NetworkPolicy":
+			name, _, _ := unstructured.NestedString(object, "metadata", "name")
+			if name != "console-fleetd" {
+				continue
+			}
 			rendered, _, _ := unstructured.NestedFieldNoCopy(object, "spec", "ingress")
 			ingress, ok := rendered.([]any)
 			if !ok || len(ingress) != 1 {
@@ -59,6 +63,10 @@ consumed:
 				t.Fatalf("unexpected Fleet proxy: %v", object)
 			}
 		case "ConfigMap":
+			name, _, _ := unstructured.NestedString(object, "metadata", "name")
+			if name != "console-fleetd" {
+				continue
+			}
 			cfg := loadRenderedConfig(t, object)
 			if cfg.ConsoleURL != "http://site-console.console-system.svc:8080" ||
 				cfg.Operations.Namespace != "old-console" || cfg.Operations.Owner != "old-console-console" {

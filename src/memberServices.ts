@@ -80,7 +80,7 @@ export function memberHealth(status?: SwissReleaseStatus, loading = false): {
   const phases = [status.planStatus?.phase, status.helmStatus, status.llmservice?.phase, status.llmservice?.operatorPhase]
     .map((phase) => phase?.toLowerCase());
   if (phases.includes("uninstalling")) return { label: "删除中", variant: "info", animated: true };
-  if (!status.exists) return { label: "推理实例不存在", variant: "error" };
+  if (!status.exists) return { label: "实例不存在", variant: "error" };
   if (phases.includes("failed")) return { label: "部署异常", variant: "error" };
   if (phases.some((phase) => phase === "applying" || phase?.startsWith("pending"))) {
     return { label: "部署中", variant: "info", animated: true };
@@ -88,7 +88,7 @@ export function memberHealth(status?: SwissReleaseStatus, loading = false): {
   if (status.warning || status.ready === undefined || status.total === undefined) {
     return { label: "状态未知", variant: "default" };
   }
-  if (status.total === 0) return { label: "无运行的推理实例", variant: "default" };
+  if (status.total === 0) return { label: "无运行实例", variant: "default" };
   if (status.ready === 0) return { label: "未就绪", variant: "warning" };
   if (status.ready < status.total) return { label: "部分就绪", variant: "warning" };
   return { label: "健康", variant: "success" };

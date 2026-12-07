@@ -118,10 +118,11 @@ func TestFleetChartReadAndCreateGrants(t *testing.T) {
 		verbs        []any
 		consumers    []string
 	}{
-		{name: "read only", values: "inferenceFleets:\n  namespace: llm-route\n", configured: true, verbs: []any{"get", "list"}},
-		{name: "publication", values: "inferenceFleets:\n  namespace: llm-route\n  gateway:\n    namespace: higress-system\n    authConsumers: [ops]\n    upstreamAuthSecretRef: llm-route/openresty-api-keys:keys\n  rbac:\n    allowCreate: true\n", configured: true, verbs: []any{"get", "list", "create"}, consumers: []string{"ops"}},
-		{name: "shutdown", values: "inferenceFleets:\n  namespace: llm-route\n  rbac:\n    allowShutdown: true\n", configured: true, verbs: []any{"get", "list", "patch"}},
-		{name: "explicit deny all", values: "inferenceFleets:\n  namespace: llm-route\n  gateway:\n    authConsumers: []\n", configured: true, verbs: []any{"get", "list"}, consumers: []string{}},
+		{name: "defaults", values: "{}", configured: true, verbs: []any{"get", "list", "create", "patch", "delete"}},
+		{name: "read only", values: "inferenceFleets:\n  rbac:\n    allowCreate: false\n    allowShutdown: false\n    allowDelete: false\n", configured: true, verbs: []any{"get", "list"}},
+		{name: "publication", values: "inferenceFleets:\n  gateway:\n    namespace: higress-system\n    authConsumers: [ops]\n    upstreamAuthSecretRef: llm-route/openresty-api-keys:keys\n  rbac:\n    allowShutdown: false\n    allowDelete: false\n", configured: true, verbs: []any{"get", "list", "create"}, consumers: []string{"ops"}},
+		{name: "shutdown", values: "inferenceFleets:\n  rbac:\n    allowCreate: false\n    allowDelete: false\n", configured: true, verbs: []any{"get", "list", "patch"}},
+		{name: "explicit deny all", values: "inferenceFleets:\n  gateway:\n    authConsumers: []\n", configured: true, verbs: []any{"get", "list", "create", "patch", "delete"}, consumers: []string{}},
 		{name: "external rbac", values: "inferenceFleets:\n  namespace: llm-route\n  rbac:\n    create: false\n", configured: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

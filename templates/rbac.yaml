@@ -1,5 +1,6 @@
 {{- $fleets := .Values.inferenceFleets -}}
 {{- $cleanup := and $fleets.rbac.allowDelete $fleets.rbac.allowNamespaceCleanup -}}
+{{- $memberNamespaces := include "fleetd.memberNamespaces" . | fromYamlArray -}}
 {{- if and $fleets.rbac.create $fleets.namespace -}}
 apiVersion: rbac.authorization.k8s.io/v1
 kind: Role
@@ -56,16 +57,11 @@ rules:
       {{- if $fleets.rbac.allowCreate }}
       - create
       {{- end }}
-      {{- if $fleets.rbac.allowDelete }}
-      - patch
-      {{- end }}
-      {{- if $cleanup }}
-      - delete
-      {{- end }}
-  {{- if $cleanup }}
-  - apiGroups: ["*"]
-    resources: ["*"]
-    verbs: [list]
+  {{- if and $fleets.rbac.allowDelete $memberNamespaces }}
+  - apiGroups: [""]
+    resources: [namespaces]
+    resourceNames: {{ $memberNamespaces | toJson }}
+    verbs: {{ if $cleanup }}[patch, delete]{{ else }}[patch]{{ end }}
   {{- end }}
 ---
 apiVersion: rbac.authorization.k8s.io/v1
@@ -84,43 +80,6 @@ subjects:
     namespace: {{ .Release.Namespace | quote }}
 {{- end }}
 {{- if and $fleets.rbac.create $fleets.namespace (or $fleets.rbac.allowShutdown $fleets.rbac.allowDelete) }}
----
-apiVersion: rbac.authorization.k8s.io/v1
-kind: ClusterRole
-metadata:
-  name: {{ include "fleetd.fullname" . }}-{{ .Release.Namespace }}-fleet-shutdown-members
-  labels:
-    {{- include "fleetd.labels" . | nindent 4 }}
-rules:
-  - apiGroups: [routing.modelsphere.dev]
-    resources: [modelroutes]
-    verbs: [get]
-  - apiGroups: [apps]
-    resources: [deployments]
-    verbs: [list]
-  - apiGroups: [""]
-    resources: [pods]
-    verbs: [list]
-  {{- if $fleets.rbac.allowDelete }}
-  - apiGroups: [""]
-    resources: [secrets]
-    verbs: [get]
-  {{- end }}
----
-apiVersion: rbac.authorization.k8s.io/v1
-kind: ClusterRoleBinding
-metadata:
-  name: {{ include "fleetd.fullname" . }}-{{ .Release.Namespace }}-fleet-shutdown-members
-  labels:
-    {{- include "fleetd.labels" . | nindent 4 }}
-roleRef:
-  apiGroup: rbac.authorization.k8s.io
-  kind: ClusterRole
-  name: {{ include "fleetd.fullname" . }}-{{ .Release.Namespace }}-fleet-shutdown-members
-subjects:
-  - kind: ServiceAccount
-    name: {{ include "fleetd.fullname" . }}
-    namespace: {{ .Release.Namespace | quote }}
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: Role
@@ -148,6 +107,33 @@ roleRef:
   apiGroup: rbac.authorization.k8s.io
   kind: Role
   name: {{ include "fleetd.fullname" . }}-fleet-shutdown
+subjects:
+  - kind: ServiceAccount
+    name: {{ include "fleetd.fullname" . }}
+    namespace: {{ .Release.Namespace | quote }}
+{{- end }}
+{{- if and $fleets.rbac.create $fleets.namespace $cleanup }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: {{ include "fleetd.fullname" . }}-fleet-root-ca
+  namespace: {{ $fleets.namespace | quote }}
+rules:
+  - apiGroups: [""]
+    resources: [configmaps]
+    resourceNames: [kube-root-ca.crt]
+    verbs: [get]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {{ include "fleetd.fullname" . }}-fleet-root-ca
+  namespace: {{ $fleets.namespace | quote }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: {{ include "fleetd.fullname" . }}-fleet-root-ca
 subjects:
   - kind: ServiceAccount
     name: {{ include "fleetd.fullname" . }}

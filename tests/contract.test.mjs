@@ -13,13 +13,14 @@ registerHooks({
   },
 });
 
-const { ApiError, createApi, formatApiError, planValues, planWeightPath } = await import("../src/api.ts");
+const { ApiError, createApi, createConsoleApi, formatApiError, planValues, planWeightPath } = await import("../src/api.ts");
 const { executeCreation, namespaceRestartWarning, previewCreation, resourceRange, startExecution } = await import("../src/creation.ts");
 const { saveDeploymentYaml } = await import("../src/deploymentYaml.ts");
 const { fleetNamespace, mockTargetsTransport, mockTransport, newMockState, secondSite } = await import("../preview/data.ts");
 
 const fleetPath = "/api/inference-fleets/";
 const deployPath = "/api/deploy";
+const clusterPath = "/cluster?catalogRefs=false";
 const actor = { origin: "https://console.example.com", username: "test" };
 const wait = globalThis.setTimeout;
 const install = `${deployPath}/install`;
@@ -52,7 +53,8 @@ function harness(t, options = {}) {
 
 async function begin(api, input = draft) {
   const site = await api.loadWizard();
-  const data = { ...site, gpuGroups: await api.loadGpuGroups(site.clusterName) };
+  const model = (await api.loadCatalog(input.catalog)).find(({ name }) => name === input.model);
+  const data = { ...site, model, gpuGroups: await api.loadGpuGroups(site.clusterName) };
   return startExecution(await previewCreation(api, data, input), actor);
 }
 
@@ -142,6 +144,88 @@ test("Fleet creation loads GPU inventory after the target cluster is confirmed",
   assert.equal(calls.filter(({ path }) => path === `${deployPath}/nodes`).length, 1);
 });
 
+test("wizard boot reads catalog choices, then each requested index independently", async (t) => {
+  const { api, calls, fault } = harness(t);
+  const catalogPath = `${deployPath}/catalog`;
+  const catalogs = [{ name: "public" }, { name: "models", default: true }, { name: "private" }, { name: "ops" }];
+  fault((call, next) => {
+    if (call.path === `${deployPath}${clusterPath}`) return Response.json({ name: "cpu-16", allowDeploy: true, catalogs });
+    if (call.path === `${catalogPath}?catalog=private`) return responseError(502, "private index unavailable");
+    if (call.path === `${catalogPath}?catalog=ops`) return Response.json({ name: "ops", models: [] });
+    if (call.path === `${catalogPath}?catalog=public`) return Response.json({ name: "public", models: [{ name: draft.model, variants: null }] });
+    return next();
+  });
+
+  assert.deepEqual((await api.loadWizard()).catalogs, catalogs);
+  assert.deepEqual(calls.filter(({ path }) => path.startsWith(catalogPath)), []);
+  const model = (await api.loadCatalog("models")).find(({ name }) => name === draft.model);
+  assert.equal(model.id, `models/${draft.model}`);
+  await assert.rejects(api.loadCatalog("private"), { status: 502 });
+  assert.deepEqual(await api.loadCatalog("ops"), []);
+  const [publicModel] = await api.loadCatalog("public");
+  assert.equal(publicModel.id, `public/${draft.model}`);
+  assert.deepEqual(publicModel.variants, []);
+  assert.deepEqual(calls.filter(({ path }) => path.startsWith(catalogPath)).map(({ path }) => path),
+    ["models", "private", "ops", "public"].map((catalog) => `${catalogPath}?catalog=${catalog}`));
+});
+
+test("wizard can load an unnamed catalog selector from legacy Swiss metadata", async (t) => {
+  const { api, calls, fault } = harness(t);
+  fault((call, next) => call.path === `${deployPath}${clusterPath}`
+    ? Response.json({ name: "cpu-16", allowDeploy: true })
+    : next());
+  const site = await api.loadWizard();
+  assert.deepEqual(site.catalogs, [{ name: "" }]);
+  assert.equal((await api.loadCatalog(site.catalogs[0].name))[0].catalog, "models");
+  assert.equal(calls.at(-1).path, `${deployPath}/catalog`);
+});
+
+test("Console Fleet uses the Swiss API group for station data and the selected index", async () => {
+  const groupPrefix = "/oapis/swiss.modelsphere.dev/v1alpha1";
+  const calls = [];
+  const mock = mockTransport(() => newMockState([]));
+  const api = createConsoleApi((path, init) => {
+    calls.push(path);
+    assert.ok(!path.startsWith(deployPath));
+    return mock(path.replace(groupPrefix, deployPath), init);
+  });
+  assert.deepEqual((await api.loadWizard()).catalogs, [{ name: "models" }]);
+  assert.ok((await api.loadCatalog("models")).length > 0);
+  assert.deepEqual(calls, [fleetPath, `${groupPrefix}${clusterPath}`, `${groupPrefix}/profile`, `${groupPrefix}/catalog?catalog=models`]);
+});
+
+test("Console Fleet falls back for a missing Swiss proxy route and keeps later requests on the working route", async () => {
+  const groupPrefix = "/oapis/swiss.modelsphere.dev/v1alpha1";
+  const calls = [];
+  const mock = mockTransport(() => newMockState([]));
+  const api = createConsoleApi((path, init) => {
+    calls.push(path);
+    return path.startsWith(groupPrefix) ? responseError(404, "not found") : mock(path, init);
+  });
+  await api.loadWizard();
+  const start = calls.length;
+  assert.ok((await api.loadCatalog("models")).length > 0);
+  assert.deepEqual(calls.slice(start), [`${deployPath}/catalog?catalog=models`]);
+  assert.ok(calls.includes(`${groupPrefix}${clusterPath}`));
+  assert.ok(calls.includes(`${deployPath}${clusterPath}`));
+});
+
+test("Console Fleet preserves upstream errors and never resends a write to another Swiss route", async () => {
+  for (const [invoke, error] of [
+    [(api) => api.loadCatalog("missing"), "unknown catalog"],
+    [(api) => api.compose({}), "not found"],
+  ]) {
+    const calls = [];
+    const api = createConsoleApi(async (path) => {
+      calls.push(path);
+      return responseError(404, error);
+    });
+    await assert.rejects(invoke(api), { status: 404, message: error });
+    assert.equal(calls.length, 1);
+    assert.match(calls[0], /^\/oapis\/swiss\.modelsphere\.dev\/v1alpha1\//);
+  }
+});
+
 test("Fleet creation rejects a different cluster or inventory before offering its hardware", async (t) => {
   const { api, calls, fault } = harness(t);
   await assert.rejects(api.loadGpuGroups("another-site"), /与所选目标集群不一致/);
@@ -162,7 +246,7 @@ test("target discovery uses the selected endpoint and keeps old and read-only Co
     calls.push(path);
     if (path === targetsPath) return Response.json({ defaultTarget: target.id, items: [target] });
     if (path === `${fleetPath}?target=default`) return Response.json(namespace);
-    if (path === `${target.swissPrefix}/cluster`) return Response.json({ name: "internal-site", allowDeploy: true });
+    if (path === `${target.swissPrefix}${clusterPath}`) return Response.json({ name: "internal-site", allowDeploy: true });
     throw new Error(`Unexpected request ${path}`);
   });
   const { items } = await backend.loadTargets();
@@ -170,7 +254,7 @@ test("target discovery uses the selected endpoint and keeps old and read-only Co
   assert.deepEqual(await scoped.loadRecoveryContext(), {
     targetId: "default", clusterName: "internal-site", fleetNamespace, allowDeploy: true,
   });
-  assert.deepEqual(calls, [targetsPath, `${fleetPath}?target=default`, `${target.swissPrefix}/cluster`]);
+  assert.deepEqual(calls, [targetsPath, `${fleetPath}?target=default`, `${target.swissPrefix}${clusterPath}`]);
 
   const legacy = createApi(async (path) => path === targetsPath ? new Response("404 page not found", { status: 404 }) : Response.json(namespace));
   const legacyTargets = await legacy.loadTargets();
@@ -224,9 +308,9 @@ test("same-named Fleets in two clusters keep catalog, GPU, paths, recovery, writ
   const { defaultTarget, items } = await api.loadTargets();
   assert.equal(defaultTarget, "primary");
   const [first, second] = items.map((item) => api.forTarget(item));
-  const [firstSite, selectedSite] = await Promise.all([first.loadWizard(), second.loadWizard()]);
-  const firstModel = firstSite.models.find(({ name }) => name === draft.model);
-  const selectedModel = selectedSite.models.find(({ name }) => name === draft.model);
+  const selectedSite = await second.loadWizard();
+  const firstModel = (await first.loadCatalog(draft.catalog)).find(({ name }) => name === draft.model);
+  const selectedModel = (await second.loadCatalog(draft.catalog)).find(({ name }) => name === draft.model);
   assert.equal(firstModel.id, selectedModel.id);
   assert.notDeepEqual(firstModel.variants, selectedModel.variants);
   assert.equal(calls.some(({ path }) => path.endsWith("/nodes")), false);
@@ -241,7 +325,7 @@ test("same-named Fleets in two clusters keep catalog, GPU, paths, recovery, writ
     { ...draft.members[0], groupId: groups[0].id, recipeId: "sglang-tp2-h100" },
     { ...draft.members[1], groupId: groups[1].id, recipeId: "vllm-tp1-l40s" },
   ] };
-  const selectedData = { ...selectedSite, gpuGroups: groups };
+  const selectedData = { ...selectedSite, model: selectedModel, gpuGroups: groups };
   const reviewed = await previewCreation(second, selectedData, selection);
   const operation = JSON.parse(JSON.stringify(startExecution(reviewed, actor)));
   assert.equal(operation.preview.targetId, "secondary");
@@ -424,9 +508,10 @@ test("a saved legacy creation still installs to its original namespace without c
   const site = await api.loadWizard();
   const groups = await api.loadGpuGroups(site.clusterName);
   const input = { ...draft, namespace: "models" };
+  const model = (await api.loadCatalog(input.catalog)).find((candidate) => candidate.name === input.model);
   const members = [];
   for (const [i, selection] of input.members.entries()) {
-    const recipe = site.models.find((m) => m.name === input.model).variants.find((r) => r.id === selection.recipeId);
+    const recipe = model.variants.find((r) => r.id === selection.recipeId);
     members.push(await api.previewMember(input, selection, groups.find((g) => g.id === selection.groupId), recipe,
       `member-0${i+1}`, `${input.fleetName}-0${i+1}`));
   }
@@ -878,7 +963,8 @@ test("a failed YAML submission keeps the original preview and never installs", a
 test("service names remain unchanged and invalid or reserved names stop before requests", async (t) => {
   const { api, calls } = harness(t);
   const site = await api.loadWizard();
-  const data = { ...site, gpuGroups: await api.loadGpuGroups(site.clusterName) };
+  const model = (await api.loadCatalog(draft.catalog)).find(({ name }) => name === draft.model);
+  const data = { ...site, model, gpuGroups: await api.loadGpuGroups(site.clusterName) };
   for (const name of ["qwen-chat", "a", "a".repeat(50)]) {
     const preview = await previewCreation(api, data, { ...draft, fleetName: name, modelName: name });
     assert.equal(preview.input.fleetName, name);

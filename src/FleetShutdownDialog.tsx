@@ -1,19 +1,20 @@
 import { useEffect, useRef, useState } from "react";
 import {
   Alert, AlertDescription, Button, Dialog, DialogContent, DialogFooter, DialogHeader,
-  DialogTitle, StatusIndicator, Table, TableBody, TableCell, TableHead, TableHeader, TableRow, type StatusVariant,
+  DialogTitle, Table, TableBody, TableCell, TableHead, TableHeader, TableRow, type StatusVariant,
 } from "@modelsphere/ui";
 import {
   formatApiError, type Fleet, type FleetApi, type FleetShutdownMember, type FleetShutdownOperation, type FleetShutdownWorkload,
 } from "./api";
+import { FleetStatusIndicator, FleetStatusText } from "./FleetStatus";
 
 const states: Record<FleetShutdownOperation["phase"], { label: string; variant: StatusVariant }> = {
-  pending: { label: "关机待执行", variant: "info" },
+  pending: { label: "待关机", variant: "info" },
   withdrawing: { label: "撤回入口中", variant: "info" },
   scaling: { label: "缩容中", variant: "info" },
   verifying: { label: "核验关机中", variant: "info" },
   completed: { label: "已关机", variant: "default" },
-  blocked: { label: "关机未完成", variant: "warning" },
+  blocked: { label: "关机受阻", variant: "warning" },
 };
 
 const gatewayLabels: Record<FleetShutdownOperation["gateway"]["state"], string> = {
@@ -35,9 +36,12 @@ function shutdownMessage(message?: string) {
 }
 
 export function shutdownStatus(operation: FleetShutdownOperation) {
+  const active = operation.phase !== "completed" && operation.phase !== "blocked";
   return {
     ...states[operation.phase],
-    animated: operation.phase !== "completed" && operation.phase !== "blocked",
+    label: active ? "关机中" : states[operation.phase].label,
+    stage: active ? states[operation.phase].label : undefined,
+    animated: active,
     message: operation.phase === "completed" ? undefined : shutdownMessage(operation.message),
   };
 }
@@ -65,7 +69,7 @@ function MemberProgress({ member }: { member: FleetShutdownMember }) {
     <div className="fleet:space-y-2 fleet:rounded-md fleet:border fleet:p-3">
       <div className="fleet:flex fleet:flex-wrap fleet:items-center fleet:justify-between fleet:gap-2">
         <span className="fleet:break-all fleet:font-medium">{member.namespace}/{member.release}</span>
-        <span className="fleet:text-xs fleet:text-muted-foreground">{memberLabels[member.phase]}</span>
+        <span className="fleet:text-xs fleet:text-muted-foreground"><FleetStatusText label={memberLabels[member.phase]} /></span>
       </div>
       {error && <p className="fleet:break-words fleet:text-sm fleet:text-destructive">{error}</p>}
       <Table>
@@ -172,8 +176,9 @@ export function FleetShutdownDialog({ fleet, api, canShutdown, shutdownUnavailab
           {operation && status ? (
             <>
               <div className="fleet:space-y-1" role="status">
-                <StatusIndicator label={status.label} variant={status.variant} animated={status.animated} />
-                <p>统一入口：{gatewayLabels[operation.gateway.state]}</p>
+                <FleetStatusIndicator label={status.label} variant={status.variant} animated={status.animated} />
+                {status.stage && <p className="fleet:pl-4.5 fleet:text-xs fleet:text-muted-foreground"><FleetStatusText label={status.stage} /></p>}
+                <p>统一入口：<FleetStatusText label={gatewayLabels[operation.gateway.state]} /></p>
                 {gatewayMessage && <p className="fleet:text-muted-foreground">{gatewayMessage}</p>}
                 {status.message && <p className="fleet:text-muted-foreground">{status.message}</p>}
               </div>

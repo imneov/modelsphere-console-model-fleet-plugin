@@ -7,15 +7,19 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 )
 
-func TestFleetChartDeletionIsIndependentAndOptIn(t *testing.T) {
+func TestFleetChartDeletionToggle(t *testing.T) {
 	for _, enabled := range []string{"false", "true"} {
 		t.Run(enabled, func(t *testing.T) {
-			objects := renderFleetChart(t, "inferenceFleets:\n  namespace: llm-route\n  rbac:\n    allowShutdown: false\n    allowDelete: "+enabled+"\n")
+			objects := renderFleetChart(t, "inferenceFleets:\n  namespace: llm-route\n  rbac:\n    memberNamespaces: [qwen-service]\n    allowNamespaceCleanup: false\n    allowShutdown: false\n    allowDelete: "+enabled+"\n")
 			foundRole, foundEnv, foundSecretGet := false, false, false
 			for _, obj := range objects {
 				kind, _, _ := unstructured.NestedString(obj, "kind")
 				name, _, _ := unstructured.NestedString(obj, "metadata", "name")
-				if kind == "ClusterRole" && name == "console-fleetd-modelsphere-fleet-shutdown-members" {
+				if kind == "Role" && name == "console-fleetd-fleet-members" {
+					namespace, _, _ := unstructured.NestedString(obj, "metadata", "namespace")
+					if namespace != "qwen-service" {
+						t.Fatalf("member role in %q", namespace)
+					}
 					rules, _, _ := unstructured.NestedSlice(obj, "rules")
 					for _, raw := range rules {
 						rule := raw.(map[string]any)

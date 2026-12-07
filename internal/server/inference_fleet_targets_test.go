@@ -134,6 +134,7 @@ func TestInferenceFleetTargetPublicationWithdrawalAndDiscoveryStayScoped(t *test
 
 func TestInferenceFleetScopedSwissProxyChecksRealClusterBeforeForwarding(t *testing.T) {
 	var plans, nodes atomic.Int32
+	var resolvedCatalogRefs atomic.Int32
 	var remoteUID atomic.Value
 	remoteUID.Store("west-uid")
 	hit := func(uid func() string, label string) *httptest.Server {
@@ -144,7 +145,10 @@ func TestInferenceFleetScopedSwissProxyChecksRealClusterBeforeForwarding(t *test
 			w.Header().Set("Content-Type", "application/json")
 			switch r.URL.Path {
 			case "/api/cluster":
-				body := map[string]string{"name": label}
+				body := map[string]string{"name": label, "catalogRefs": r.URL.Query().Get("catalogRefs")}
+				if body["catalogRefs"] != "false" {
+					resolvedCatalogRefs.Add(1)
+				}
 				if value := uid(); value != "" {
 					body["clusterUID"] = value
 				}
@@ -189,6 +193,11 @@ func TestInferenceFleetScopedSwissProxyChecksRealClusterBeforeForwarding(t *test
 	}
 
 	remoteUID.Store("")
+	metadata := do(h, "GET", remotePrefix+"/cluster?catalogRefs=false", token, "")
+	var metadataInfo map[string]string
+	if metadata.Code != http.StatusOK || json.Unmarshal(metadata.Body.Bytes(), &metadataInfo) != nil || metadataInfo["catalogRefs"] != "false" || resolvedCatalogRefs.Load() != 0 {
+		t.Fatalf("scoped verification resolved catalog refs: %d %s (resolved %d)", metadata.Code, metadata.Body.String(), resolvedCatalogRefs.Load())
+	}
 	info := do(h, "GET", remotePrefix+"/cluster", token, "")
 	var clusterInfo map[string]string
 	if info.Code != http.StatusOK || json.Unmarshal(info.Body.Bytes(), &clusterInfo) != nil || clusterInfo["name"] != "west" {
@@ -196,6 +205,9 @@ func TestInferenceFleetScopedSwissProxyChecksRealClusterBeforeForwarding(t *test
 	}
 	if _, present := clusterInfo["clusterUID"]; present {
 		t.Fatalf("proxy added a cluster UID to the legacy Swiss response: %s", info.Body.String())
+	}
+	if resolvedCatalogRefs.Load() != 1 {
+		t.Fatalf("full cluster request resolved refs %d times, want 1", resolvedCatalogRefs.Load())
 	}
 	plan := do(h, "POST", remotePrefix+"/plans", token, `{}`)
 	if plan.Code != http.StatusOK || !strings.Contains(plan.Body.String(), `"target":"west"`) || plans.Load() != 2 {
@@ -269,5 +281,15 @@ func TestInferenceFleetTargetDiscoveryPreservesSingleClusterFleetReaders(t *test
 				fleetTestError(t, do(h, "POST", "/api/inference-fleets?target=default", bob, fleetTestRequest()), http.StatusForbidden, "")
 			}
 		})
+	}
+}
+
+func TestTargetMemberAccessIsNotInheritedFromDefault(t *testing.T) {
+	local := &config.MemberAccess{Name: "local"}
+	remote := &config.MemberAccess{Name: "remote"}
+	s := &Server{cfg: &config.Config{InferenceFleets: &config.InferenceFleets{Namespace: "llm-route", MemberAccess: local, Targets: []config.FleetTarget{{ID: "west", Namespace: "llm-route", MemberAccess: remote}}}}}
+	scopes := s.fleetScopes()
+	if scopes[0].config.MemberAccess != local || scopes[1].config.MemberAccess != remote {
+		t.Fatal("target authorization identity lost or inherited")
 	}
 }

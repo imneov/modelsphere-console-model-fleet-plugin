@@ -5,10 +5,12 @@ import (
 	"encoding/json"
 	"fmt"
 	"maps"
+	"reflect"
 	"slices"
 	"strings"
 
 	"github.com/modelsphere/console-inference-fleets/internal/cluster"
+	"github.com/modelsphere/console-inference-fleets/internal/config"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
@@ -18,12 +20,13 @@ import (
 	"k8s.io/client-go/dynamic"
 )
 
-func cleanupFleetNamespace(ctx context.Context, kube *cluster.Kube, scope fleetScope, fleet *unstructured.Unstructured) (done bool, message string, err error) {
+func cleanupFleetNamespace(ctx context.Context, kube *cluster.Kube, scope fleetScope, fleet *unstructured.Unstructured, op fleetShutdownOperation) (done bool, message string, err error) {
 	record := fleetCreationRecord(fleet)
 	if record == nil || record.ManagedNamespaceUID == "" {
 		return true, "", nil
 	}
 	name := fleet.GetName()
+	retryCleanup := scope.config.MemberAccess != nil && scope.config.MemberAccess.ListAllNamespaceResources
 	retain := func(reason string) (bool, string, error) {
 		return true, "Namespace " + name + " retained: " + reason, nil
 	}
@@ -41,6 +44,9 @@ func cleanupFleetNamespace(ctx context.Context, kube *cluster.Kube, scope fleetS
 		return true, "Namespace " + name + " removed", nil
 	}
 	if err != nil {
+		if retryCleanup {
+			return false, "Could not verify namespace identity: " + err.Error(), nil
+		}
 		return retain("could not verify namespace identity: " + err.Error())
 	}
 	if string(ns.GetUID()) != record.ManagedNamespaceUID || ns.GetLabels()[managedByLabel] != namespaceManager ||
@@ -73,20 +79,41 @@ func cleanupFleetNamespace(ctx context.Context, kube *cluster.Kube, scope fleetS
 		}
 		return retain(reason + "; ownership released; namespace name remains occupied")
 	}
+	waitOrRelease := func(reason string) (bool, string, error) {
+		if retryCleanup {
+			return false, reason, nil
+		}
+		return release(reason)
+	}
 	waiting := "Waiting for namespace " + name + " to finish terminating"
 	if ns.GetDeletionTimestamp() != nil {
 		return false, waiting, nil
 	}
+	for i, state := range op.MemberStates {
+		if state.CartLease.UID == "" || state.CartLease.Name == "" || op.Members[i].Namespace != name || op.Members[i].Phase != shutdownStopped {
+			continue
+		}
+		pending, err := cleanupFleetCartLease(ctx, kube, name, state)
+		if apierrors.IsForbidden(err) || apierrors.IsUnauthorized(err) {
+			return waitOrRelease("CART Lease cleanup is not authorized")
+		}
+		if err != nil {
+			return false, "", err
+		}
+		if pending {
+			return false, "Waiting for CART Lease " + state.CartLease.Name + " to be removed", nil
+		}
+	}
 	if kube.Typed() == nil {
-		return release("API discovery unavailable")
+		return waitOrRelease("API discovery unavailable")
 	}
 	groups, err := discovery.ServerPreferredNamespacedResourcesWithContext(ctx, kube.Typed().Discovery())
 	if err != nil {
-		return release("API discovery incomplete: " + err.Error())
+		return waitOrRelease("API discovery incomplete: " + err.Error())
 	}
-	remaining, err := remainingNamespaceResource(ctx, kube.Dynamic(), groups, name, fleet.GetNamespace())
+	remaining, err := remainingNamespaceResource(ctx, kube.Dynamic(), groups, name, fleet.GetNamespace(), scope.config.MemberAccess, ns.GetUID())
 	if err != nil {
-		return release("could not verify emptiness: " + err.Error())
+		return waitOrRelease("could not verify emptiness: " + err.Error())
 	}
 	if remaining != "" {
 		return release(remaining + " remains")
@@ -97,7 +124,7 @@ func cleanupFleetNamespace(ctx context.Context, kube *cluster.Kube, scope fleetS
 		return true, "Namespace " + name + " removed", nil
 	}
 	if apierrors.IsForbidden(err) || apierrors.IsUnauthorized(err) {
-		return release("namespace deletion is not authorized")
+		return waitOrRelease("namespace deletion is not authorized")
 	}
 	if err != nil {
 		return false, "", fmt.Errorf("delete service namespace %s: %w", name, err)
@@ -105,7 +132,7 @@ func cleanupFleetNamespace(ctx context.Context, kube *cluster.Kube, scope fleetS
 	return false, waiting, nil
 }
 
-func remainingNamespaceResource(ctx context.Context, dyn dynamic.Interface, groups []*metav1.APIResourceList, name, fleetNamespace string) (string, error) {
+func remainingNamespaceResource(ctx context.Context, dyn dynamic.Interface, groups []*metav1.APIResourceList, name, fleetNamespace string, access *config.MemberAccess, namespaceUID types.UID) (string, error) {
 	checkedCorePods := false
 	for _, group := range groups {
 		if group == nil {
@@ -139,6 +166,9 @@ func remainingNamespaceResource(ctx context.Context, dyn dynamic.Interface, grou
 				}
 				for i := range list.Items {
 					obj := &list.Items[i]
+					if memberNamespaceRBAC(gvr, obj, access, namespaceUID) {
+						continue
+					}
 					if systemNamespaceDefault(gvr, obj) {
 						if gvr.Resource != "configmaps" {
 							continue
@@ -167,6 +197,44 @@ func remainingNamespaceResource(ctx context.Context, dyn dynamic.Interface, grou
 		return "", fmt.Errorf("core/v1 pods absent from API discovery")
 	}
 	return "", nil
+}
+
+func memberNamespaceRBAC(gvr schema.GroupVersionResource, obj *unstructured.Unstructured, access *config.MemberAccess, namespaceUID types.UID) bool {
+	if access == nil || access.Name == "" || access.ServiceAccount == "" || access.ServiceAccountNamespace == "" ||
+		gvr.Group != "rbac.authorization.k8s.io" || obj.GetName() != access.Name ||
+		len(obj.GetFinalizers()) != 0 {
+		return false
+	}
+	automatic := access.Automatic && gvr.Resource == "rolebindings" && access.ClusterRole != "" && namespaceUID != "" && reflect.DeepEqual(obj.GetOwnerReferences(), []metav1.OwnerReference{{APIVersion: "v1", Kind: "Namespace", Name: obj.GetNamespace(), UID: namespaceUID}})
+	if len(obj.GetOwnerReferences()) != 0 && !automatic {
+		return false
+	}
+	switch gvr.Resource {
+	case "roles":
+		if len(access.Rules) == 0 {
+			return false
+		}
+		rules, _, err := unstructured.NestedSlice(obj.Object, "rules")
+		data, encodeErr := json.Marshal(access.Rules)
+		var expected []any
+		if err != nil || encodeErr != nil || json.Unmarshal(data, &expected) != nil {
+			return false
+		}
+		return reflect.DeepEqual(rules, expected)
+	case "rolebindings":
+		kind, name := "Role", access.Name
+		if automatic {
+			kind, name = "ClusterRole", access.ClusterRole
+		}
+		ref, _, err := unstructured.NestedMap(obj.Object, "roleRef")
+		subjects, _, subjectsErr := unstructured.NestedSlice(obj.Object, "subjects")
+		return err == nil && subjectsErr == nil && reflect.DeepEqual(ref, map[string]any{
+			"apiGroup": "rbac.authorization.k8s.io", "kind": kind, "name": name,
+		}) && reflect.DeepEqual(subjects, []any{map[string]any{
+			"kind": "ServiceAccount", "name": access.ServiceAccount, "namespace": access.ServiceAccountNamespace,
+		}})
+	}
+	return false
 }
 
 func systemNamespaceDefault(gvr schema.GroupVersionResource, obj *unstructured.Unstructured) bool {
@@ -207,21 +275,14 @@ func systemNamespaceDefault(gvr schema.GroupVersionResource, obj *unstructured.U
 }
 
 func sameRootCertificate(ctx context.Context, source dynamic.ResourceInterface, cm *unstructured.Unstructured) (bool, error) {
-	list, err := source.List(ctx, metav1.ListOptions{FieldSelector: "metadata.name=kube-root-ca.crt"})
+	standard, err := source.Get(ctx, "kube-root-ca.crt", metav1.GetOptions{})
 	if err != nil {
 		return false, fmt.Errorf("read Fleet namespace root certificate: %w", err)
 	}
-	for i := range list.Items {
-		standard := &list.Items[i]
-		if standard.GetName() != cm.GetName() {
-			continue
-		}
-		want, _, err := unstructured.NestedStringMap(standard.Object, "data")
-		if err != nil {
-			return false, err
-		}
-		got, _, err := unstructured.NestedStringMap(cm.Object, "data")
-		return maps.Equal(got, want) && cm.GetAnnotations()["kubernetes.io/description"] == standard.GetAnnotations()["kubernetes.io/description"], err
+	want, _, err := unstructured.NestedStringMap(standard.Object, "data")
+	if err != nil {
+		return false, err
 	}
-	return false, nil
+	got, _, err := unstructured.NestedStringMap(cm.Object, "data")
+	return maps.Equal(got, want) && cm.GetAnnotations()["kubernetes.io/description"] == standard.GetAnnotations()["kubernetes.io/description"], err
 }
