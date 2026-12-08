@@ -9,7 +9,7 @@ registerHooks({
   },
 });
 
-const { matchingRecipes, recipeInfo, recipeLabel, sortedGpuGroups } = await import("../src/creation.ts");
+const { defaultAvailableRecipe, matchingRecipes, recipeCapacityError, recipeInfo, recipeLabel, sortedGpuGroups } = await import("../src/creation.ts");
 const { createApi } = await import("../src/api.ts");
 const { mockTransport, newMockState } = await import("../preview/data.ts");
 const group = (product) => ({ id: product, product, vendor: "nvidia", resource: "nvidia.com/gpu", totalCards: 8, cardsByNode: [8] });
@@ -50,6 +50,18 @@ test("recipes prefer the catalog default, then tuned uplift descending, baseline
   assert.equal(recipeLabel(model, model.variants[3]), "fast · 调优 +42.6%");
   assert.equal(recipeLabel(model, model.variants[6]), "zero · 调优 +0%");
   assert.equal(recipeLabel(model, model.variants[1]), "slow · 调优 -4%");
+});
+
+test("default selection skips full GPU groups and recipes that need more free cards", () => {
+  const limited = { ...group("H800"), freeCards: 1, freeByNode: [1] };
+  const full = { ...limited, id: "full", freeCards: 0, freeByNode: [0] };
+  const scoped = { ...model, variants: [recipe("default", { gpusPerNode: 2 }), recipe("other")] };
+  assert.equal(defaultAvailableRecipe(scoped, full), undefined);
+  assert.equal(defaultAvailableRecipe(scoped, limited).id, "other");
+  assert.equal(sortedGpuGroups(scoped, [full, limited])[0], limited);
+  assert.equal(recipeCapacityError(scoped.variants[0], full), "需要 2 张 GPU，当前空闲 0 张。");
+  assert.equal(recipeCapacityError(scoped.variants[0], limited), "需要 2 张 GPU，当前空闲 1 张。");
+  assert.match(recipeCapacityError(scoped.variants[0], group("H800")), /空闲卡数未知/);
 });
 
 test("incompatible defaults fall back to the highest ranked compatible recipe; resources with recipes come first", () => {

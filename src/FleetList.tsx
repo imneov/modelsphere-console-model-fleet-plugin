@@ -28,6 +28,7 @@ import {
 } from "@modelsphere/ui";
 import { type Fleet, type FleetApi, type ReleaseReference } from "./api";
 import { FleetShutdownDialog, shutdownStatus } from "./FleetShutdownDialog";
+import { fleetOperationMessage } from "./fleetOperationMessage";
 import { FleetDeletionDialog, deletionStatus } from "./FleetDeletionDialog";
 import { FleetStartupDialog, startupStatus } from "./FleetStartupDialog";
 import { fleetModelKey, fleetServiceName, loadFleetModels, loadMemberServices, memberHealth, memberRecipePath, type FleetModels, type MemberService } from "./memberServices";
@@ -90,14 +91,14 @@ export function publishedStatus(fleet: Fleet): DisplayStatus {
   const policy = currentCondition(fleet, "PolicyApplied");
 
   if (gateway?.status === "False") {
-    return { label: "同步失败", variant: "error", reason: gateway.reason, message: gateway.message };
+    return { label: "同步失败", variant: "error", reason: gateway.reason, message: fleetOperationMessage(gateway.message) };
   }
   if (gateway?.status !== "True") {
     return fleet.spec.members.length > 0 && fleet.spec.members.every(({ disabled }) => disabled)
-      ? { label: "撤回入口中", variant: "info", animated: true }
+      ? { label: "服务关闭中", variant: "info", animated: true }
       : waiting;
   }
-  if (gateway.reason === "AllMembersDisabled") return { label: "入口已撤回", variant: "default" };
+  if (gateway.reason === "AllMembersDisabled") return { label: "服务已关闭", variant: "default" };
   if (policy?.status === "False") {
     return { label: "流量异常", variant: "warning", reason: policy.reason, message: policy.message };
   }

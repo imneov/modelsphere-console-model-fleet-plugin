@@ -67,6 +67,7 @@ export interface FleetStartupOperation {
   message?: string;
   updatedAt: string;
   completedAt?: string;
+  gatewayPublished?: boolean;
   members: FleetStartupMember[];
 }
 
@@ -120,7 +121,7 @@ export interface FleetTargets {
 export type Transport = (path: string, init?: RequestInit) => Promise<Response>;
 export type ApplyWith = "helm" | "llmsvc";
 export type ReleaseReference = Pick<FleetMemberInput, "namespace" | "release">;
-type MemberWrite = ReleaseReference & { planHash: string };
+type MemberWrite = ReleaseReference & Pick<MemberPreview, "planHash" | "planRequest">;
 type Values = Record<string, unknown>;
 type CatalogSchema = "v1" | "v2";
 
@@ -546,7 +547,7 @@ function isShutdownOperation(value: unknown, fleetUID: string) {
 }
 
 function shutdownObject(value: unknown, fleetUID: string): FleetShutdownOperation {
-  if (!isShutdownOperation(value, fleetUID)) throw new Error("Console 返回的关机进度与当前 Fleet 不匹配或格式无效。");
+  if (!isShutdownOperation(value, fleetUID)) throw new Error("Console 返回的关机进度与当前模型服务不匹配或格式无效。");
   return value as FleetShutdownOperation;
 }
 
@@ -576,8 +577,9 @@ function startupObject(value: unknown, fleetUID: string): FleetStartupOperation 
       || !["pending", "restoring", "publishing", "completed", "blocked"].some((phase) => phase === value.phase)
       || !isTimestamp(value.updatedAt) || !optionalFields(value, ["completedAt"], isTimestamp)
       || !optionalFields(value, ["message"], isString)
+      || !optionalFields(value, ["gatewayPublished"], isBoolean)
       || !Array.isArray(value.members) || !value.members.every(isStartupMember)) {
-    throw new Error("Console 返回的开机进度与当前 Fleet 不匹配或格式无效。");
+    throw new Error("Console 返回的开机进度与当前模型服务不匹配或格式无效。");
   }
   return value as unknown as FleetStartupOperation;
 }
@@ -657,12 +659,18 @@ function gpuGroups(nodes: SwissNode[], specs: NonNullable<SwissProfile["profile"
     const id = `${vendor}:${resource}:${node.GPUProduct}`;
     let group = groups.get(id);
     if (!group) {
-      group = { id, vendor, resource, product: node.GPUProduct, totalCards: 0, freeCards: 0, cardsByNode: [] };
+      group = { id, vendor, resource, product: node.GPUProduct, totalCards: 0, freeCards: 0, cardsByNode: [], freeByNode: [] };
       groups.set(id, group);
     }
     group.totalCards += node.GPUs;
     group.cardsByNode.push(node.GPUs);
-    group.freeCards = group.freeCards === undefined || node.gpusFree === undefined ? undefined : group.freeCards + node.gpusFree;
+    if (group.freeCards === undefined || node.gpusFree === undefined) {
+      group.freeCards = undefined;
+      group.freeByNode = undefined;
+    } else {
+      group.freeCards += node.gpusFree;
+      group.freeByNode?.push(node.gpusFree);
+    }
   }
   return Array.from(groups.values()).sort((left, right) => left.product.localeCompare(right.product) || left.id.localeCompare(right.id));
 }
@@ -881,7 +889,11 @@ export function createApi(transport: Transport, target: FleetTarget = legacyTarg
     action: "install" | "apply", member: MemberWrite,
     body: { note: string; applyWith: ApplyWith; expectRevision?: number },
   ) {
-    const result = await request(`${deployPrefix}/${action}`, { body: { planHash: member.planHash, ...body } });
+    const requireFreeGPUProduct = member.planRequest.gpuProducts?.[0];
+    if (!requireFreeGPUProduct) throw new Error("部署计划缺少 GPU 型号，无法校验空闲卡数。");
+    const result = await request(`${deployPrefix}/${action}`, {
+      body: { planHash: member.planHash, ...body, applyFlags: { requireFreeGPUProduct } },
+    });
     return swissObject<SwissApplyResult>(result, "部署操作结果", (data) => data.planHash === member.planHash
       && data.release === member.release && isCount(data.revision) && isString(data.output) && isString(data.status));
   }

@@ -54,6 +54,7 @@ export interface GpuGroup {
   totalCards: number;
   freeCards?: number;
   cardsByNode: number[];
+  freeByNode?: number[];
 }
 
 export interface WizardSiteData {
@@ -159,9 +160,9 @@ export interface Execution {
   fleet?: Fleet;
 }
 
-function maximumReplicas(recipe: Recipe, group: GpuGroup) {
+function maximumReplicas(recipe: Recipe, cardsByNode: number[]) {
   if (recipe.gpusPerNode < 1 || recipe.nodes < 1) return 0;
-  const slots = group.cardsByNode.map((cards) => Math.floor(cards / recipe.gpusPerNode));
+  const slots = cardsByNode.map((cards) => Math.floor(cards / recipe.gpusPerNode));
   let low = 0;
   let high = Math.floor(slots.reduce((total, count) => total + count, 0) / recipe.nodes);
   while (low < high) {
@@ -198,7 +199,7 @@ export function recipeLabel(model: WizardModel, recipe: Recipe) {
 export function matchingRecipes(model: WizardModel, group: GpuGroup): Recipe[] {
   return model.variants.filter((recipe) => (
     recipe.vendor === group.vendor && (!recipe.gpuProducts.length || recipe.gpuProducts.includes(group.product))
-    && maximumReplicas(recipe, group) > 0
+    && recipe.gpusPerNode > 0 && recipe.nodes > 0
   )).sort((a, b) => {
     const left = recipeInfo(model, a);
     const right = recipeInfo(model, b);
@@ -208,13 +209,28 @@ export function matchingRecipes(model: WizardModel, group: GpuGroup): Recipe[] {
   });
 }
 
+export function recipeCapacityError(recipe: Recipe, group: GpuGroup, replicas = 1): string | undefined {
+  const needed = recipe.gpusPerNode * recipe.nodes * replicas;
+  if (group.freeCards === undefined) return `需要 ${needed} 张 GPU，当前空闲卡数未知。`;
+  const counts = `需要 ${needed} 张 GPU，当前空闲 ${group.freeCards} 张`;
+  if (group.freeCards < needed) return `${counts}。`;
+  if (maximumReplicas(recipe, group.freeByNode ?? group.cardsByNode) < replicas) {
+    return `${counts}，空闲卡分布无法满足配方的节点要求。`;
+  }
+}
+
+export function defaultAvailableRecipe(model: WizardModel, group: GpuGroup) {
+  return matchingRecipes(model, group).find((recipe) => !recipeCapacityError(recipe, group));
+}
+
 export function sortedGpuGroups(model: WizardModel, groups: GpuGroup[]): GpuGroup[] {
-  return [...groups].sort((a, b) => Number(!!matchingRecipes(model, b).length) - Number(!!matchingRecipes(model, a).length));
+  const rank = (group: GpuGroup) => defaultAvailableRecipe(model, group) ? 2 : matchingRecipes(model, group).length ? 1 : 0;
+  return [...groups].sort((a, b) => rank(b) - rank(a));
 }
 
 export function resourceRange(selection: GroupSelection, recipe: Recipe, group: GpuGroup) {
   const unit = recipe.gpusPerNode * recipe.nodes;
-  const limit = maximumReplicas(recipe, group) * unit;
+  const limit = maximumReplicas(recipe, group.cardsByNode) * unit;
   const { minCards, maxCards } = selection;
   const invalid = (error: string) => ({ minReplicas: 0, maxReplicas: 0, error });
   if (!unit || !limit) return invalid("当前硬件无法部署该配方。");
@@ -222,6 +238,8 @@ export function resourceRange(selection: GroupSelection, recipe: Recipe, group: 
     return invalid(`最少卡数需从 ${unit} 卡起，最多卡数需大于或等于最少卡数。`);
   }
   if (minCards % unit !== 0 || maxCards % unit !== 0) return invalid(`卡数需为 ${unit} 的整数倍。`);
+  const capacityError = recipeCapacityError(recipe, group, minCards / unit);
+  if (capacityError) return invalid(capacityError);
   if (maxCards > limit) return invalid(`按此配方当前硬件最多可容纳 ${limit} 卡。`);
   return { minReplicas: minCards / unit, maxReplicas: maxCards / unit, error: undefined };
 }

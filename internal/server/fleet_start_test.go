@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -28,6 +29,206 @@ func TestFleetStartupRecoversRollbackAndWaitsForReadiness(t *testing.T) {
 
 func TestFleetStartupCorrectsLegacyRollbackOnlyAfterConfirmation(t *testing.T) {
 	testFleetStartupRecovery(t, true)
+}
+
+func TestFleetStartupPublishesReadyMembersInBatches(t *testing.T) {
+	t.Setenv("POD_NAMESPACE", "console-system")
+	t.Setenv("FLEET_TEST_STARTUP_KEY", "startup-credential")
+	ctx := t.Context()
+	fleet := fleetTestObject("qwen-dual")
+	fleet.SetResourceVersion("42")
+	fleet.SetAnnotations(map[string]string{
+		fleetCreationAnnotation: `{"request":{"name":"qwen-dual","modelName":"qwen3-8b","members":[{"name":"slow","namespace":"models","release":"slow"},{"name":"fast","namespace":"models","release":"fast"}]}}`,
+	})
+	fleet.Object["spec"].(map[string]any)["defaultMember"] = "slow"
+	members := []any{
+		map[string]any{"name": "slow", "backend": map[string]any{"modelRouteRef": "models/slow"}},
+		map[string]any{"name": "fast", "backend": map[string]any{"modelRouteRef": "models/fast"}},
+	}
+	fleet.Object["spec"].(map[string]any)["members"] = members
+	op, err := newFleetShutdownOperation("default", "target-uid", "admin", fleet, time.Now().UTC())
+	if err != nil {
+		t.Fatal(err)
+	}
+	fleet.SetGeneration(2)
+	op.Prepared, op.Phase, op.WithdrawGeneration = true, shutdownCompleted, 2
+	op.Gateway.State = "withdrawn"
+	now := time.Now().UTC()
+	op.Startup = &fleetStartupOperation{
+		fleetStartupView: fleetStartupView{ID: "startup-id", FleetUID: op.FleetUID, Phase: startupRestoring},
+	}
+	system := &unstructured.Unstructured{Object: map[string]any{"apiVersion": "v1", "kind": "Namespace"}}
+	system.SetName("kube-system")
+	system.SetUID("target-uid")
+	fleetStatus := func(obj *unstructured.Unstructured, reason, ready string) {
+		obj.Object["status"] = map[string]any{
+			"endpoint": "https://gateway.example/v1", "observedGeneration": obj.GetGeneration(),
+			"conditions": []any{
+				map[string]any{"type": "GatewaySynced", "status": "True", "reason": reason},
+				map[string]any{"type": "Ready", "status": ready},
+			},
+		}
+	}
+	fleetStatus(fleet, "AllMembersDisabled", "False")
+	objects := []runtime.Object{fleet, system}
+	for i, name := range []string{"slow", "fast"} {
+		members[i].(map[string]any)["disabled"] = true
+		op.MemberStates[i] = fleetShutdownMemberState{
+			Route: "models/" + name, RouteUID: name + "-route", Backend: "helm",
+			StartRevision: 3, StartPlan: "start", StopPlan: "stop",
+		}
+		op.Startup.Members = append(op.Startup.Members, fleetStartupMember{fleetMemberInput: op.Members[i].fleetMemberInput, Phase: startupRestoring})
+		op.Startup.MemberStates = append(op.Startup.MemberStates, fleetStartupMemberState{
+			StoppedRevision: 4, Attempt: fleetShutdownAttempt{Note: name, Revision: 4, StartedAt: now},
+		})
+		route := &unstructured.Unstructured{Object: map[string]any{"apiVersion": "routing.modelsphere.dev/v1alpha1", "kind": "ModelRoute"}}
+		route.SetName(name)
+		route.SetNamespace("models")
+		route.SetUID(types.UID(name + "-route"))
+		if name == "fast" {
+			route.Object["status"] = map[string]any{"ready": true, "backends": int64(1)}
+		}
+		labels := map[string]any{"app": name + "-vllm"}
+		engine := shutdownSwissTestDeployment(name, labels, 1)
+		engine.SetAnnotations(map[string]string{"meta.helm.sh/release-name": name, "meta.helm.sh/release-namespace": "models"})
+		engine.Object["status"] = map[string]any{"availableReplicas": int64(1)}
+		pod := &unstructured.Unstructured{Object: map[string]any{
+			"apiVersion": "v1", "kind": "Pod",
+			"metadata": map[string]any{"name": name + "-pod", "namespace": "models", "labels": labels},
+		}}
+		objects = append(objects, route, engine, pod)
+	}
+	dyn := dynamicfake.NewSimpleDynamicClientWithCustomListKinds(runtime.NewScheme(), map[schema.GroupVersionResource]string{
+		cluster.ModelFleetsGVR: "ModelFleetList", fleetShutdownConfigMaps: "ConfigMapList",
+		shutdownDeploymentsGVR: "DeploymentList", shutdownPodsGVR: "PodList",
+	}, objects...)
+	kube := cluster.NewKubeFrom(dyn)
+	store := newFleetShutdownStore(kube, "console-test", "console")
+	if _, err := store.create(ctx, "default", op.FleetUID, op); err != nil {
+		t.Fatal(err)
+	}
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		write := func(v any) { _ = json.NewEncoder(w).Encode(v) }
+		if r.URL.Path == "/api/cluster" {
+			write(map[string]any{"allowDeploy": true})
+			return
+		}
+		parts := strings.Split(r.URL.Path, "/")
+		if r.Method != http.MethodGet || len(parts) != 6 {
+			t.Errorf("unexpected Swiss request %s %s", r.Method, r.URL.Path)
+			http.NotFound(w, r)
+			return
+		}
+		name := parts[4]
+		switch parts[5] {
+		case "status":
+			write(map[string]any{
+				"exists": true, "release": name, "namespace": "models", "revision": 5, "backend": "helm", "helmStatus": "deployed",
+				"model": "qwen3-8b", "planStatus": map[string]any{"phase": "applied", "action": "rollback", "note": name},
+			})
+		case "plan":
+			plan := shutdownWorkerTestPlan(false)
+			plan["release"].(map[string]any)["name"] = name
+			plan["layers"].(map[string]any)["form"].(map[string]any)["cart"] = map[string]any{"enabled": false}
+			write(plan)
+		case "objects":
+			_, _ = fmt.Fprintf(w, `{"objects":[{"ref":{"apiVersion":"routing.modelsphere.dev/v1alpha1","kind":"ModelRoute","namespace":"models","name":%q},"live":{"spec":{"nginx":{}}}}]}`, name)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer upstream.Close()
+	server := newTestServer(&config.Config{
+		InferenceFleets: &config.InferenceFleets{Namespace: fleetTestNamespace, SwissBackend: "swiss"},
+		Backends:        []config.Backend{{Name: "swiss", Prefix: "/api/deploy", URL: upstream.URL + "/api", APIKeyEnv: "FLEET_TEST_STARTUP_KEY"}},
+	})
+	server.kube, server.fleetShutdown = kube, store
+	readRecord := func() *fleetShutdownRecord {
+		t.Helper()
+		record, err := store.get(ctx, "default", op.FleetUID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return record
+	}
+	step := func(want string) *fleetStartupOperation {
+		t.Helper()
+		server.advanceFleetStartup(ctx, readRecord())
+		progress := readRecord().Operation.Startup
+		if progress.Phase != want {
+			t.Fatalf("phase = %q, want %q: %s (%+v)", progress.Phase, want, progress.Message, progress.Members)
+		}
+		return progress
+	}
+	fleets := dyn.Resource(cluster.ModelFleetsGVR).Namespace(fleetTestNamespace)
+	observePatch := func(want []int, generation int64, fallback string) *unstructured.Unstructured {
+		t.Helper()
+		obj, err := fleets.Get(ctx, fleet.GetName(), metav1.GetOptions{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		indexes, err := fleetWithdrawalMembers(obj)
+		gotDefault, _, _ := unstructured.NestedString(obj.Object, "spec", "defaultMember")
+		if err != nil || !slices.Equal(indexes, want) || gotDefault != fallback {
+			t.Fatalf("published %v with default %q, want %v with default %q: %v", indexes, gotDefault, want, fallback, err)
+		}
+		obj.SetGeneration(generation)
+		return obj
+	}
+	update := func(obj *unstructured.Unstructured) {
+		t.Helper()
+		if _, err := fleets.Update(ctx, obj, metav1.UpdateOptions{}); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	step(startupPublishing)
+	observePatch(nil, 2, "slow")
+	step(startupPublishing)
+	first := observePatch([]int{1}, 3, "fast")
+	update(first)
+	if step(startupPublishing).GatewayPublished {
+		t.Fatal("gateway was reported available before acknowledging the new generation")
+	}
+	fleetStatus(first, "Synced", "True")
+	update(first)
+	if partial := step(startupRestoring); !partial.GatewayPublished || partial.Members[0].Phase != startupRestoring {
+		t.Fatalf("first member did not go live while the second was restoring: %+v", partial)
+	}
+	record := readRecord()
+	changed := first.DeepCopy()
+	changed.SetGeneration(4)
+	if _, err := startupFleetGatewayState(changed, record.Operation, record.Operation.EnabledMembers); err == nil {
+		t.Fatal("startup accepted an unrelated Fleet generation during partial publication")
+	}
+	record.Operation.Startup.ReadinessFrom = now.Add(-2 * fleetStartupReadinessWait)
+	if _, err := store.update(ctx, record, record.Operation); err != nil {
+		t.Fatal(err)
+	}
+	step(startupRestoring)
+	observePatch([]int{1}, 3, "fast")
+
+	routes := dyn.Resource(shutdownModelRoutesGVR).Namespace("models")
+	slow, err := routes.Get(ctx, "slow", metav1.GetOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	slow.Object["status"] = map[string]any{"ready": true, "backends": int64(1)}
+	if _, err := routes.Update(ctx, slow, metav1.UpdateOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	step(startupPublishing)
+	step(startupPublishing)
+	full := observePatch([]int{0, 1}, 4, "slow")
+	update(full)
+	step(startupPublishing)
+	fleetStatus(full, "Synced", "True")
+	update(full)
+	step(startupCompleted)
+	response := do(server.Handler(), "GET", fleetOAPIPrefix+"/namespaces/llm-route/model-fleets/qwen-dual/startup", "admin", "")
+	if response.Code != http.StatusOK || !strings.Contains(response.Body.String(), `"phase": "completed"`) {
+		t.Fatalf("completed startup is missing after the second generation: %d %s", response.Code, response.Body)
+	}
 }
 
 func testFleetStartupRecovery(t *testing.T, repairLegacy bool) {
@@ -90,6 +291,7 @@ func testFleetStartupRecovery(t *testing.T, repairLegacy bool) {
 	route.SetNamespace("models")
 	route.SetName("qwen")
 	route.SetUID("route-uid")
+	route.Object["status"] = map[string]any{"ready": true, "backends": int64(1)}
 	engineLabels := map[string]any{"app": "qwen-vllm"}
 	cartLabels := map[string]any{"app.kubernetes.io/instance": "qwen", "app.kubernetes.io/name": "cart"}
 	dyn := dynamicfake.NewSimpleDynamicClientWithCustomListKinds(runtime.NewScheme(), map[schema.GroupVersionResource]string{

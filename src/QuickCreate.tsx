@@ -6,7 +6,7 @@ import {
   InputGroupAddon, InputGroupInput, Label, PageBanner, PanelTabs, PropertyList, SectionCard, Select, SelectContent, SelectItem, SelectTrigger,
   Sheet, SheetBody, SheetContent, SheetFooter, SheetHeader, SheetTitle, SheetTrigger, Switch, Spinner, Tabs, TabsContent, Tooltip, TooltipContent, TooltipTrigger,
 } from "@modelsphere/ui";
-import { ArrowRight, ArrowUpToLine, Box, Check, GitCompare, CircleHelp, ChevronDown, ChevronLeft, ChevronRight, ChevronUp, Eye, Layers3, Maximize2, Minimize2, Pencil, Pin, Save, Search } from "lucide-react";
+import { ArrowRight, ArrowUpToLine, Box, Check, GitCompare, CircleHelp, ChevronDown, ChevronLeft, ChevronRight, ChevronUp, Eye, Layers3, Maximize2, Minimize2, Pencil, Pin, RefreshCw, Save, Search } from "lucide-react";
 import { stringify as stringifyYAML } from "yaml";
 import { formatApiError, planValues, planWeightPath, type FleetApi } from "./api";
 import { bindSingleBackend } from "./singleBackend";
@@ -15,7 +15,7 @@ import { recipeVersions } from "./recipeVersions";
 import { YamlEditor } from "./YamlEditor";
 import { countRange, DeploymentReview, ReviewProperties, ReviewRecipeBadges, type SelectionRow } from "./DeploymentReview";
 import {
-  executeCreation, matchingRecipes, namespaceRestartWarning, previewCreation, recipeInfo, recipeLabel, resourceRange, sortedGpuGroups, startExecution,
+  defaultAvailableRecipe, executeCreation, matchingRecipes, namespaceRestartWarning, previewCreation, recipeCapacityError, recipeInfo, recipeLabel, resourceRange, sortedGpuGroups, startExecution,
   type Execution, type GpuGroup, type MemberPreview,
   type OperationActor, type Preview, type Recipe, type WizardData, type WizardModel, type WizardSiteData,
 } from "./creation";
@@ -264,7 +264,9 @@ function RecipeBadges({ model, recipe }: { model: WizardModel; recipe: Recipe })
   </span>;
 }
 
-function RecipeSummary({ model, recipe, showName = true }: { model: WizardModel; recipe: Recipe; showName?: boolean }) {
+function RecipeSummary({ model, recipe, showName = true, capacityError }: {
+  model: WizardModel; recipe: Recipe; showName?: boolean; capacityError?: string;
+}) {
   return <span className="fleet:flex fleet:min-w-0 fleet:flex-1 fleet:flex-col fleet:gap-1 fleet:text-left">
     <span className="fleet:flex fleet:flex-wrap fleet:items-center fleet:gap-x-2 fleet:gap-y-1 fleet:text-sm fleet:font-medium">
       <span>{recipe.engine || "引擎未标注"}</span>
@@ -272,6 +274,7 @@ function RecipeSummary({ model, recipe, showName = true }: { model: WizardModel;
       <RecipeBadges model={model} recipe={recipe} />
     </span>
     {showName && <span className="fleet:break-all fleet:text-xs fleet:font-normal fleet:text-muted-foreground">{recipe.id}</span>}
+    {capacityError && <span className="fleet:text-xs fleet:font-normal">{capacityError}</span>}
   </span>;
 }
 
@@ -357,7 +360,7 @@ function GpuCardInput({ label, rangeLabel, value, min, max, step, disabled, onCh
   </div>;
 }
 
-function ResourcePicker({ api, data, model, groups, rows, onChange, onVersion }: {
+function ResourcePicker({ api, data, model, groups, rows, onChange, onVersion, onRefresh }: {
   api: FleetApi;
   data: WizardData;
   model: WizardModel;
@@ -365,6 +368,7 @@ function ResourcePicker({ api, data, model, groups, rows, onChange, onVersion }:
   rows: SelectionRow[];
   onChange: (groupId: string, value?: GroupDraft) => void;
   onVersion: (group: GpuGroup, choice: GroupDraft, version: string) => void;
+  onRefresh: () => void;
 }) {
   const [active, setActive] = useState<string>();
   const [requested, setRequested] = useState<string>();
@@ -374,6 +378,7 @@ function ResourcePicker({ api, data, model, groups, rows, onChange, onVersion }:
   const [lockedHeight, setLockedHeight] = useState<number>();
   const previewFrameRef = useRef<HTMLDivElement>(null);
   const recipeSelectId = useId();
+  const resourceRowId = useId();
   const pickerRef = useRef<HTMLDivElement>(null);
   const resourceListRef = useRef<HTMLDivElement>(null);
   const scrollTimer = useRef<ReturnType<typeof setTimeout>>(undefined);
@@ -384,7 +389,8 @@ function ResourcePicker({ api, data, model, groups, rows, onChange, onVersion }:
   const activeGroup = sortedGroups.find((group) => group.id === active) ?? sortedGroups.find((group) => groups[group.id]) ?? sortedGroups[0];
   const recipes = activeGroup ? matchingRecipes(model, activeGroup) : [];
   const selectedChoice = activeGroup ? groups[activeGroup.id] : undefined;
-  const choice = selectedChoice ?? (recipes[0] ? recipeDefaults(recipes[0]) : undefined);
+  const defaultRecipe = activeGroup && defaultAvailableRecipe(model, activeGroup);
+  const choice = selectedChoice ?? (defaultRecipe ? recipeDefaults(defaultRecipe) : undefined);
   const row = rows.find(({ group }) => group.id === activeGroup?.id);
 
   function cancelHover() {
@@ -500,28 +506,36 @@ function ResourcePicker({ api, data, model, groups, rows, onChange, onVersion }:
     };
   }, [data.gpuGroups]);
 
-  if (!activeGroup) return <p className="fleet:rounded-lg fleet:border fleet:border-dashed fleet:border-border fleet:px-4 fleet:py-8 fleet:text-center fleet:text-sm fleet:text-muted-foreground">当前站点未返回可用的 GPU 资源组。</p>;
-
   return <div ref={pickerRef} className="fleet-resource-picker fleet:space-y-3">
-    <p role="status" className="fleet:text-xs fleet:text-muted-foreground">共 <strong className="fleet:font-medium fleet:tabular-nums fleet:text-foreground">{sortedGroups.length}</strong> 种显卡 · 已选 <strong className="fleet:font-medium fleet:tabular-nums fleet:text-foreground">{rows.length}</strong> 种</p>
+    <div className="fleet:flex fleet:items-center fleet:justify-between fleet:gap-3">
+      <p role="status" className="fleet:text-xs fleet:text-muted-foreground">共 <strong className="fleet:font-medium fleet:tabular-nums fleet:text-foreground">{sortedGroups.length}</strong> 种显卡 · 已选 <strong className="fleet:font-medium fleet:tabular-nums fleet:text-foreground">{rows.length}</strong> 种</p>
+      <Button type="button" variant="ghost" size="sm" onClick={onRefresh}><RefreshCw aria-hidden className="fleet:size-3.5" />刷新 GPU 库存</Button>
+    </div>
+    {!activeGroup ? <p className="fleet:rounded-lg fleet:border fleet:border-dashed fleet:border-border fleet:px-4 fleet:py-8 fleet:text-center fleet:text-sm fleet:text-muted-foreground">当前站点未返回可用的 GPU 资源组。</p> : <>
     <p id={scrollHintId} className="fleet:sr-only">显卡列表支持滚轮、触控板和键盘滚动，悬停显卡可预览推荐配方。</p>
     <div className="fleet-resource-columns fleet:grid fleet:items-start fleet:gap-4 fleet:lg:grid-cols-2">
       <div className="fleet-resource-list-frame" data-above={scrollEdges.above} data-below={scrollEdges.below} data-scrolling={scrolling}>
       <div ref={resourceListRef} className="fleet-resource-list fleet:space-y-2" role="region" aria-label="GPU 资源组" aria-describedby={scrollHintId} tabIndex={0} onScroll={onResourceScroll}>
-        {sortedGroups.map((group) => {
+        {sortedGroups.map((group, index) => {
           const groupRecipes = matchingRecipes(model, group);
+          const availableRecipe = groupRecipes.find((recipe) => !recipeCapacityError(recipe, group));
+          const smallestRecipe = groupRecipes.reduce<Recipe | undefined>((smallest, recipe) =>
+            !smallest || recipe.gpusPerNode * recipe.nodes < smallest.gpusPerNode * smallest.nodes ? recipe : smallest, undefined);
           const isActive = activeGroup.id === group.id;
           const problem = rows.find((item) => item.group.id === group.id)?.range.error;
           const selected = groups[group.id];
-          const disabled = !groupRecipes.length;
+          const disabled = !selected && !availableRecipe;
+          const reason = !selected && !availableRecipe && smallestRecipe ? recipeCapacityError(smallestRecipe, group) : undefined;
+          const message = problem || reason;
           return <button key={group.id} type="button" data-resource-row
             aria-label={`选择 ${group.product}`} aria-pressed={!!selected} aria-disabled={disabled}
+            aria-describedby={message ? `${resourceRowId}-${index}` : undefined}
             onMouseEnter={() => schedulePreview(group.id)} onMouseLeave={cancelHover}
             onFocus={(event) => { if (event.currentTarget.matches(":focus-visible")) requestPreview(group.id); }}
             onClick={() => {
-              if (disabled) return;
               requestPreview(group.id);
-              onChange(group.id, selected ? undefined : recipeDefaults(groupRecipes[0]));
+              if (selected) onChange(group.id);
+              else if (availableRecipe) onChange(group.id, recipeDefaults(availableRecipe));
             }}
             className={`fleet:flex fleet:w-full fleet:items-start fleet:gap-3 fleet:rounded-lg fleet:border fleet:px-3 fleet:py-2.5 fleet:text-left fleet:focus-visible:outline-2 fleet:focus-visible:outline-ring ${selected ? "fleet:border-primary fleet:bg-primary/5" : isActive ? "fleet:border-primary/50 fleet:bg-muted/45" : "fleet:border-border fleet:bg-card"} ${disabled ? "fleet:cursor-not-allowed fleet:text-muted-foreground" : "fleet:cursor-pointer fleet:hover:bg-muted/45"}`}>
             <span aria-hidden className={`fleet:mt-1 fleet:flex fleet:size-4 fleet:shrink-0 fleet:items-center fleet:justify-center fleet:rounded fleet:border ${selected ? "fleet:border-primary fleet:bg-primary fleet:text-primary-foreground" : disabled ? "fleet:border-input fleet:bg-muted" : "fleet:border-input fleet:bg-background"}`}>
@@ -534,9 +548,9 @@ function ResourcePicker({ api, data, model, groups, rows, onChange, onVersion }:
                 {selected ? <>
                   <span>已选配方：{selected.recipe.engine || "引擎未标注"} · {selected.recipe.nodes} 节点 · {selected.recipe.nodes * selected.recipe.gpusPerNode} 卡</span>
                   <RecipeBadges model={model} recipe={selected.recipe} />
-                </> : <span>{disabled ? "无兼容配方" : `${groupRecipes.length} 个配方`}</span>}
+                </> : <span>{groupRecipes.length ? `${groupRecipes.length} 个配方` : "无兼容配方"}</span>}
               </span>
-              {problem && !isActive && <span className="fleet:mt-1 fleet:block fleet:text-xs fleet:text-destructive">{problem}</span>}
+              {message && <span id={`${resourceRowId}-${index}`} className="fleet:mt-1 fleet:block fleet:text-xs fleet:text-destructive">{message}</span>}
             </span>
           </button>;
         })}
@@ -561,18 +575,22 @@ function ResourcePicker({ api, data, model, groups, rows, onChange, onVersion }:
         {!recipes.length ? <p className="fleet:py-6 fleet:text-center fleet:text-sm fleet:text-muted-foreground">此模型在该资源组没有兼容配方。</p> : <div className="fleet:grid fleet:gap-4">
           <Select value={choice?.recipe.id ?? null} onValueChange={(value) => {
             const recipe = recipes.find((item) => item.id === value);
-            if (recipe && recipe.id !== choice?.recipe.id) onChange(activeGroup.id, recipeDefaults(recipe));
+            if (recipe && !recipeCapacityError(recipe, activeGroup) && recipe.id !== choice?.recipe.id) onChange(activeGroup.id, recipeDefaults(recipe));
           }}>
             <SelectTrigger id={recipeSelectId} aria-label="适用配方" aria-required="true" className="fleet:w-full fleet:whitespace-normal fleet:px-3 fleet:py-3 fleet:data-[size=default]:h-auto fleet:min-h-[4.25rem]">
               <span className="fleet:flex fleet:min-w-0 fleet:flex-1 fleet:flex-col fleet:gap-1.5 fleet:text-left">
                 <span className="fleet:text-xs fleet:font-normal fleet:leading-4 fleet:text-muted-foreground">适用配方</span>
-                {choice ? <RecipeSummary model={model} recipe={choice.recipe} showName={false} /> : <span>选择兼容配方</span>}
+                {choice ? <RecipeSummary model={model} recipe={choice.recipe} showName={false} /> : <span>暂无可部署配方</span>}
               </span>
             </SelectTrigger>
             <SelectContent>
-              {recipes.map((recipe) => <SelectItem key={recipe.id} value={recipe.id}>
-                <RecipeSummary model={model} recipe={recipe.id === choice?.recipe.id ? choice.recipe : recipe} />
-              </SelectItem>)}
+              {recipes.map((recipe) => {
+                const displayed = recipe.id === choice?.recipe.id ? choice.recipe : recipe;
+                const capacityError = recipeCapacityError(displayed, activeGroup);
+                return <SelectItem key={recipe.id} value={recipe.id} disabled={!!capacityError}>
+                  <RecipeSummary model={model} recipe={displayed} capacityError={capacityError} />
+                </SelectItem>;
+              })}
             </SelectContent>
           </Select>
           {choice && <>
@@ -595,11 +613,12 @@ function ResourcePicker({ api, data, model, groups, rows, onChange, onVersion }:
               <RecipeVersionField key={`${activeGroup.id}:${choice.recipe.id}`} api={api} model={model} recipe={choice.recipe} latestVersion={recipes.find(({ id }) => id === choice.recipe.id)?.version} resolving={!!choice.resolvingVersion}
                 latest={!choice.manualVersion} onChange={(version) => onVersion(activeGroup, choice, version)}
                 onLatestChange={(latest) => {
-                  const recipe = recipes.find(({ id }) => id === choice.recipe.id)!;
-                  const changedUnits = recipe.nodes !== choice.recipe.nodes || recipe.gpusPerNode !== choice.recipe.gpusPerNode;
-                  onChange(activeGroup.id, latest
-                    ? { ...(changedUnits ? recipeDefaults(recipe) : choice), recipe, manualVersion: false }
-                    : { ...choice, manualVersion: true });
+                  const recipe = recipes.find(({ id }) => id === choice.recipe.id);
+                  if (latest && recipe?.version && recipe.version !== choice.recipe.version) {
+                    onVersion(activeGroup, { ...choice, manualVersion: false }, recipe.version);
+                  } else {
+                    onChange(activeGroup.id, { ...choice, manualVersion: !latest });
+                  }
                 }} />
             </div>
             {row?.range.error && <p role="alert" className="fleet:text-xs fleet:text-destructive">{row.range.error}</p>}
@@ -609,6 +628,7 @@ function ResourcePicker({ api, data, model, groups, rows, onChange, onVersion }:
       </SectionCard>
       </div>
     </div>
+    </>}
   </div>;
 }
 
@@ -995,9 +1015,13 @@ function QuickCreateWizard({ api, actor, canCreate, onBack, onComplete, recovery
 
   useEffect(() => {
     if (step !== 1 || !data || !targetModel || initializedResources.current === targetModel.id) return;
-    initializedResources.current = targetModel.id;
-    const group = sortedGpuGroups(targetModel, data.gpuGroups).find((group) => matchingRecipes(targetModel, group).length);
-    if (group) setGroups({ [group.id]: recipeDefaults(matchingRecipes(targetModel, group)[0]) });
+    for (const group of data.gpuGroups) {
+      const recipe = defaultAvailableRecipe(targetModel, group);
+      if (!recipe) continue;
+      initializedResources.current = targetModel.id;
+      setGroups((current) => Object.keys(current).length ? current : { [group.id]: recipeDefaults(recipe) });
+      break;
+    }
   }, [step, data, targetModel]);
 
   useEffect(() => {
@@ -1100,16 +1124,23 @@ function QuickCreateWizard({ api, actor, canCreate, onBack, onComplete, recovery
 
   function selectVersion(group: GpuGroup, choice: GroupDraft, version: string) {
     if (!selectedApi || !targetModel || version === choice.recipe.version) return;
+    const previous = groups[group.id];
     editGroup(group.id, { ...choice, resolvingVersion: true });
     const request = Symbol();
     versionRequests.current.set(group.id, request);
     selectedApi.recipeVersion(targetModel.catalog, targetModel.name, choice.recipe.id, version).then((recipe) => {
       if (versionRequests.current.get(group.id) !== request) return;
+      const capacityError = recipeCapacityError(recipe, group);
+      if (capacityError || !matchingRecipes({ ...targetModel, variants: [recipe] }, group).length) {
+        editGroup(group.id, previous);
+        setProblem(`${group.product} · ${capacityError ?? "该配方版本与当前 GPU 资源组不兼容。"}`);
+        return;
+      }
       const changedUnits = recipe.gpusPerNode !== choice.recipe.gpusPerNode || recipe.nodes !== choice.recipe.nodes;
       editGroup(group.id, changedUnits ? { ...recipeDefaults(recipe), manualVersion: choice.manualVersion } : { ...choice, recipe, resolvingVersion: false });
     }, (error: unknown) => {
       if (versionRequests.current.get(group.id) !== request) return;
-      editGroup(group.id, choice);
+      editGroup(group.id, previous);
       setProblem(`${group.product} · 配方 ${version} 无法读取。${errorMessage(error)}`);
     });
   }
@@ -1291,7 +1322,11 @@ function QuickCreateWizard({ api, actor, canCreate, onBack, onComplete, recovery
                 setInventoryError("");
                 setInventoryReload((value) => value + 1);
               }}>{inventoryError}</ErrorNotice>
-                : data && targetModel && selectedApi ? <ResourcePicker api={selectedApi} data={data} model={targetModel} groups={groups} rows={rows} onChange={editGroup} onVersion={selectVersion} />
+                : data && targetModel && selectedApi ? <ResourcePicker api={selectedApi} data={data} model={targetModel} groups={groups} rows={rows} onChange={editGroup} onVersion={selectVersion} onRefresh={() => {
+                  setInventory(undefined);
+                  setPreview(undefined);
+                  setProblem("");
+                }} />
                 : <Spinner text="正在读取 GPU 资源…" wrapperClassName={stepLoadingClassName} />}
             </>}
           {step === 2 && <>
@@ -1323,7 +1358,7 @@ function QuickCreateWizard({ api, actor, canCreate, onBack, onComplete, recovery
           {step === 2 && <p role="status" className="fleet:min-w-0 fleet:flex-1 fleet:text-xs fleet:leading-5 fleet:text-muted-foreground">{preview ? `已生成 ${preview.members.length} 个成员的部署预览，可确认创建。` : previewError ? "请处理预览中的问题后继续。" : "预览就绪后即可确认创建。"}</p>}
           <div className="fleet:ml-auto fleet:flex fleet:items-center fleet:gap-2">
           {step === 0 && <Button type="button" variant="outline" disabled={working} onClick={() => onBack(site?.targetId)}>取消</Button>}
-          <Button type="submit" disabled={working || resolvingVersion || (step === 0 && !selected) || (step === 1 && !rows.length) || (step === 2 && (previewing || !preview))}>
+          <Button type="submit" disabled={working || resolvingVersion || (step === 0 && !selected) || (step === 1 && (!rows.length || rows.some(({ range }) => range.error))) || (step === 2 && (previewing || !preview))}>
             {working ? <><Spinner className="fleet:size-4" />正在处理…</> : <>{nextLabel}{step < 2 && <ArrowRight aria-hidden className="fleet:size-4" />}</>}
           </Button>
           </div>

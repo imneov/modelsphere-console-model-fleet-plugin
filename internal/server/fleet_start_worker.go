@@ -55,10 +55,7 @@ func (s *Server) reconcileFleetStartup(ctx context.Context, record *fleetShutdow
 	if err != nil {
 		return err
 	}
-	if published {
-		return confirmPublishedFleetStartup(startup, obj)
-	}
-	if !confirmShutdownGateway(op, obj) {
+	if len(published) == 0 && !confirmShutdownGateway(op, obj) {
 		return errors.New("the Fleet gateway no longer confirms withdrawal")
 	}
 	if startup.Phase == startupPending {
@@ -67,90 +64,144 @@ func (s *Server) reconcileFleetStartup(ctx context.Context, record *fleetShutdow
 	if startup.Phase != startupRestoring && startup.Phase != startupPublishing {
 		return errors.New("invalid Fleet startup phase")
 	}
+	var gatewayReady bool
+	if len(published) != 0 {
+		gatewayReady, err = confirmFleetStartupGateway(obj)
+		if err != nil {
+			return err
+		}
+		if gatewayReady {
+			startup.GatewayPublished = true
+			if obj.GetGeneration() > startup.PublishFromGeneration {
+				startup.Phase = startupRestoring
+			}
+		}
+	}
 	for i, member := range startup.Members {
 		if member.fleetMemberInput != op.Members[i].fleetMemberInput {
 			return errors.New("stored startup member no longer matches shutdown")
 		}
 	}
-	allReady := true
+	var readyMembers []string
+	var memberError error
+	next, nextRevision := -1, 0
+	waiting := 0
 	for i := range op.Members {
-		memberEnabled := slices.Contains(enabled, op.Members[i].Name)
-		ready, applyRevision, err := reconcileFleetStartupMember(ctx, client, op, i, memberEnabled)
 		member := &startup.Members[i]
+		memberEnabled := slices.Contains(enabled, member.Name)
+		if slices.Contains(published, member.Name) || !memberEnabled && member.Phase == "ready" {
+			continue
+		}
+		if member.Phase == startupBlocked {
+			if memberError == nil {
+				memberError = fmt.Errorf("could not restore %s/%s: %s", member.Namespace, member.Release, member.Error)
+			}
+			continue
+		}
+		if startup.MemberStates[i].StoppedRevision == 0 {
+			if err := prepareFleetStartupMember(ctx, client, op, i, memberEnabled); err != nil {
+				member.Phase, member.Error = startupBlocked, err.Error()
+				if memberError == nil {
+					memberError = fmt.Errorf("could not check %s/%s: %w", member.Namespace, member.Release, err)
+				}
+				continue
+			}
+		}
+		ready, applyRevision, err := reconcileFleetStartupMember(ctx, client, op, i, memberEnabled)
 		if err != nil {
 			member.Phase, member.Error = startupBlocked, err.Error()
-			return fmt.Errorf("could not restore %s/%s: %w", member.Namespace, member.Release, err)
-		}
-		if applyRevision != 0 {
-			if startup.Phase != startupRestoring {
-				return errors.New("member restoration changed before gateway publication")
+			if memberError == nil {
+				memberError = fmt.Errorf("could not restore %s/%s: %w", member.Namespace, member.Release, err)
 			}
-			if err := s.submitFleetStartupRestore(ctx, record, op, i, client, applyRevision, memberEnabled); err != nil {
-				member.Phase, member.Error = startupBlocked, err.Error()
-				return fmt.Errorf("could not restore %s/%s: %w", member.Namespace, member.Release, err)
-			}
-			return nil
+			continue
 		}
 		if ready {
 			member.Phase, member.Error = "ready", ""
+			if memberEnabled {
+				readyMembers = append(readyMembers, member.Name)
+			}
 		} else {
 			member.Phase, member.Error = startupRestoring, ""
-			allReady = false
+			waiting++
+			if applyRevision != 0 && next < 0 {
+				next, nextRevision = i, applyRevision
+			}
 		}
 	}
-	if !allReady {
-		startup.Message = "Waiting for member Deployments to become ready"
-		if startup.ReadinessFrom.IsZero() {
-			startup.ReadinessFrom = time.Now().UTC()
+
+	if len(readyMembers) != 0 {
+		startup.Message = "Publishing ready members to the Fleet gateway"
+		if startup.Phase != startupPublishing || startup.PublishFromGeneration == 0 && len(published) == 0 {
+			if len(published) == 0 {
+				startup.OriginalDefaultMember, _, _ = unstructured.NestedString(obj.Object, "spec", "defaultMember")
+			}
+			startup.Phase, startup.PublishSince = startupPublishing, time.Now().UTC()
+			startup.PublishFromGeneration = obj.GetGeneration()
+			return nil
 		}
-		if time.Since(startup.ReadinessFrom) >= fleetStartupReadinessWait {
-			return errors.New("member Deployments did not become ready before the timeout")
+		if time.Since(startup.PublishSince) >= fleetShutdownGatewayWait {
+			return errors.New("timed out while restoring the Fleet gateway")
+		}
+		if err := checkShutdownRouteSharing(ctx, kube, *op); err != nil {
+			return err
+		}
+		if err := publishFleetStartupGateway(ctx, kube, obj, *op, enabled, readyMembers); err != nil && !apierrors.IsConflict(err) && !apierrors.IsInvalid(err) {
+			return fmt.Errorf("restore the Fleet gateway: %w", err)
 		}
 		return nil
 	}
-	startup.Message = "Restoring the Fleet gateway"
-	if startup.Phase == startupRestoring {
-		startup.Phase, startup.PublishSince = startupPublishing, time.Now().UTC()
+	if next >= 0 {
+		member := &startup.Members[next]
+		if err := s.submitFleetStartupRestore(ctx, record, op, next, client, nextRevision, slices.Contains(enabled, member.Name)); err != nil {
+			member.Phase, member.Error = startupBlocked, err.Error()
+			if waiting == 1 && (len(published) == 0 || gatewayReady) {
+				return fmt.Errorf("could not restore %s/%s: %w", member.Namespace, member.Release, err)
+			}
+		}
 		return nil
 	}
-	if time.Since(startup.PublishSince) >= fleetShutdownGatewayWait {
-		return errors.New("timed out while restoring the Fleet gateway")
+	if len(published) != 0 && !gatewayReady {
+		if time.Since(startup.PublishSince) >= fleetShutdownGatewayWait {
+			return errors.New("the Fleet gateway did not confirm readiness before the timeout")
+		}
+		return nil
 	}
-	if err := checkShutdownRouteSharing(ctx, kube, *op); err != nil {
-		return err
+	if waiting != 0 {
+		startup.Phase, startup.Message = startupRestoring, "Waiting for member Deployments to become ready"
+		if len(published) == 0 {
+			if startup.ReadinessFrom.IsZero() {
+				startup.ReadinessFrom = time.Now().UTC()
+			}
+			if time.Since(startup.ReadinessFrom) >= fleetStartupReadinessWait {
+				return errors.New("member Deployments did not become ready before the timeout")
+			}
+		}
+		return nil
 	}
-	if err := publishFleetStartupGateway(ctx, kube, obj, *op, enabled, startup.ID); err != nil && !apierrors.IsConflict(err) && !apierrors.IsInvalid(err) {
-		return fmt.Errorf("restore the Fleet gateway: %w", err)
+	if memberError != nil {
+		return memberError
 	}
+	if len(published) != len(enabled) || !gatewayReady {
+		return errors.New("no ready Fleet members were published")
+	}
+	startup.Phase, startup.Message, startup.CompletedAt = startupCompleted, "", time.Now().UTC()
+	startup.CompletedGeneration = obj.GetGeneration()
 	return nil
 }
 
-func readFleetStartupTarget(ctx context.Context, kube *cluster.Kube, op fleetShutdownOperation) (*unstructured.Unstructured, []string, bool, error) {
+func readFleetStartupTarget(ctx context.Context, kube *cluster.Kube, op fleetShutdownOperation) (*unstructured.Unstructured, []string, []string, error) {
 	read, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
 	obj, err := kube.GetModelFleet(read, op.Namespace, op.FleetName)
 	if err != nil {
-		return nil, nil, false, err
+		return nil, nil, nil, err
 	}
 	enabled, err := op.startupSnapshot(obj)
 	if err != nil {
-		return nil, nil, false, err
+		return nil, nil, nil, err
 	}
-	published, err := startupFleetGatewayState(obj, op, enabled, op.Startup.ID, !op.Startup.PublishSince.IsZero())
+	published, err := startupFleetGatewayState(obj, op, enabled)
 	return obj, enabled, published, err
-}
-
-func confirmPublishedFleetStartup(startup *fleetStartupOperation, obj *unstructured.Unstructured) error {
-	ready, err := confirmFleetStartupGateway(obj)
-	if err != nil {
-		return err
-	}
-	if ready {
-		startup.Phase, startup.Message, startup.CompletedAt = startupCompleted, "", time.Now().UTC()
-	} else if time.Since(startup.PublishSince) >= fleetShutdownGatewayWait {
-		return errors.New("the Fleet gateway did not confirm readiness before the timeout")
-	}
-	return nil
 }
 
 func observeFleetStartupMember(ctx context.Context, client *fleetShutdownSwiss, op *fleetShutdownOperation, index int) (*fleetShutdownObservation, error) {
@@ -194,25 +245,33 @@ func prepareFleetStartup(ctx context.Context, client *fleetShutdownSwiss, op *fl
 	if err := checkShutdownRouteSharing(ctx, client.kube, *op); err != nil {
 		return err
 	}
-	states := make([]fleetStartupMemberState, len(op.Members))
 	for i := range op.Members {
-		member, state := op.Members[i].fleetMemberInput, &op.MemberStates[i]
-		obs, err := observeFleetStartupMember(ctx, client, op, i)
-		if err == nil {
-			err = verifyFleetStartupStopped(ctx, client, member, state, obs)
-		}
-		if err == nil && state.StartPlan != state.StopPlan {
-			states[i].Restore, err = client.prepareRestore(ctx, member, state, slices.Contains(enabled, member.Name))
-		}
-		if err != nil {
+		if err := prepareFleetStartupMember(ctx, client, op, i, slices.Contains(enabled, op.Members[i].Name)); err != nil {
 			progress := &op.Startup.Members[i]
 			progress.Phase, progress.Error = startupBlocked, err.Error()
-			return fmt.Errorf("could not check %s/%s: %w", member.Namespace, member.Release, err)
 		}
-		states[i].StoppedRevision = obs.Status.Revision
 	}
-	op.Startup.MemberStates = states
 	op.Startup.Phase, op.Startup.Message = startupRestoring, "Restoring member deployments"
+	return nil
+}
+
+func prepareFleetStartupMember(ctx context.Context, client *fleetShutdownSwiss, op *fleetShutdownOperation, index int, enabled bool) error {
+	member, shutdown := op.Members[index].fleetMemberInput, &op.MemberStates[index]
+	obs, err := observeFleetStartupMember(ctx, client, op, index)
+	if err != nil {
+		return err
+	}
+	if err := verifyFleetStartupStopped(ctx, client, member, shutdown, obs); err != nil {
+		return err
+	}
+	state := &op.Startup.MemberStates[index]
+	if shutdown.StartPlan != shutdown.StopPlan {
+		state.Restore, err = client.prepareRestore(ctx, member, shutdown, enabled)
+		if err != nil {
+			return err
+		}
+	}
+	state.StoppedRevision = obs.Status.Revision
 	return nil
 }
 
@@ -325,8 +384,8 @@ func (s *Server) submitFleetStartupRestore(ctx context.Context, record *fleetShu
 	if err != nil {
 		return err
 	}
-	if published || !confirmShutdownGateway(op, obj) {
-		return errors.New("the Fleet gateway no longer confirms withdrawal")
+	if slices.Contains(published, member.Name) || len(published) == 0 && !confirmShutdownGateway(op, obj) {
+		return errors.New("the member is no longer isolated from Fleet traffic")
 	}
 	if err := checkShutdownRouteSharing(ctx, client.kube, *op); err != nil {
 		return err

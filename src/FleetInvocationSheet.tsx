@@ -50,7 +50,7 @@ export function FleetInvocationSheet({ fleet, withdrawn, onClose }: { fleet: Fle
               <p className="fleet:text-xs fleet:text-muted-foreground">将 &lt;API_KEY&gt; 替换为通过 Secret 和 APIConsumer 签发的密钥。</p>
             </div>
           </> : <Alert>
-            <AlertDescription>{withdrawn ? "服务入口已撤回，开机并发布入口后可查看调用示例。" : "暂未获取到访问地址，入口发布后可查看调用示例。"}</AlertDescription>
+            <AlertDescription>{withdrawn ? "模型服务已关闭，恢复后可查看调用示例。" : "暂未获取到模型服务的访问地址。"}</AlertDescription>
           </Alert>}
         </SheetBody>
       </SheetContent>
