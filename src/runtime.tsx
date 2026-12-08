@@ -1,7 +1,7 @@
-import { useMemo, type ReactNode } from "react";
+import { useMemo, useState, type ReactNode } from "react";
 import { createPlugin, getBusiness, getHostSDK, usePermissions } from "@modelsphere/plugin-sdk";
 import { Alert, AlertDescription, LoadingBlock } from "@modelsphere/ui";
-import { Link, useNavigate, useParams, useSearchParams } from "react-router";
+import { Link, useLocation, useNavigate, useParams, useSearchParams } from "react-router";
 import { createConsoleApi, type Transport } from "./api";
 import { FleetBrowser } from "./FleetBrowser";
 import { MemberServiceDetail } from "./MemberServiceDetail";
@@ -37,14 +37,21 @@ function FleetPage({ children }: { children: ReactNode }) {
 }
 
 function ListPage() {
+  const location = useLocation();
   const navigate = useNavigate();
   const { fleet = "" } = useParams();
   const [search] = useSearchParams();
+  const [listVersion, setListVersion] = useState(0);
   const { hasPermission, loading: permissionsLoading } = usePermissions();
+  const { me } = getBusiness<ConsoleBusiness>().console.useAuth();
+  const username = me?.name ?? "";
+  const actor = useMemo(() => ({ origin: window.location.origin, username }), [username]);
+  const recoveryKey = `modelsphere.inference-fleets:${username || "current-user"}`;
+  const creating = location.pathname === createPath;
 
   return (
     <FleetPage>
-      <FleetBrowser api={api} permissionsLoading={permissionsLoading}
+      <FleetBrowser key={listVersion} api={api} permissionsLoading={permissionsLoading}
         selectedFleet={fleet ? { name: fleet, namespace: search.get("namespace") ?? "" } : undefined}
         fleetDetailPath={({ metadata }) => `${listPath}/${encodeURIComponent(metadata.name)}/details?${new URLSearchParams({ namespace: metadata.namespace })}`}
         onBack={() => navigate(listPath)}
@@ -58,28 +65,25 @@ function ListPage() {
           return `${servicePath}/${encodeURIComponent(release)}?${query}`;
         }}
         onCreate={() => navigate(createPath)} />
-    </FleetPage>
-  );
-}
-
-function CreatePage() {
-  const navigate = useNavigate();
-  const { hasPermission, loading } = usePermissions();
-  const { me } = getBusiness<ConsoleBusiness>().console.useAuth();
-  const username = me?.name ?? "";
-  const actor = useMemo(() => ({ origin: window.location.origin, username }), [username]);
-  const recoveryKey = `modelsphere.inference-fleets:${username || "current-user"}`;
-
-  return (
-    <FleetPage>
-      {loading ? <LoadingBlock /> : (
-        <QuickCreate key={recoveryKey} api={api} actor={actor} canCreate={hasPermission(createPermission)} recoveryKey={recoveryKey}
+      {creating && !permissionsLoading && (
+        <QuickCreate
+          key={recoveryKey}
+          api={api}
+          actor={actor}
+          canCreate={hasPermission(createPermission)}
+          recoveryKey={recoveryKey}
           onBack={() => navigate(listPath)}
-          onComplete={() => navigate(listPath, { replace: true })} />
+          onComplete={() => {
+            setListVersion((value) => value + 1);
+            navigate(listPath, { replace: true });
+          }}
+        />
       )}
     </FleetPage>
   );
 }
+
+const CreatePage = ListPage;
 
 function MemberServicePage() {
   const { loading, hasPermission } = usePermissions();

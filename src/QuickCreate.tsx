@@ -2,18 +2,18 @@ import { TuningBadge } from "./TuningBadge";
 import { useEffect, useId, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, type FormEvent, type ReactNode, type Ref } from "react";
 import {
   Alert, AlertDescription, Badge, Button, CodeBlock, Empty, EmptyHeader, EmptyTitle,
-  FieldInput, FieldSelect, FilterSelect, FloatingField, FormSection, InputGroup,
-  InputGroupAddon, InputGroupInput, Label, PageBanner, PanelTabs, PropertyList, SectionCard, Select, SelectContent, SelectItem, SelectTrigger,
-  Sheet, SheetBody, SheetContent, SheetFooter, SheetHeader, SheetTitle, SheetTrigger, Switch, Spinner, Tabs, TabsContent, Tooltip, TooltipContent, TooltipTrigger,
+  FilterSelect, FormSection, InputGroup,
+  InputGroupAddon, InputGroupInput, Label, PanelTabs, PropertyList, SectionCard, Select, SelectContent, SelectItem, SelectTrigger,
+  Sheet, SheetBody, SheetCancelButton, SheetContent, SheetDescription, SheetFooter, SheetHeader, SheetTitle, SheetTrigger, Switch, Spinner, Tabs, TabsContent, Tooltip, TooltipContent, TooltipTrigger,
 } from "@modelsphere/ui";
-import { ArrowRight, ArrowUpToLine, Box, Check, GitCompare, CircleHelp, ChevronDown, ChevronLeft, ChevronRight, ChevronUp, Eye, Layers3, Maximize2, Minimize2, Pencil, Pin, RefreshCw, Save, Search } from "lucide-react";
+import { ArrowUpToLine, Box, Check, GitCompare, CircleHelp, ChevronDown, ChevronLeft, ChevronRight, ChevronUp, ExternalLink, Eye, Maximize2, Minimize2, Pencil, Pin, RefreshCw, Save, Search } from "lucide-react";
 import { stringify as stringifyYAML } from "yaml";
 import { formatApiError, planValues, planWeightPath, type FleetApi } from "./api";
 import { bindSingleBackend } from "./singleBackend";
 import { saveDeploymentYaml } from "./deploymentYaml";
 import { recipeVersions } from "./recipeVersions";
 import { YamlEditor } from "./YamlEditor";
-import { countRange, DeploymentReview, ReviewProperties, ReviewRecipeBadges, type SelectionRow } from "./DeploymentReview";
+import { countRange, DeploymentReview, modelTagLabels, ReviewProperties, ReviewRecipeBadges, type SelectionRow } from "./DeploymentReview";
 import {
   defaultAvailableRecipe, executeCreation, matchingRecipes, namespaceRestartWarning, previewCreation, recipeCapacityError, recipeInfo, recipeLabel, resourceRange, sortedGpuGroups, startExecution,
   type Execution, type GpuGroup, type MemberPreview,
@@ -117,38 +117,38 @@ function ResourceStepSummary({ rows }: { rows: SelectionRow[] }) {
   const nodes = countRange(range.minReplicas * recipe.nodes, range.maxReplicas * recipe.nodes);
   const cards = countRange(selection.minCards, selection.maxCards);
   const moreProducts = [...new Set(rows.slice(1).map(({ group }) => group.product))].filter((product) => product !== group.product);
-  return <span className="fleet:mt-0.5 fleet:flex fleet:flex-wrap fleet:items-center fleet:gap-1 fleet:font-normal">
-    <Badge variant="outline" className={`${stepSummaryTagClassName} fleet:flex-wrap fleet:justify-start fleet:whitespace-normal`} title={`节点 × ${nodes} · ${group.product} × ${cards}`}>
-      <span className="fleet:whitespace-nowrap">节点 × <strong className="fleet:font-semibold fleet:tabular-nums">{nodes}</strong></span>
-      <span aria-hidden>·</span>
-      <span className="fleet:min-w-0 fleet:truncate">{group.product} × <strong className="fleet:font-semibold fleet:tabular-nums">{cards}</strong></span>
+  return <span className="fleet:inline-flex fleet:items-center fleet:gap-1 fleet:font-normal">
+    <Badge variant="outline" className={`${stepSummaryTagClassName} fleet:h-5 fleet:max-w-[210px] fleet:gap-1 fleet:px-1.5 fleet:text-[11px]`} title={`节点 × ${nodes} · ${group.product} × ${cards}`}>
+      <span className="fleet:min-w-0 fleet:truncate">{group.product}</span>
+      <span className="fleet:shrink-0 fleet:whitespace-nowrap">× <strong className="fleet:font-semibold fleet:tabular-nums">{cards}</strong></span>
     </Badge>
-    {moreProducts.length > 0 && <Badge variant="outline" className={`fleet-resource-overflow ${stepSummaryTagClassName}`} title={`${moreProducts.join("、")}；在「推理实例预览」查看`} aria-label={`另有 ${moreProducts.length} 种卡型号：${moreProducts.join("、")}`}>+<strong className="fleet:font-semibold fleet:tabular-nums">{moreProducts.length}</strong></Badge>}
+    {moreProducts.length > 0 && <Badge variant="outline" className={`fleet-resource-overflow ${stepSummaryTagClassName} fleet:h-5 fleet:px-1.5 fleet:text-[11px]`} title={`${moreProducts.join("、")}；在「推理实例预览」查看`} aria-label={`另有 ${moreProducts.length} 种卡型号：${moreProducts.join("、")}`}>+<strong className="fleet:font-semibold fleet:tabular-nums">{moreProducts.length}</strong></Badge>}
   </span>;
 }
 
 function Stepper({ step, model, rows, onChange }: { step: Step; model?: WizardModel; rows: SelectionRow[]; onChange: (next: Step) => void }) {
-  return <nav aria-label="创建步骤" className="fleet:rounded-lg fleet:border fleet:border-border fleet:bg-card fleet:px-2 fleet:py-1">
-    <ol className="fleet:grid fleet:grid-cols-3 fleet:gap-2">
+  return <nav aria-label="创建步骤" className="fleet-wizard-stepper">
+    <ol className="fleet-wizard-stepper-list">
       {steps.map((title, index) => {
         const active = index === step;
         const complete = index < step;
-        return <li key={title}>
+        const stateAttr = complete ? "done" : active ? "active" : "pending";
+        return <li key={title} className="fleet-wizard-step-item">
+          {index > 0 && <span aria-hidden className="fleet-wizard-step-line" data-done={index <= step} />}
           <button
             type="button"
             disabled={!complete}
+            data-state={stateAttr}
             aria-current={active ? "step" : undefined}
             onClick={() => onChange(index as Step)}
-            className={`fleet:flex fleet:h-full fleet:min-h-14 fleet:w-full fleet:items-center fleet:gap-2 fleet:rounded-md fleet:px-2 fleet:py-1.5 fleet:text-left fleet:text-sm ${active ? "fleet:bg-primary/10 fleet:font-medium fleet:text-primary" : complete ? "fleet:text-foreground fleet:hover:bg-muted" : "fleet:text-muted-foreground"}`}
+            className="fleet-wizard-step"
           >
-            <span aria-hidden className={`fleet:flex fleet:size-6 fleet:shrink-0 fleet:items-center fleet:justify-center fleet:rounded-full fleet:border fleet:text-xs ${active ? "fleet:border-primary/20 fleet:bg-primary fleet:text-primary-foreground" : "fleet:border-border fleet:bg-background"}`}>
+            <span aria-hidden className="fleet-wizard-step-badge">
               {complete ? <Check className="fleet:size-3.5" /> : index + 1}
             </span>
-            <span className="fleet:flex fleet:min-w-0 fleet:flex-col fleet:justify-center fleet:text-left">
-              <span className="fleet:block fleet:leading-5">{title}</span>
-              {complete && index === 0 && model && <span className="fleet:mt-0.5 fleet:flex"><Badge variant="outline" className={stepSummaryTagClassName} title={model.label}><span className="fleet:truncate">{model.label}</span></Badge></span>}
-              {complete && index === 1 && <ResourceStepSummary rows={rows} />}
-            </span>
+            <span>{title}</span>
+            {complete && index === 0 && model && <Badge variant="outline" className={`${stepSummaryTagClassName} fleet:h-5 fleet:max-w-[140px] fleet:px-1.5 fleet:text-[11px]`} title={model.label}><span className="fleet:truncate">{model.label}</span></Badge>}
+            {complete && index === 1 && <ResourceStepSummary rows={rows} />}
           </button>
         </li>;
       })}
@@ -173,12 +173,14 @@ function ModelPicker({ catalogs, catalog, models, error, selected, onCatalogChan
   const [search, setSearch] = useState("");
   const [tag, setTag] = useState("");
   const [locateRequest, setLocateRequest] = useState(0);
+  const [scrolled, setScrolled] = useState(false);
   const selectedCard = useRef<HTMLButtonElement>(null);
+  const gridRef = useRef<HTMLDivElement>(null);
   const tags = useMemo(() => [...new Set(models?.flatMap((model) => model.tags))].sort(), [models]);
   const visible = useMemo(() => {
     const terms = search.trim().toLowerCase().split(/\s+/).filter(Boolean);
     return (models ?? []).filter((model) => (!tag || model.tags.includes(tag))
-      && terms.every((term) => [model.label, model.name, model.catalog, ...model.tags].some((value) => value.toLowerCase().includes(term))))
+      && terms.every((term) => [model.label, model.name, model.catalog, model.source?.hf ?? "", ...model.tags].some((value) => value.toLowerCase().includes(term))))
       .sort((a, b) => Number(b.variants.length > 0) - Number(a.variants.length > 0));
   }, [models, search, tag]);
 
@@ -196,43 +198,150 @@ function ModelPicker({ catalogs, catalog, models, error, selected, onCatalogChan
     if (locateRequest) selectedCard.current?.scrollIntoView({ behavior: "smooth", block: "center", inline: "nearest" });
   }, [locateRequest]);
 
-  return <div className="fleet:flex fleet:min-h-0 fleet:flex-1 fleet:flex-col fleet:gap-4">
-    <div className="fleet:flex fleet:shrink-0 fleet:flex-wrap fleet:items-center fleet:gap-2">
-      <InputGroup className="fleet:max-w-sm fleet:flex-1">
-        <InputGroupAddon><Search aria-hidden className="fleet:size-4" /></InputGroupAddon>
-        <InputGroupInput type="search" aria-label="搜索模型" placeholder="搜索模型名称、目录或标签" value={search} onChange={(event) => setSearch(event.target.value)} />
-      </InputGroup>
-      <FilterSelect title="目录" options={catalogs.map(({ name }) => ({ value: name, label: name || "默认目录" }))} value={catalog} onValueChange={(value) => {
-        if (!value || value === catalog) return;
-        setTag("");
-        onCatalogChange(value);
-      }} disabled={catalogs.length < 2} clearable={false} className="fleet:[&>span:first-of-type]:after:content-['*'] fleet:[&>span:first-of-type]:after:ml-1 fleet:[&>span:first-of-type]:after:text-destructive" />
-      {tags.length > 0 && <FilterSelect title="标签" options={tags.map((name) => ({ value: name, label: name }))} value={tag} onValueChange={setTag} searchable={tags.length > 8} />}
-    </div>
-    {error ? <ErrorNotice onRetry={onRetry}>{error}</ErrorNotice>
-      : !models ? <Spinner text="正在读取模型目录…" wrapperClassName={stepLoadingClassName} />
-      : !visible.length ? <Empty><EmptyHeader><EmptyTitle>{models.length ? "没有匹配的模型" : "当前目录没有模型"}</EmptyTitle></EmptyHeader></Empty>
-      : <div className="fleet:grid fleet:gap-3 fleet:sm:grid-cols-2">
-      {visible.map((model) => <button
-        key={model.id}
-        ref={selected?.id === model.id ? selectedCard : undefined}
-        type="button"
-        aria-pressed={selected?.id === model.id}
-        onClick={() => onSelect(model)}
-        className={`fleet:rounded-lg fleet:border fleet:p-4 fleet:text-left fleet:focus-visible:outline-2 fleet:focus-visible:outline-ring ${selected?.id === model.id ? "fleet:border-primary fleet:bg-primary/5" : "fleet:border-border fleet:bg-card fleet:hover:bg-muted/45"}`}
-      >
-        <div className="fleet:flex fleet:items-start fleet:gap-3">
-          <span className="fleet:flex fleet:size-8 fleet:shrink-0 fleet:items-center fleet:justify-center fleet:rounded-md fleet:bg-muted fleet:text-muted-foreground"><Box aria-hidden className="fleet:size-4" /></span>
-          <div className="fleet:min-w-0 fleet:flex-1">
-            <h3 className="fleet:break-words fleet:text-sm fleet:font-medium fleet:text-foreground">{model.label}</h3>
-            {model.catalog && <p className="fleet:mt-0.5 fleet:break-words fleet:text-xs fleet:text-muted-foreground">{model.catalog}</p>}
+  return <div className="fleet-wizard-step0-grid">
+    <div className="fleet-wizard-col">
+      <SectionCard
+        title="选择模型"
+        className="fleet:flex fleet:min-h-0 fleet:flex-1 fleet:flex-col"
+        contentClassName="fleet:relative fleet:flex fleet:min-h-0 fleet:flex-1 fleet:flex-col fleet:gap-3"
+        actions={
+          <div className="fleet:flex fleet:flex-wrap fleet:items-center fleet:gap-2">
+            <FilterSelect
+              title="目录"
+              options={catalogs.map(({ name }) => ({ value: name, label: name || "默认目录" }))}
+              value={catalog}
+              onValueChange={(value) => {
+                if (!value || value === catalog) return;
+                setTag("");
+                onCatalogChange(value);
+              }}
+              disabled={catalogs.length < 2}
+              clearable={false}
+            />
+            {tags.length > 0 && <FilterSelect title="标签" options={tags.map((name) => ({ value: name, label: modelTagLabels[name] ?? name }))} value={tag} onValueChange={setTag} searchable={tags.length > 8} />}
+            {models && <Badge variant="outline">{visible.length === models.length ? `${models.length} 个模型` : `${visible.length} / ${models.length}`}</Badge>}
           </div>
-          {selected?.id === model.id && <Check aria-hidden className="fleet:size-4 fleet:shrink-0 fleet:text-primary" />}
+        }
+      >
+        <div className="fleet:shrink-0">
+          <InputGroup>
+            <InputGroupAddon><Search aria-hidden className="fleet:size-4" /></InputGroupAddon>
+            <InputGroupInput type="search" aria-label="搜索模型" placeholder="搜索模型名称、来源、目录或标签…" value={search} onChange={(event) => setSearch(event.target.value)} />
+          </InputGroup>
         </div>
-        {model.description && <p className="fleet:mt-3 fleet:line-clamp-2 fleet:text-xs fleet:leading-5 fleet:text-muted-foreground">{model.description}</p>}
-        {!!model.tags.length && <div className="fleet:mt-3 fleet:flex fleet:flex-wrap fleet:gap-1.5">{model.tags.slice(0, 3).map((tag) => <Badge key={tag} variant="outline">{tag}</Badge>)}</div>}
-      </button>)}
-    </div>}
+        {error ? <ErrorNotice onRetry={onRetry}>{error}</ErrorNotice>
+          : !models ? <Spinner text="正在读取模型目录…" wrapperClassName={stepLoadingClassName} />
+          : !visible.length ? <Empty><EmptyHeader><EmptyTitle>{models.length ? "没有匹配的模型" : "当前目录没有模型"}</EmptyTitle></EmptyHeader></Empty>
+          : <>
+            <div
+              ref={gridRef}
+              onScroll={(event) => setScrolled(event.currentTarget.scrollTop > 120)}
+              className="fleet:grid fleet:min-h-0 fleet:flex-1 fleet:content-start fleet:gap-2.5 fleet:overflow-y-auto fleet:pr-1 fleet:sm:grid-cols-2"
+            >
+              {visible.map((model) => {
+                const isSelected = selected?.id === model.id;
+                return <button
+                  key={model.id}
+                  ref={isSelected ? selectedCard : undefined}
+                  type="button"
+                  aria-pressed={isSelected}
+                  onClick={() => onSelect(model)}
+                  className="fleet-wizard-choice-card fleet:focus-visible:outline-2 fleet:focus-visible:outline-ring"
+                >
+                  <div className="fleet:flex fleet:items-start fleet:justify-between fleet:gap-2">
+                    <span className="fleet:min-w-0 fleet:truncate fleet:text-sm fleet:font-semibold fleet:text-foreground" title={model.label}>{model.label}</span>
+                    <Badge variant={isSelected ? "info" : "outline"} className="fleet:shrink-0">
+                      {model.variants.length} 个配方
+                    </Badge>
+                  </div>
+                  <span className="fleet:truncate fleet:font-mono fleet:text-xs fleet:text-muted-foreground" title={model.source?.hf || model.catalog}>
+                    {model.source?.hf || model.catalog}
+                  </span>
+                  {model.description && <p className="fleet:line-clamp-2 fleet:text-xs fleet:leading-5 fleet:text-muted-foreground">{model.description}</p>}
+                  {!!model.tags.length && <div className="fleet:mt-0.5 fleet:flex fleet:flex-wrap fleet:gap-1">
+                    {[...new Set(model.tags)].slice(0, 3).map((item) => <Badge key={item} variant="secondary" className="fleet:h-5 fleet:px-1.5 fleet:text-[11px] fleet:font-normal">{modelTagLabels[item] ?? item}</Badge>)}
+                  </div>}
+                </button>;
+              })}
+            </div>
+            {scrolled && <Button type="button" variant="outline" size="icon-sm" title="回到顶部" aria-label="回到顶部"
+              className="fleet:absolute fleet:right-5 fleet:bottom-4 fleet:rounded-full fleet:bg-card fleet:shadow-sm"
+              onClick={() => gridRef.current?.scrollTo({ top: 0, behavior: "smooth" })}>
+              <ArrowUpToLine aria-hidden className="fleet:size-4" />
+            </Button>}
+          </>}
+      </SectionCard>
+    </div>
+
+    <div className="fleet-wizard-col">
+      <SectionCard
+        title="模型详情"
+        className="fleet:flex fleet:min-h-0 fleet:flex-1 fleet:flex-col"
+        contentClassName="fleet:flex fleet:min-h-0 fleet:flex-1 fleet:flex-col fleet:overflow-y-auto"
+      >
+        {!selected ? (
+          <div className="fleet:flex fleet:flex-1 fleet:flex-col fleet:items-center fleet:justify-center fleet:gap-2 fleet:py-10 fleet:text-center">
+            <span className="fleet:flex fleet:size-10 fleet:items-center fleet:justify-center fleet:rounded-full fleet:bg-muted fleet:text-muted-foreground"><Box aria-hidden className="fleet:size-5" /></span>
+            <p className="fleet:text-xs fleet:text-muted-foreground">从左侧选择一个模型查看详情与适用配方</p>
+          </div>
+        ) : (
+          <div className="fleet:flex fleet:flex-col fleet:gap-4">
+            <div className="fleet:flex fleet:flex-col fleet:gap-2 fleet:rounded-lg fleet:border fleet:border-border fleet:bg-muted/30 fleet:p-3.5">
+              <div className="fleet:flex fleet:flex-wrap fleet:items-center fleet:gap-1.5">
+                {selected.catalog && <Badge variant="outline">{selected.catalog}</Badge>}
+                <Badge variant="info">{selected.variants.length} 个配方</Badge>
+                {[...new Set(selected.tags)].map((item) => (
+                  <Badge key={item} variant="secondary" className="fleet:font-normal">{modelTagLabels[item] ?? item}</Badge>
+                ))}
+              </div>
+              <div className="fleet:break-words fleet:text-base fleet:font-semibold">{selected.label}</div>
+              {selected.description && <p className="fleet:text-xs fleet:leading-relaxed fleet:text-muted-foreground">{selected.description}</p>}
+              {selected.source?.hf && (
+                <a
+                  href={`https://huggingface.co/${selected.source.hf.split("/").map(encodeURIComponent).join("/")}`}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="fleet:inline-flex fleet:min-w-0 fleet:items-center fleet:gap-1 fleet:break-all fleet:font-mono fleet:text-xs fleet:text-primary fleet:underline-offset-4 fleet:hover:underline"
+                >
+                  <span className="fleet:truncate">{selected.source.hf}</span>
+                  <ExternalLink aria-hidden className="fleet:size-3 fleet:shrink-0" />
+                </a>
+              )}
+            </div>
+
+            <div className="fleet:flex fleet:flex-col fleet:gap-2.5 fleet:border-t fleet:border-border fleet:pt-3.5">
+              <div className="fleet:flex fleet:items-center fleet:justify-between fleet:gap-2">
+                <h4 className="fleet:text-xs fleet:font-medium fleet:text-muted-foreground">可用部署配方</h4>
+                <span className="fleet:text-xs fleet:text-muted-foreground">下一步按显卡匹配</span>
+              </div>
+              {selected.variants.length === 0 ? (
+                <p className="fleet:text-xs fleet:text-muted-foreground">当前模型暂无可用部署配方。</p>
+              ) : (
+                <ul className="fleet:flex fleet:flex-col fleet:gap-2">
+                  {selected.variants.slice(0, 8).map((recipe) => (
+                    <li key={recipe.id} className="fleet:flex fleet:flex-col fleet:gap-1 fleet:rounded-lg fleet:border fleet:border-border fleet:bg-card fleet:p-3 fleet:text-xs">
+                      <div className="fleet:flex fleet:flex-wrap fleet:items-center fleet:justify-between fleet:gap-1.5">
+                        <span className="fleet:font-medium fleet:text-foreground">
+                          {recipe.engine || "引擎未标注"} · {recipe.nodes} 节点 · {recipe.nodes * recipe.gpusPerNode} 卡
+                        </span>
+                        <ReviewRecipeBadges model={selected} recipe={recipe} />
+                      </div>
+                      <span className="fleet:break-all fleet:font-mono fleet:text-[11px] fleet:text-muted-foreground">{recipe.id}</span>
+                      {recipe.gpuProducts.length > 0 && (
+                        <span className="fleet:text-[11px] fleet:text-muted-foreground">适用显卡：{recipe.gpuProducts.join(" / ")}</span>
+                      )}
+                    </li>
+                  ))}
+                  {selected.variants.length > 8 && (
+                    <li className="fleet:text-center fleet:text-xs fleet:text-muted-foreground">还有 {selected.variants.length - 8} 个配方可在下一步查看</li>
+                  )}
+                </ul>
+              )}
+            </div>
+          </div>
+        )}
+      </SectionCard>
+    </div>
   </div>;
 }
 
@@ -470,7 +579,7 @@ function ResourcePicker({ api, data, model, groups, rows, onChange, onVersion, o
   useLayoutEffect(() => {
     const picker = pickerRef.current;
     if (!picker) return;
-    const elements = [...picker.querySelectorAll<HTMLElement>("[data-resource-row], .fleet-resource-detail > header")];
+    const elements = [...picker.querySelectorAll<HTMLElement>("[data-resource-row]")];
     const naturalHeight = (element: HTMLElement) => {
       const style = getComputedStyle(element);
       const contentHeight = Math.max(0, ...Array.from(element.children, (child) => {
@@ -478,8 +587,7 @@ function ResourcePicker({ api, data, model, groups, rows, onChange, onVersion, o
         return child.getBoundingClientRect().height + parseFloat(childStyle.marginTop) + parseFloat(childStyle.marginBottom);
       }));
       return contentHeight + parseFloat(style.paddingTop) + parseFloat(style.paddingBottom)
-        + parseFloat(style.borderTopWidth) + parseFloat(style.borderBottomWidth)
-        + (element.tagName === "HEADER" ? 1 : 0);
+        + parseFloat(style.borderTopWidth) + parseFloat(style.borderBottomWidth);
     };
     const measure = () => {
       const height = Math.max(64, ...elements.map((element) => Math.ceil(naturalHeight(element))));
@@ -490,9 +598,9 @@ function ResourcePicker({ api, data, model, groups, rows, onChange, onVersion, o
         while (scrollArea && !/(auto|scroll)/.test(getComputedStyle(scrollArea).overflowY)) scrollArea = scrollArea.parentElement;
         const bottom = Math.min(window.innerHeight, scrollArea?.getBoundingClientRect().bottom ?? window.innerHeight);
         const top = list.getBoundingClientRect().top + (scrollArea?.scrollTop ?? 0);
-        const footerHeight = picker.closest("form")?.querySelector("footer")?.getBoundingClientRect().height ?? 58;
-        // Leave room for the section padding, the gap and the form's bottom padding.
-        picker.style.setProperty("--fleet-resource-available-height", `${Math.max(0, bottom - top - footerHeight - 40)}px`);
+        const footerHeight = picker.closest("form")?.querySelector("footer")?.getBoundingClientRect().height ?? 64;
+        // Leave room for card padding, gaps and footer clearance.
+        picker.style.setProperty("--fleet-resource-available-height", `${Math.max(240, bottom - top - footerHeight - 48)}px`);
       }
     };
     const observer = new ResizeObserver(measure);
@@ -506,126 +614,165 @@ function ResourcePicker({ api, data, model, groups, rows, onChange, onVersion, o
     };
   }, [data.gpuGroups]);
 
-  return <div ref={pickerRef} className="fleet-resource-picker fleet:space-y-3">
-    <div className="fleet:flex fleet:items-center fleet:justify-between fleet:gap-3">
-      <p role="status" className="fleet:text-xs fleet:text-muted-foreground">共 <strong className="fleet:font-medium fleet:tabular-nums fleet:text-foreground">{sortedGroups.length}</strong> 种显卡 · 已选 <strong className="fleet:font-medium fleet:tabular-nums fleet:text-foreground">{rows.length}</strong> 种</p>
-      <Button type="button" variant="ghost" size="sm" onClick={onRefresh}><RefreshCw aria-hidden className="fleet:size-3.5" />刷新 GPU 库存</Button>
-    </div>
-    {!activeGroup ? <p className="fleet:rounded-lg fleet:border fleet:border-dashed fleet:border-border fleet:px-4 fleet:py-8 fleet:text-center fleet:text-sm fleet:text-muted-foreground">当前站点未返回可用的 GPU 资源组。</p> : <>
+  const totalMinCards = rows.reduce((total, { selection }) => total + selection.minCards, 0);
+  const totalMaxCards = rows.reduce((total, { selection }) => total + selection.maxCards, 0);
+
+  return <div ref={pickerRef} className="fleet-resource-picker fleet:space-y-4">
+    {!activeGroup ? (
+      <SectionCard
+        title="GPU 资源组"
+        actions={<Button type="button" variant="ghost" size="sm" onClick={onRefresh}><RefreshCw aria-hidden className="fleet:size-3.5" />刷新 GPU 库存</Button>}
+      >
+        <p className="fleet:rounded-lg fleet:border fleet:border-dashed fleet:border-border fleet:px-4 fleet:py-8 fleet:text-center fleet:text-sm fleet:text-muted-foreground">当前站点未返回可用的 GPU 资源组。</p>
+      </SectionCard>
+    ) : <>
     <p id={scrollHintId} className="fleet:sr-only">显卡列表支持滚轮、触控板和键盘滚动，悬停显卡可预览推荐配方。</p>
-    <div className="fleet-resource-columns fleet:grid fleet:items-start fleet:gap-4 fleet:lg:grid-cols-2">
-      <div className="fleet-resource-list-frame" data-above={scrollEdges.above} data-below={scrollEdges.below} data-scrolling={scrolling}>
-      <div ref={resourceListRef} className="fleet-resource-list fleet:space-y-2" role="region" aria-label="GPU 资源组" aria-describedby={scrollHintId} tabIndex={0} onScroll={onResourceScroll}>
-        {sortedGroups.map((group, index) => {
-          const groupRecipes = matchingRecipes(model, group);
-          const availableRecipe = groupRecipes.find((recipe) => !recipeCapacityError(recipe, group));
-          const smallestRecipe = groupRecipes.reduce<Recipe | undefined>((smallest, recipe) =>
-            !smallest || recipe.gpusPerNode * recipe.nodes < smallest.gpusPerNode * smallest.nodes ? recipe : smallest, undefined);
-          const isActive = activeGroup.id === group.id;
-          const problem = rows.find((item) => item.group.id === group.id)?.range.error;
-          const selected = groups[group.id];
-          const disabled = !selected && !availableRecipe;
-          const reason = !selected && !availableRecipe && smallestRecipe ? recipeCapacityError(smallestRecipe, group) : undefined;
-          const message = problem || reason;
-          return <button key={group.id} type="button" data-resource-row
-            aria-label={`选择 ${group.product}`} aria-pressed={!!selected} aria-disabled={disabled}
-            aria-describedby={message ? `${resourceRowId}-${index}` : undefined}
-            onMouseEnter={() => schedulePreview(group.id)} onMouseLeave={cancelHover}
-            onFocus={(event) => { if (event.currentTarget.matches(":focus-visible")) requestPreview(group.id); }}
-            onClick={() => {
-              requestPreview(group.id);
-              if (selected) onChange(group.id);
-              else if (availableRecipe) onChange(group.id, recipeDefaults(availableRecipe));
-            }}
-            className={`fleet:flex fleet:w-full fleet:items-start fleet:gap-3 fleet:rounded-lg fleet:border fleet:px-3 fleet:py-2.5 fleet:text-left fleet:focus-visible:outline-2 fleet:focus-visible:outline-ring ${selected ? "fleet:border-primary fleet:bg-primary/5" : isActive ? "fleet:border-primary/50 fleet:bg-muted/45" : "fleet:border-border fleet:bg-card"} ${disabled ? "fleet:cursor-not-allowed fleet:text-muted-foreground" : "fleet:cursor-pointer fleet:hover:bg-muted/45"}`}>
-            <span aria-hidden className={`fleet:mt-1 fleet:flex fleet:size-4 fleet:shrink-0 fleet:items-center fleet:justify-center fleet:rounded fleet:border ${selected ? "fleet:border-primary fleet:bg-primary fleet:text-primary-foreground" : disabled ? "fleet:border-input fleet:bg-muted" : "fleet:border-input fleet:bg-background"}`}>
-              {selected && <Check className="fleet:size-3.5" />}
-            </span>
-            <span className="fleet:min-w-0 fleet:flex-1">
-              <span className="fleet-resource-title fleet:block fleet:break-words">{group.product}</span>
-              <span className="fleet-resource-subtitle fleet:flex fleet:flex-wrap fleet:items-center fleet:gap-x-1 fleet:gap-y-1 fleet:text-muted-foreground">
-                <span>{group.totalCards} 卡{group.freeCards === undefined ? " · 空闲未知" : ` · ${group.freeCards} 卡空闲`} ·</span>
-                {selected ? <>
-                  <span>已选配方：{selected.recipe.engine || "引擎未标注"} · {selected.recipe.nodes} 节点 · {selected.recipe.nodes * selected.recipe.gpusPerNode} 卡</span>
-                  <RecipeBadges model={model} recipe={selected.recipe} />
-                </> : <span>{groupRecipes.length ? `${groupRecipes.length} 个配方` : "无兼容配方"}</span>}
-              </span>
-              {message && <span id={`${resourceRowId}-${index}`} className="fleet:mt-1 fleet:block fleet:text-xs fleet:text-destructive">{message}</span>}
-            </span>
-          </button>;
-        })}
-      </div>
-      <div aria-hidden className="fleet-resource-scroll-edge fleet-resource-scroll-edge-top"><ChevronUp className="fleet:size-3.5" /></div>
-      <div aria-hidden className="fleet-resource-scroll-edge fleet-resource-scroll-edge-bottom"><ChevronDown className="fleet:size-3.5" /></div>
-      </div>
-      <div ref={previewFrameRef} className="fleet-resource-preview fleet:min-w-0" data-phase={phase} data-empty={!recipes.length} style={{ height: lockedHeight }}>
-      <SectionCard padded={false} contentClassName="fleet:p-4" className="fleet-resource-detail fleet:min-w-0" title={
-        <span className="fleet:block fleet:min-w-0">
-          <span className="fleet-resource-title fleet:flex fleet:items-center fleet:justify-between fleet:gap-3">
-            <span>选择部署配方</span>
-            {selectedChoice && <Badge variant="info">已选择</Badge>}
-          </span>
-          <span className="fleet-resource-subtitle fleet:flex fleet:flex-wrap fleet:gap-x-3 fleet:text-muted-foreground">
-            <span className="fleet:min-w-0 fleet:break-words">模型：{model.label}</span>
-            <span className="fleet:min-w-0 fleet:break-words">显卡：{activeGroup.product}</span>
-          </span>
-        </span>
-      }>
-        <div className="fleet-resource-preview-motion" data-phase={phase} inert={phase !== "idle"}>
-        {!recipes.length ? <p className="fleet:py-6 fleet:text-center fleet:text-sm fleet:text-muted-foreground">此模型在该资源组没有兼容配方。</p> : <div className="fleet:grid fleet:gap-4">
-          <Select value={choice?.recipe.id ?? null} onValueChange={(value) => {
-            const recipe = recipes.find((item) => item.id === value);
-            if (recipe && !recipeCapacityError(recipe, activeGroup) && recipe.id !== choice?.recipe.id) onChange(activeGroup.id, recipeDefaults(recipe));
-          }}>
-            <SelectTrigger id={recipeSelectId} aria-label="适用配方" aria-required="true" className="fleet:w-full fleet:whitespace-normal fleet:px-3 fleet:py-3 fleet:data-[size=default]:h-auto fleet:min-h-[4.25rem]">
-              <span className="fleet:flex fleet:min-w-0 fleet:flex-1 fleet:flex-col fleet:gap-1.5 fleet:text-left">
-                <span className="fleet:text-xs fleet:font-normal fleet:leading-4 fleet:text-muted-foreground">适用配方</span>
-                {choice ? <RecipeSummary model={model} recipe={choice.recipe} showName={false} /> : <span>暂无可部署配方</span>}
-              </span>
-            </SelectTrigger>
-            <SelectContent>
-              {recipes.map((recipe) => {
-                const displayed = recipe.id === choice?.recipe.id ? choice.recipe : recipe;
-                const capacityError = recipeCapacityError(displayed, activeGroup);
-                return <SelectItem key={recipe.id} value={recipe.id} disabled={!!capacityError}>
-                  <RecipeSummary model={model} recipe={displayed} capacityError={capacityError} />
-                </SelectItem>;
-              })}
-            </SelectContent>
-          </Select>
-          {choice && <>
-            <div className="fleet:grid fleet:gap-4">
-              <RecipeSetting title="GPU卡数" label="自动扩缩容" checked={!!choice.autoscale} disabled={choice.resolvingVersion}
-                hint="默认按配方推荐卡数部署。开启自动扩缩容后，可设置最少和最多 GPU 卡数。"
-                onChange={(autoscale) => {
-                  const cards = choice.recipe.nodes * choice.recipe.gpusPerNode;
-                  onChange(activeGroup.id, { ...choice, autoscale, minCards: autoscale ? choice.minCards : cards,
-                    maxCards: autoscale ? Math.max(choice.maxCards, choice.minCards + cards) : cards });
-                }}>
-                <div className="fleet:grid fleet:transition-[grid-template-columns] fleet:duration-300 fleet:ease-in-out fleet:motion-reduce:transition-none"
-                  style={{ gridTemplateColumns: choice.autoscale ? "minmax(0, 1fr) minmax(0, 1fr)" : "minmax(0, 1fr) minmax(0, 0fr)" }}>
-                  <GpuCardInput label={choice.autoscale ? "最少 GPU 卡数" : "GPU 卡数"} rangeLabel={choice.autoscale ? "最少" : undefined} min={choice.recipe.gpusPerNode * choice.recipe.nodes} max={choice.autoscale ? choice.maxCards - choice.recipe.gpusPerNode * choice.recipe.nodes : undefined} step={choice.recipe.gpusPerNode * choice.recipe.nodes} value={choice.minCards} disabled={choice.resolvingVersion} onChange={(minCards) => onChange(activeGroup.id, { ...choice, minCards, maxCards: choice.autoscale ? choice.maxCards : minCards })} />
-                  <div className="fleet:min-w-0 fleet:overflow-hidden fleet:transition-opacity fleet:duration-300 fleet:motion-reduce:transition-none" style={{ opacity: choice.autoscale ? 1 : 0 }} inert={!choice.autoscale} aria-hidden={!choice.autoscale}>
-                    <div className="fleet:border-l fleet:border-border fleet:pl-3"><GpuCardInput label="最多 GPU 卡数" rangeLabel="最多" min={choice.minCards + choice.recipe.gpusPerNode * choice.recipe.nodes} step={choice.recipe.gpusPerNode * choice.recipe.nodes} value={choice.maxCards} disabled={choice.resolvingVersion || !choice.autoscale} onChange={(maxCards) => onChange(activeGroup.id, { ...choice, maxCards })} /></div>
-                  </div>
-                </div>
-              </RecipeSetting>
-              <RecipeVersionField key={`${activeGroup.id}:${choice.recipe.id}`} api={api} model={model} recipe={choice.recipe} latestVersion={recipes.find(({ id }) => id === choice.recipe.id)?.version} resolving={!!choice.resolvingVersion}
-                latest={!choice.manualVersion} onChange={(version) => onVersion(activeGroup, choice, version)}
-                onLatestChange={(latest) => {
-                  const recipe = recipes.find(({ id }) => id === choice.recipe.id);
-                  if (latest && recipe?.version && recipe.version !== choice.recipe.version) {
-                    onVersion(activeGroup, { ...choice, manualVersion: false }, recipe.version);
-                  } else {
-                    onChange(activeGroup.id, { ...choice, manualVersion: !latest });
-                  }
-                }} />
-            </div>
-            {row?.range.error && <p role="alert" className="fleet:text-xs fleet:text-destructive">{row.range.error}</p>}
-          </>}
-        </div>}
+    <div className="fleet-resource-columns fleet:grid fleet:items-start fleet:gap-5 fleet:lg:grid-cols-[minmax(0,1fr)_minmax(0,1.05fr)]">
+      <SectionCard
+        title="GPU 资源组"
+        actions={
+          <div className="fleet:flex fleet:items-center fleet:gap-2">
+            <Badge role="status" variant="outline">共 {sortedGroups.length} 种 · 已选 {rows.length} 种</Badge>
+            <Button type="button" variant="ghost" size="sm" onClick={onRefresh}><RefreshCw aria-hidden className="fleet:size-3.5" />刷新 GPU 库存</Button>
+          </div>
+        }
+      >
+        <div className="fleet-resource-list-frame" data-above={scrollEdges.above} data-below={scrollEdges.below} data-scrolling={scrolling}>
+          <div ref={resourceListRef} className="fleet-resource-list fleet:space-y-2.5" role="region" aria-label="GPU 资源组" aria-describedby={scrollHintId} tabIndex={0} onScroll={onResourceScroll}>
+            {sortedGroups.map((group, index) => {
+              const groupRecipes = matchingRecipes(model, group);
+              const availableRecipe = groupRecipes.find((recipe) => !recipeCapacityError(recipe, group));
+              const smallestRecipe = groupRecipes.reduce<Recipe | undefined>((smallest, recipe) =>
+                !smallest || recipe.gpusPerNode * recipe.nodes < smallest.gpusPerNode * smallest.nodes ? recipe : smallest, undefined);
+              const isActive = activeGroup.id === group.id;
+              const problem = rows.find((item) => item.group.id === group.id)?.range.error;
+              const selected = groups[group.id];
+              const disabled = !selected && !availableRecipe;
+              const reason = !selected && !availableRecipe && smallestRecipe ? recipeCapacityError(smallestRecipe, group) : undefined;
+              const message = problem || reason;
+              return <button key={group.id} type="button" data-resource-row
+                data-active={isActive || undefined}
+                aria-label={`选择 ${group.product}`} aria-pressed={!!selected} aria-disabled={disabled}
+                aria-describedby={message ? `${resourceRowId}-${index}` : undefined}
+                onMouseEnter={() => schedulePreview(group.id)} onMouseLeave={cancelHover}
+                onFocus={(event) => { if (event.currentTarget.matches(":focus-visible")) requestPreview(group.id); }}
+                onClick={() => {
+                  requestPreview(group.id);
+                  if (selected) onChange(group.id);
+                  else if (availableRecipe) onChange(group.id, recipeDefaults(availableRecipe));
+                }}
+                className="fleet-wizard-choice-card fleet:w-full fleet:flex-row fleet:items-start fleet:gap-3 fleet:focus-visible:outline-2 fleet:focus-visible:outline-ring">
+                <span aria-hidden className={`fleet:mt-0.5 fleet:flex fleet:size-4 fleet:shrink-0 fleet:items-center fleet:justify-center fleet:rounded fleet:border ${selected ? "fleet:border-primary fleet:bg-primary fleet:text-primary-foreground" : disabled ? "fleet:border-input fleet:bg-muted" : "fleet:border-input fleet:bg-background"}`}>
+                  {selected && <Check className="fleet:size-3.5" />}
+                </span>
+                <span className="fleet:min-w-0 fleet:flex-1">
+                  <span className="fleet:flex fleet:items-center fleet:justify-between fleet:gap-2">
+                    <span className="fleet-resource-title fleet:truncate">{group.product}</span>
+                    <Badge variant={selected ? "info" : "outline"} className="fleet:shrink-0 fleet:tabular-nums">
+                      {group.freeCards === undefined ? `${group.totalCards} 卡` : `${group.freeCards} / ${group.totalCards} 卡空闲`}
+                    </Badge>
+                  </span>
+                  <span className="fleet-resource-subtitle fleet:mt-1 fleet:flex fleet:flex-wrap fleet:items-center fleet:gap-x-1.5 fleet:gap-y-1 fleet:text-muted-foreground">
+                    {selected ? <>
+                      <span>已选配方：{selected.recipe.engine || "引擎未标注"} · {selected.recipe.nodes} 节点 · {selected.recipe.nodes * selected.recipe.gpusPerNode} 卡</span>
+                      <RecipeBadges model={model} recipe={selected.recipe} />
+                    </> : <span>{groupRecipes.length ? `${groupRecipes.length} 个兼容配方` : "无兼容配方"}</span>}
+                  </span>
+                  {message && <span id={`${resourceRowId}-${index}`} className="fleet:mt-1.5 fleet:block fleet:text-xs fleet:text-destructive">{message}</span>}
+                </span>
+              </button>;
+            })}
+          </div>
+          <div aria-hidden className="fleet-resource-scroll-edge fleet-resource-scroll-edge-top"><ChevronUp className="fleet:size-3.5" /></div>
+          <div aria-hidden className="fleet-resource-scroll-edge fleet-resource-scroll-edge-bottom"><ChevronDown className="fleet:size-3.5" /></div>
         </div>
       </SectionCard>
+
+      <div className="fleet:flex fleet:min-w-0 fleet:flex-col fleet:gap-4">
+        <div ref={previewFrameRef} className="fleet-resource-preview fleet:min-w-0" data-phase={phase} data-empty={!recipes.length} style={{ height: lockedHeight }}>
+          <SectionCard
+            title="配方配置"
+            actions={selectedChoice ? <Badge variant="info">已选择</Badge> : <Badge variant="outline">预览中</Badge>}
+            className="fleet-resource-detail fleet:min-w-0"
+          >
+            <div className="fleet-resource-preview-motion fleet:space-y-4" data-phase={phase} inert={phase !== "idle"}>
+              <div className="fleet:flex fleet:flex-wrap fleet:items-center fleet:justify-between fleet:gap-2 fleet:rounded-lg fleet:border fleet:border-border fleet:bg-muted/30 fleet:px-3 fleet:py-2.5 fleet:text-xs">
+                <span className="fleet:min-w-0 fleet:truncate"><span className="fleet:text-muted-foreground">模型：</span><strong className="fleet:font-medium fleet:text-foreground">{model.label}</strong></span>
+                <span className="fleet:min-w-0 fleet:truncate"><span className="fleet:text-muted-foreground">显卡：</span><strong className="fleet:font-medium fleet:text-foreground">{activeGroup.product}</strong></span>
+              </div>
+              {!recipes.length ? <p className="fleet:py-6 fleet:text-center fleet:text-sm fleet:text-muted-foreground">此模型在该资源组没有兼容配方。</p> : <div className="fleet:grid fleet:gap-4">
+                <Select value={choice?.recipe.id ?? null} onValueChange={(value) => {
+                  const recipe = recipes.find((item) => item.id === value);
+                  if (recipe && !recipeCapacityError(recipe, activeGroup) && recipe.id !== choice?.recipe.id) onChange(activeGroup.id, recipeDefaults(recipe));
+                }}>
+                  <SelectTrigger id={recipeSelectId} aria-label="适用配方" aria-required="true" className="fleet:w-full fleet:whitespace-normal fleet:px-3 fleet:py-3 fleet:data-[size=default]:h-auto fleet:min-h-[4.25rem]">
+                    <span className="fleet:flex fleet:min-w-0 fleet:flex-1 fleet:flex-col fleet:gap-1.5 fleet:text-left">
+                      <span className="fleet:text-xs fleet:font-normal fleet:leading-4 fleet:text-muted-foreground">适用配方</span>
+                      {choice ? <RecipeSummary model={model} recipe={choice.recipe} showName={false} /> : <span>暂无可部署配方</span>}
+                    </span>
+                  </SelectTrigger>
+                  <SelectContent>
+                    {recipes.map((recipe) => {
+                      const displayed = recipe.id === choice?.recipe.id ? choice.recipe : recipe;
+                      const capacityError = recipeCapacityError(displayed, activeGroup);
+                      return <SelectItem key={recipe.id} value={recipe.id} disabled={!!capacityError}>
+                        <RecipeSummary model={model} recipe={displayed} capacityError={capacityError} />
+                      </SelectItem>;
+                    })}
+                  </SelectContent>
+                </Select>
+                {choice && <>
+                  <div className="fleet:grid fleet:gap-4">
+                    <RecipeSetting title="GPU卡数" label="自动扩缩容" checked={!!choice.autoscale} disabled={choice.resolvingVersion}
+                      hint="默认按配方推荐卡数部署。开启自动扩缩容后，可设置最少和最多 GPU 卡数。"
+                      onChange={(autoscale) => {
+                        const cards = choice.recipe.nodes * choice.recipe.gpusPerNode;
+                        onChange(activeGroup.id, { ...choice, autoscale, minCards: autoscale ? choice.minCards : cards,
+                          maxCards: autoscale ? Math.max(choice.maxCards, choice.minCards + cards) : cards });
+                      }}>
+                      <div className="fleet:grid fleet:transition-[grid-template-columns] fleet:duration-300 fleet:ease-in-out fleet:motion-reduce:transition-none"
+                        style={{ gridTemplateColumns: choice.autoscale ? "minmax(0, 1fr) minmax(0, 1fr)" : "minmax(0, 1fr) minmax(0, 0fr)" }}>
+                        <GpuCardInput label={choice.autoscale ? "最少 GPU 卡数" : "GPU 卡数"} rangeLabel={choice.autoscale ? "最少" : undefined} min={choice.recipe.gpusPerNode * choice.recipe.nodes} max={choice.autoscale ? choice.maxCards - choice.recipe.gpusPerNode * choice.recipe.nodes : undefined} step={choice.recipe.gpusPerNode * choice.recipe.nodes} value={choice.minCards} disabled={choice.resolvingVersion} onChange={(minCards) => onChange(activeGroup.id, { ...choice, minCards, maxCards: choice.autoscale ? choice.maxCards : minCards })} />
+                        <div className="fleet:min-w-0 fleet:overflow-hidden fleet:transition-opacity fleet:duration-300 fleet:motion-reduce:transition-none" style={{ opacity: choice.autoscale ? 1 : 0 }} inert={!choice.autoscale} aria-hidden={!choice.autoscale}>
+                          <div className="fleet:border-l fleet:border-border fleet:pl-3"><GpuCardInput label="最多 GPU 卡数" rangeLabel="最多" min={choice.minCards + choice.recipe.gpusPerNode * choice.recipe.nodes} step={choice.recipe.gpusPerNode * choice.recipe.nodes} value={choice.maxCards} disabled={choice.resolvingVersion || !choice.autoscale} onChange={(maxCards) => onChange(activeGroup.id, { ...choice, maxCards })} /></div>
+                        </div>
+                      </div>
+                    </RecipeSetting>
+                    <RecipeVersionField key={`${activeGroup.id}:${choice.recipe.id}`} api={api} model={model} recipe={choice.recipe} latestVersion={recipes.find(({ id }) => id === choice.recipe.id)?.version} resolving={!!choice.resolvingVersion}
+                      latest={!choice.manualVersion} onChange={(version) => onVersion(activeGroup, choice, version)}
+                      onLatestChange={(latest) => {
+                        const recipe = recipes.find(({ id }) => id === choice.recipe.id);
+                        if (latest && recipe?.version && recipe.version !== choice.recipe.version) {
+                          onVersion(activeGroup, { ...choice, manualVersion: false }, recipe.version);
+                        } else {
+                          onChange(activeGroup.id, { ...choice, manualVersion: !latest });
+                        }
+                      }} />
+                  </div>
+                  {row?.range.error && <p role="alert" className="fleet:text-xs fleet:text-destructive">{row.range.error}</p>}
+                </>}
+              </div>}
+            </div>
+          </SectionCard>
+        </div>
+
+        {rows.length > 0 && (
+          <SectionCard
+            title="已选部署组合"
+            actions={<Badge variant="outline">共 {countRange(totalMinCards, totalMaxCards)} 卡</Badge>}
+          >
+            <dl className="fleet:flex fleet:flex-col fleet:gap-2.5 fleet:text-xs">
+              {rows.map(({ group, recipe, selection, range }) => (
+                <div key={group.id} className="fleet:flex fleet:items-baseline fleet:justify-between fleet:gap-3 fleet:border-b fleet:border-border fleet:pb-2 fleet:last:border-b-0 fleet:last:pb-0">
+                  <dt className="fleet:min-w-0 fleet:truncate fleet:font-medium fleet:text-foreground" title={group.product}>{group.product}</dt>
+                  <dd className="fleet:shrink-0 fleet:text-right fleet:text-muted-foreground fleet:tabular-nums">
+                    {recipe.engine || "引擎"} · {countRange(range.minReplicas, range.maxReplicas)} 实例 · {countRange(selection.minCards, selection.maxCards)} 卡
+                  </dd>
+                </div>
+              ))}
+            </dl>
+          </SectionCard>
+        )}
       </div>
     </div>
     </>}
@@ -722,45 +869,54 @@ function DeploymentPreview({ preview, rows, model, loading, error, onRetry, onEd
     if (!next) cancelEdit();
     setOpen(next);
   }} dirty={draft !== undefined && draft !== yamlText} onDiscard={cancelEdit}>
-    <section aria-label="推理实例预览" aria-busy={loading} className="fleet-resource-review fleet:min-h-56 fleet:min-w-0 fleet:overflow-hidden fleet:rounded-xl fleet:border fleet:border-border fleet:bg-card">
-      <header className="fleet:flex fleet:items-center fleet:justify-between fleet:gap-2 fleet:border-b fleet:border-border fleet:px-4 fleet:py-3">
-        <div className="fleet:flex fleet:min-w-0 fleet:items-center fleet:gap-2">
-          <h3 className="fleet:flex fleet:shrink-0 fleet:items-center fleet:gap-2 fleet:text-sm fleet:font-medium">推理实例预览{loading && <Spinner className="fleet:size-4" />}</h3>
-          <span role="status" className="fleet:truncate fleet:text-xs fleet:text-muted-foreground">{loading ? "正在生成…" : `${rows.length} 个成员 · 共计 ${cardRange(minCards, maxCards)} 卡`}</span>
+    <SectionCard
+      aria-label="推理实例预览"
+      aria-busy={loading}
+      className="fleet-resource-review fleet:min-w-0"
+      title={
+        <span className="fleet:inline-flex fleet:items-center fleet:gap-2">
+          <span>推理实例预览</span>
+          {loading && <Spinner className="fleet:size-4" />}
+        </span>
+      }
+      actions={
+        <div className="fleet:flex fleet:items-center fleet:gap-2">
+          <Badge role="status" variant="outline">{loading ? "正在生成…" : `${rows.length} 个成员 · 共计 ${cardRange(minCards, maxCards)} 卡`}</Badge>
+          <Button type="button" size="sm" variant="ghost" onClick={onEditResources}><Pencil aria-hidden className="fleet:size-3.5" />调整部署配方</Button>
         </div>
-        <Button type="button" size="sm" variant="ghost" className="fleet:-my-1 fleet:shrink-0" onClick={onEditResources}><Pencil aria-hidden className="fleet:size-3.5" />调整部署配方</Button>
-      </header>
-      <div className="fleet:space-y-2 fleet:p-3">
+      }
+    >
+      <div className="fleet:space-y-3">
         {error && <ErrorNotice onRetry={onRetry}>{error}</ErrorNotice>}
-        <ul className="fleet:space-y-2">{rows.map(({ selection, group, recipe, range }, index) => {
+        <ul className="fleet:space-y-2.5">{rows.map(({ selection, group, recipe, range }, index) => {
           const item = preview?.members[index];
           const minReplicas = item?.minReplicas ?? range.minReplicas;
           const maxReplicas = item?.maxReplicas ?? range.maxReplicas;
           const scaling = minReplicas !== maxReplicas;
-          return <li key={group.id} className="fleet:flex fleet:min-w-0 fleet:flex-col fleet:gap-1.5 fleet:rounded-lg fleet:border fleet:border-border fleet:bg-card fleet:p-3">
+          return <li key={group.id} className="fleet:flex fleet:min-w-0 fleet:flex-col fleet:gap-2 fleet:rounded-lg fleet:border fleet:border-border fleet:bg-muted/20 fleet:p-3.5">
             <div className="fleet:flex fleet:items-center fleet:justify-between fleet:gap-3">
-              <h4 className="fleet:min-w-0 fleet:break-words fleet:text-sm fleet:font-semibold fleet:[overflow-wrap:anywhere]">{item?.release ?? (loading ? "正在生成推理实例名称…" : "等待生成推理实例名称")}</h4>
-              {item && <SheetTrigger render={<Button type="button" size="icon-sm" variant="ghost" className="fleet:shrink-0 fleet:text-primary" title="查看 YAML" aria-label={`查看 ${item.release} 的 YAML`} />} onClick={() => {
+              <h4 className="fleet:min-w-0 fleet:break-words fleet:font-mono fleet:text-sm fleet:font-semibold fleet:[overflow-wrap:anywhere]">{item?.release ?? (loading ? "正在生成推理实例名称…" : "等待生成推理实例名称")}</h4>
+              {item && <SheetTrigger render={<Button type="button" size="sm" variant="outline" className="fleet:shrink-0" title="查看 / 编辑 YAML" aria-label={`查看 ${item.release} 的 YAML`} />} onClick={() => {
                 setSelectedId(item.id);
                 setTab("yaml");
                 setExpanded(false);
                 setSaved(false);
-              }}><Eye aria-hidden className="fleet:size-4" /></SheetTrigger>}
+              }}><Eye aria-hidden className="fleet:size-3.5" />查看 YAML</SheetTrigger>}
             </div>
             <ReviewProperties compact items={[
               { label: "显卡型号", value: item?.device ?? group.product },
-              { label: "配方", value: <span className="fleet:flex fleet:flex-wrap fleet:items-center fleet:gap-2">
-                <span>{model?.label ?? model?.name ?? "—"}</span>
+              { label: "配方", value: <span className="fleet:flex fleet:flex-wrap fleet:items-center fleet:gap-1.5">
+                <span className="fleet:font-mono fleet:text-xs">{recipe.id}</span>
                 <ReviewRecipeBadges model={model} recipe={recipe} />
               </span> },
               { label: "实例数量", value: `${cardRange(minReplicas, maxReplicas)}${scaling ? "（自动扩缩）" : ""}` },
-              { label: "显卡数量", value: cardRange(selection.minCards, selection.maxCards) },
+              { label: "显卡数量", value: `${cardRange(selection.minCards, selection.maxCards)} 卡` },
             ]} />
           </li>;
         })}</ul>
         {preview?.members.some((item) => item.warnings.length > 0) && <Alert variant="warning"><AlertDescription className="fleet:space-y-1">{preview.members.flatMap((item) => item.warnings.map((warning, index) => <p key={`${item.id}-${index}`}>{preview.members.length > 1 ? `${item.release}：` : ""}{warning}</p>))}</AlertDescription></Alert>}
       </div>
-    </section>
+    </SectionCard>
     {/* Plan / Diff need room for unwrapped code; allow widening without leaving the preview. */}
     <SheetContent side="right" size="auto" className="fleet:gap-0" style={{ width: expanded ? "min(100vw, max(900px, 75vw))" : "min(100vw, max(600px, 40vw))", maxWidth: "100vw" }} aria-describedby={undefined}>
       {member && preview && <>
@@ -911,6 +1067,7 @@ function QuickCreateWizard({ api, actor, canCreate, onBack, onComplete, recovery
   const [saved] = useState(() => recoverExecution(recoveryKey, actor));
   const [execution, setExecution] = useState(saved.execution);
   const [working, setWorking] = useState(false);
+  const [touched, setTouched] = useState(false);
   const [problem, setProblem] = useState("");
   const [persistenceError, setPersistenceError] = useState("");
   const inFlight = useRef(false);
@@ -921,7 +1078,6 @@ function QuickCreateWizard({ api, actor, canCreate, onBack, onComplete, recovery
   const versionRequests = useRef(new Map<string, symbol>());
   const heading = useRef<HTMLHeadingElement>(null);
   const modelPicker = useRef<ModelPickerNavigation>(null);
-  const modelScrollArea = useRef<HTMLElement>(null);
   const previousStep = useRef(step);
   const initializedResources = useRef<string>(undefined);
   const selectedApi = site ? api : undefined;
@@ -986,6 +1142,12 @@ function QuickCreateWizard({ api, actor, canCreate, onBack, onComplete, recovery
     });
     return () => controller.abort();
   }, [pickingModel, selectedApi, canCreate, site, catalog, models, catalogReload]);
+
+  useEffect(() => {
+    if (!pickingModel || selected || !models?.length) return;
+    const first = models.find((model) => model.variants.length > 0) ?? models[0];
+    if (first) chooseModel(first, false);
+  }, [pickingModel, selected, models]);
 
   const needsInventory = step > 0 && !reading && !execution;
   useEffect(() => {
@@ -1093,11 +1255,13 @@ function QuickCreateWizard({ api, actor, canCreate, onBack, onComplete, recovery
 
   function goTo(next: Step) {
     setProblem("");
+    if (next > 0) setTouched(true);
     setStep(next);
   }
 
-  function chooseModel(model: WizardModel) {
+  function chooseModel(model: WizardModel, userInitiated = true) {
     if (selected?.id === model.id) return;
+    if (userInitiated) setTouched(true);
     modelNameEdited.current = false;
     versionRequests.current.clear();
     initializedResources.current = undefined;
@@ -1111,6 +1275,7 @@ function QuickCreateWizard({ api, actor, canCreate, onBack, onComplete, recovery
   }
 
   function editGroup(groupId: string, value?: GroupDraft) {
+    setTouched(true);
     versionRequests.current.delete(groupId);
     setGroups((current) => {
       const next = { ...current };
@@ -1147,6 +1312,7 @@ function QuickCreateWizard({ api, actor, canCreate, onBack, onComplete, recovery
 
   function setField(field: keyof typeof fields, value: string) {
     if (fields[field] === value) return;
+    setTouched(true);
     ++previewRequest.current;
     if (field === "modelName") modelNameEdited.current = true;
     setFields((previous) => ({ ...previous, [field]: value }));
@@ -1284,85 +1450,113 @@ function QuickCreateWizard({ api, actor, canCreate, onBack, onComplete, recovery
     if (preview && !previewing) await run(startExecution(preview, actor));
   }
 
-  const nextLabel = step === 0 ? "下一步：选择部署配方" : step === 1 ? "下一步：检查配置" : "创建模型服务";
-
   const catalogMessage = catalogError && catalogError.catalog === catalog ? catalogError.message : "";
   const loadingModels = step === 0 && !models && !catalogMessage;
   const loadingInventory = step === 1 && !data && !inventoryError;
   const loadingStep = loadingModels || loadingInventory;
   const fillStep = !execution && (step === 0 || loadingInventory);
-  const panelLayout = step === 2 ? "fleet:space-y-4" : loadingStep ? "fleet:flex fleet:flex-col fleet:gap-3" : "fleet:space-y-3";
+  const selectedMinCards = rows.reduce((total, { selection }) => total + selection.minCards, 0);
+  const selectedMaxCards = rows.reduce((total, { selection }) => total + selection.maxCards, 0);
+  const backTarget = execution?.preview.targetId ?? site?.targetId;
 
-  return <div className={`fleet:flex fleet:flex-col fleet:bg-surface-page ${fillStep ? "fleet:h-full fleet:min-h-0 fleet:overflow-hidden" : "fleet:min-h-full"}`}>
-    <PageBanner className="fleet:shrink-0 fleet:[&>div]:px-4 fleet:[&>div]:py-2" title="创建模型服务" icon={<Layers3 className="fleet:size-5" />} onBack={working ? undefined : () => onBack(execution?.preview.targetId ?? site?.targetId)} />
-    {!canCreate ? <div className="fleet:p-4"><ErrorNotice>当前账号没有创建模型服务的权限。</ErrorNotice></div>
-      : !actor.username ? <div className="fleet:p-4"><ErrorNotice>未能确认登录账号，请重新登录 Console。</ErrorNotice></div>
-      : saved.error ? <div className="fleet:p-4"><ErrorNotice>{saved.error}</ErrorNotice></div>
-      : execution ? <>
-        {(loadError || contextError || context && !context.allowDeploy) && <div className="fleet:mx-auto fleet:w-full fleet:max-w-5xl fleet:px-4 fleet:pt-4"><ErrorNotice onRetry={loadError ? () => setReload((value) => value + 1) : undefined}>{loadError || contextError || "当前站点已禁用部署。"}</ErrorNotice></div>}
-        <ExecutionProgress execution={execution} running={working} reading={reading} canRun={canRun} persistenceError={persistenceError} onBack={() => onBack(execution.preview.targetId)} onRetry={() => void run(execution, !!execution.recovery)} onRestart={() => void restart()} />
-      </>
-      : reading ? <Spinner size="lg" className="fleet:size-12 fleet:shrink-0" wrapperClassName="fleet:min-h-0 fleet:flex-1 fleet:gap-4 fleet:p-5 fleet:text-center" text="正在读取站点配置…" />
-      : loadError || !site?.allowDeploy ? <div className="fleet:p-4"><ErrorNotice onRetry={() => setReload((value) => value + 1)}>
-        {loadError || "当前站点未开放推理部署。"}
-      </ErrorNotice></div>
-      : <form className="fleet-creation-form fleet:flex fleet:min-h-0 fleet:w-full fleet:flex-1 fleet:flex-col" noValidate onSubmit={(event) => void submit(event)}>
-        <div className={`fleet:w-full fleet:flex-1 fleet:p-4 ${fillStep ? "fleet:flex fleet:min-h-0 fleet:flex-col fleet:gap-3" : step === 2 ? "fleet:mx-auto fleet:flex fleet:max-w-[1440px] fleet:flex-col fleet:gap-5 fleet:lg:p-6" : "fleet:space-y-3"}`}>
-        <Stepper step={step} model={targetModel} rows={rows} onChange={(next) => { if (!working) goTo(next); }} />
-        <div className={fillStep ? "fleet:relative fleet:min-h-0 fleet:flex-1" : undefined}>
-        <section ref={modelScrollArea} className={`fleet:min-w-0 ${panelLayout} ${step !== 2 ? "fleet:rounded-lg fleet:border fleet:border-border fleet:bg-card fleet:p-3" : ""} ${fillStep ? "fleet:h-full fleet:overflow-y-auto" : ""} ${step === 0 && !loadingModels ? "fleet:pb-14" : ""}`}>
-          <h2 ref={heading} tabIndex={-1} className={step === 1 ? "fleet:shrink-0 fleet:text-base fleet:font-semibold fleet:outline-none" : "fleet:sr-only"}>{steps[step]}</h2>
-          <fieldset disabled={working} className={`fleet:min-w-0 ${loadingStep ? "fleet:flex fleet:min-h-0 fleet:flex-1 fleet:flex-col" : "fleet:space-y-4"}`}>
-            {step === 0 && <ModelPicker catalogs={site.catalogs} catalog={catalog} models={models} error={catalogMessage} selected={selected}
-              onCatalogChange={(name) => { setCatalog(name); setCatalogError(undefined); }}
-              onRetry={() => { setCatalogError(undefined); setCatalogReload((value) => value + 1); }}
-              onSelect={chooseModel} navigationRef={modelPicker} />}
-            {step === 1 && <>
-              {inventoryError ? <ErrorNotice onRetry={() => {
-                setInventoryError("");
-                setInventoryReload((value) => value + 1);
-              }}>{inventoryError}</ErrorNotice>
-                : data && targetModel && selectedApi ? <ResourcePicker api={selectedApi} data={data} model={targetModel} groups={groups} rows={rows} onChange={editGroup} onVersion={selectVersion} onRefresh={() => {
-                  setInventory(undefined);
-                  setPreview(undefined);
-                  setProblem("");
-                }} />
-                : <Spinner text="正在读取 GPU 资源…" wrapperClassName={stepLoadingClassName} />}
-            </>}
-          {step === 2 && <>
-            <DeploymentReview model={targetModel} site={site} fields={fields} onFieldChange={setField}
-              showMoreConfig={showMoreConfig} onMoreConfigChange={setShowMoreConfig} defaultPaths={defaultPaths}
-              onEditModel={() => goTo(0)}>
-              <DeploymentPreview preview={preview} rows={rows} model={targetModel} loading={previewing} error={previewError}
-                onRetry={() => setPreviewReload((value) => value + 1)} onEditResources={() => goTo(1)} onSave={saveMemberYaml} />
-            </DeploymentReview>
-          </>}
-          </fieldset>
-          {(problem || persistenceError) && <ErrorNotice>{problem || persistenceError}</ErrorNotice>}
-        </section>
-        {step === 0 && !loadingModels && <Button type="button" variant="outline" size="icon" title="回到顶部" aria-label="回到顶部"
-          className="fleet:absolute fleet:right-4 fleet:bottom-3 fleet:rounded-full fleet:shadow-sm"
-          onClick={() => modelScrollArea.current?.scrollTo({ top: 0, behavior: "smooth" })}>
-          <ArrowUpToLine aria-hidden className="fleet:size-4" />
-        </Button>}
+  return <Sheet
+    open
+    onOpenChange={(next) => { if (!next && !working) onBack(backTarget); }}
+    dirty={touched && !working && execution?.phase !== "complete"}
+    onDiscard={() => onBack(backTarget)}
+  >
+    <SheetContent side="right" size="full" showCloseButton={!working} className="fleet-wizard-sheet fleet:gap-0 fleet:p-0">
+      <header className="fleet-wizard-header">
+        <div className="fleet-wizard-header-title">
+          <SheetTitle className="fleet:truncate fleet:text-lg fleet:font-semibold">创建模型服务</SheetTitle>
+          <SheetDescription className="fleet:sr-only">选择模型、部署配方并创建模型服务</SheetDescription>
         </div>
+        <div className="fleet-wizard-header-actions">
+          {site?.clusterName && <Badge variant="outline">集群：{site.clusterName}</Badge>}
         </div>
-        <footer className="fleet:sticky fleet:bottom-0 fleet:z-10 fleet:m-0 fleet:flex fleet:shrink-0 fleet:flex-wrap fleet:items-center fleet:justify-between fleet:gap-2 fleet:border-t fleet:border-border fleet:bg-card fleet:p-3 fleet:shadow-sm">
-          {step === 0 ? <div className="fleet:flex fleet:min-w-0 fleet:flex-1 fleet:items-center fleet:gap-1 fleet:text-sm">
-            <span aria-live="polite" className="fleet:truncate" title={selected?.label}>
-              <span className="fleet:text-muted-foreground">已选中：</span>{selected?.label ?? "未选择模型"}
-            </span>
-            <Button type="button" variant="ghost" size="icon-sm" title="定位已选模型" aria-label="定位已选模型" disabled={!selected || working}
-              onClick={() => modelPicker.current?.locateSelected()}><Pin aria-hidden className="fleet:size-4" /></Button>
-          </div> : <Button type="button" variant="outline" disabled={working} onClick={() => goTo((step - 1) as Step)}>上一步</Button>}
-          {step === 2 && <p role="status" className="fleet:min-w-0 fleet:flex-1 fleet:text-xs fleet:leading-5 fleet:text-muted-foreground">{preview ? `已生成 ${preview.members.length} 个成员的部署预览，可确认创建。` : previewError ? "请处理预览中的问题后继续。" : "预览就绪后即可确认创建。"}</p>}
-          <div className="fleet:ml-auto fleet:flex fleet:items-center fleet:gap-2">
-          {step === 0 && <Button type="button" variant="outline" disabled={working} onClick={() => onBack(site?.targetId)}>取消</Button>}
-          <Button type="submit" disabled={working || resolvingVersion || (step === 0 && !selected) || (step === 1 && (!rows.length || rows.some(({ range }) => range.error))) || (step === 2 && (previewing || !preview))}>
-            {working ? <><Spinner className="fleet:size-4" />正在处理…</> : <>{nextLabel}{step < 2 && <ArrowRight aria-hidden className="fleet:size-4" />}</>}
-          </Button>
+      </header>
+      {!canCreate ? <div className="fleet-wizard-body"><ErrorNotice>当前账号没有创建模型服务的权限。</ErrorNotice></div>
+        : !actor.username ? <div className="fleet-wizard-body"><ErrorNotice>未能确认登录账号，请重新登录 Console。</ErrorNotice></div>
+        : saved.error ? <div className="fleet-wizard-body"><ErrorNotice>{saved.error}</ErrorNotice></div>
+        : execution ? <div className="fleet-wizard-body">
+          {(loadError || contextError || context && !context.allowDeploy) && <div className="fleet:mx-auto fleet:w-full fleet:max-w-5xl fleet:pb-4"><ErrorNotice onRetry={loadError ? () => setReload((value) => value + 1) : undefined}>{loadError || contextError || "当前站点已禁用部署。"}</ErrorNotice></div>}
+          <ExecutionProgress execution={execution} running={working} reading={reading} canRun={canRun} persistenceError={persistenceError} onBack={() => onBack(execution.preview.targetId)} onRetry={() => void run(execution, !!execution.recovery)} onRestart={() => void restart()} />
+        </div>
+        : reading ? <div className="fleet-wizard-body" data-fill="true"><Spinner size="lg" className="fleet:size-12 fleet:shrink-0" wrapperClassName="fleet:min-h-0 fleet:flex-1 fleet:gap-4 fleet:p-5 fleet:text-center" text="正在读取站点配置…" /></div>
+        : loadError || !site?.allowDeploy ? <div className="fleet-wizard-body"><ErrorNotice onRetry={() => setReload((value) => value + 1)}>
+          {loadError || "当前站点未开放推理部署。"}
+        </ErrorNotice></div>
+        : <form className="fleet-creation-form fleet:flex fleet:min-h-0 fleet:w-full fleet:flex-1 fleet:flex-col" noValidate onSubmit={(event) => void submit(event)}>
+          <Stepper step={step} model={targetModel} rows={rows} onChange={(next) => { if (!working) goTo(next); }} />
+          <div className="fleet-wizard-body" data-fill={fillStep || undefined}>
+            <section className={`fleet:mx-auto fleet:w-full fleet:max-w-[1440px] fleet:min-w-0 ${fillStep ? "fleet:flex fleet:min-h-0 fleet:flex-1 fleet:flex-col fleet:gap-4" : "fleet:space-y-4"}`}>
+              <h2 ref={heading} tabIndex={-1} className="fleet:sr-only">{steps[step]}</h2>
+              <fieldset disabled={working} className={`fleet:min-w-0 ${fillStep || loadingStep ? "fleet:flex fleet:min-h-0 fleet:flex-1 fleet:flex-col" : "fleet:space-y-4"}`}>
+                {step === 0 && <ModelPicker catalogs={site.catalogs} catalog={catalog} models={models} error={catalogMessage} selected={selected}
+                  onCatalogChange={(name) => { setCatalog(name); setCatalogError(undefined); }}
+                  onRetry={() => { setCatalogError(undefined); setCatalogReload((value) => value + 1); }}
+                  onSelect={(model) => chooseModel(model, true)} navigationRef={modelPicker} />}
+                {step === 1 && <>
+                  {inventoryError ? <ErrorNotice onRetry={() => {
+                    setInventoryError("");
+                    setInventoryReload((value) => value + 1);
+                  }}>{inventoryError}</ErrorNotice>
+                    : data && targetModel && selectedApi ? <ResourcePicker api={selectedApi} data={data} model={targetModel} groups={groups} rows={rows} onChange={editGroup} onVersion={selectVersion} onRefresh={() => {
+                      setInventory(undefined);
+                      setPreview(undefined);
+                      setProblem("");
+                    }} />
+                    : <Spinner text="正在读取 GPU 资源…" wrapperClassName={stepLoadingClassName} />}
+                </>}
+                {step === 2 && (
+                  <DeploymentReview model={targetModel} site={site} rows={rows} fields={fields} onFieldChange={setField}
+                    showMoreConfig={showMoreConfig} onMoreConfigChange={setShowMoreConfig} defaultPaths={defaultPaths}
+                    previewReady={!!preview} previewLoading={previewing} previewError={previewError}
+                    onEditModel={() => goTo(0)}>
+                    <DeploymentPreview preview={preview} rows={rows} model={targetModel} loading={previewing} error={previewError}
+                      onRetry={() => setPreviewReload((value) => value + 1)} onEditResources={() => goTo(1)} onSave={saveMemberYaml} />
+                  </DeploymentReview>
+                )}
+              </fieldset>
+              {(problem || persistenceError) && <ErrorNotice>{problem || persistenceError}</ErrorNotice>}
+            </section>
           </div>
-        </footer>
-      </form>}
-  </div>;
+          <footer className="fleet-wizard-footer">
+            <div className="fleet:flex fleet:min-w-0 fleet:flex-1 fleet:items-center fleet:gap-3">
+              <SheetCancelButton disabled={working}>取消</SheetCancelButton>
+              {step === 0 && (
+                <div className="fleet:flex fleet:min-w-0 fleet:items-center fleet:gap-1 fleet:text-xs fleet:text-muted-foreground">
+                  <span aria-live="polite" className="fleet:truncate" title={selected?.label}>
+                    已选模型：<strong className="fleet:font-medium fleet:text-foreground">{selected?.label ?? "未选择"}</strong>
+                  </span>
+                  <Button type="button" variant="ghost" size="icon-sm" title="定位已选模型" aria-label="定位已选模型" disabled={!selected || working}
+                    onClick={() => modelPicker.current?.locateSelected()}><Pin aria-hidden className="fleet:size-3.5" /></Button>
+                </div>
+              )}
+              {step === 1 && (
+                <p role="status" className="fleet:min-w-0 fleet:truncate fleet:text-xs fleet:text-muted-foreground">
+                  {rows.length > 0 ? <>已选 <strong className="fleet:font-medium fleet:text-foreground fleet:tabular-nums">{rows.length}</strong> 种显卡 · 共 <strong className="fleet:font-medium fleet:text-foreground fleet:tabular-nums">{countRange(selectedMinCards, selectedMaxCards)}</strong> 卡</> : "请选择至少一个可用 GPU 资源组"}
+                </p>
+              )}
+              {step === 2 && (
+                <p role="status" className="fleet:min-w-0 fleet:truncate fleet:text-xs fleet:text-muted-foreground">
+                  {preview ? `已生成 ${preview.members.length} 个成员的部署预览，可确认创建。` : previewError ? "请处理预览中的问题后继续。" : "预览就绪后即可确认创建。"}
+                </p>
+              )}
+            </div>
+            <div className="fleet-wizard-footer-group">
+              {step > 0 && (
+                <Button type="button" variant="outline" disabled={working} onClick={() => goTo((step - 1) as Step)}>
+                  <ChevronLeft aria-hidden className="fleet:size-4" />
+                  上一步
+                </Button>
+              )}
+              <Button type="submit" disabled={working || resolvingVersion || (step === 0 && !selected) || (step === 1 && (!rows.length || rows.some(({ range }) => range.error))) || (step === 2 && (previewing || !preview))}>
+                {working ? <><Spinner className="fleet:size-4" />正在处理…</> : step < 2 ? <>下一步<ChevronRight aria-hidden className="fleet:size-4" /></> : "创建模型服务"}
+              </Button>
+            </div>
+          </footer>
+        </form>}
+    </SheetContent>
+  </Sheet>;
 }
