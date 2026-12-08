@@ -66,7 +66,6 @@ metadata:
   name: {{ $name }}
 data:
   fleetd.yaml: |
-    consoleURL: {{ printf "http://%s.%s.svc:%d" .Values.console.serviceName (include "fleetd.consoleNamespace" .) (int .Values.console.servicePort) | quote }}
     consoleNamespace: {{ include "fleetd.consoleNamespace" . | quote }}
     operations:
       namespace: {{ include "fleetd.operationsNamespace" . | quote }}

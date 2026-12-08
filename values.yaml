@@ -13,8 +13,6 @@ resources:
 
 console:
   namespace: ""
-  serviceName: console-console
-  servicePort: 8080
   podLabels:
     app.kubernetes.io/name: console
     app.kubernetes.io/instance: console

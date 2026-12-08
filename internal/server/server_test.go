@@ -24,6 +24,7 @@ type fleetTestHandler struct {
 }
 
 func newTestServer(cfg *config.Config) *Server {
+	cfg.TrustConsoleProxy = true
 	s := New(cfg, nil, slog.Default())
 	s.checkAccess = func(r *http.Request, verb, resource, name string) (bool, error) {
 		user := identityFrom(r.Context()).Name

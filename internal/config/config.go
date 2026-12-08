@@ -13,13 +13,14 @@ import (
 )
 
 type Config struct {
-	ConsoleNamespace string           `yaml:"consoleNamespace"`
-	ConsoleURL       string           `yaml:"consoleURL"`
-	Cluster          Cluster          `yaml:"cluster"`
-	InferenceFleets  *InferenceFleets `yaml:"inferenceFleets"`
-	Backends         []Backend        `yaml:"backends"`
-	Operations       Operations       `yaml:"operations"`
-	file             string
+	ConsoleNamespace  string           `yaml:"consoleNamespace"`
+	ConsoleURL        string           `yaml:"consoleURL"` // Accepted for older configuration files.
+	TrustConsoleProxy bool             `yaml:"trustConsoleProxy"`
+	Cluster           Cluster          `yaml:"cluster"`
+	InferenceFleets   *InferenceFleets `yaml:"inferenceFleets"`
+	Backends          []Backend        `yaml:"backends"`
+	Operations        Operations       `yaml:"operations"`
+	file              string
 }
 
 type Cluster struct {
@@ -64,16 +65,13 @@ func Load(path string) (*Config, error) {
 func (c *Config) origin() string { return c.file }
 
 func (c *Config) Validate() error {
-	if !validURL(c.ConsoleURL, true) {
-		return fmt.Errorf("%s: consoleURL must be an HTTP(S) origin", c.origin())
-	}
 	if c.InferenceFleets == nil {
 		return fmt.Errorf("%s: inferenceFleets is required", c.origin())
 	}
 	seen := make(map[string]bool, len(c.Backends))
 	for _, backend := range c.Backends {
 		if backend.Name == "inference-fleets" || len(validation.IsDNS1123Label(backend.Name)) != 0 || seen[backend.Name] ||
-			!validURL(backend.URL, false) || !strings.HasPrefix(backend.Prefix, "/api/") {
+			!validURL(backend.URL) || !strings.HasPrefix(backend.Prefix, "/api/") {
 			return fmt.Errorf("%s: invalid or duplicate Swiss backend %q", c.origin(), backend.Name)
 		}
 		seen[backend.Name] = true
@@ -87,11 +85,10 @@ func (c *Config) Validate() error {
 	return c.validateFleetTargets()
 }
 
-func validURL(raw string, origin bool) bool {
+func validURL(raw string) bool {
 	u, err := url.Parse(raw)
 	return err == nil && (u.Scheme == "http" || u.Scheme == "https") && u.Hostname() != "" &&
-		u.User == nil && u.RawQuery == "" && !u.ForceQuery && u.Fragment == "" &&
-		(!origin || u.Path == "" || u.Path == "/")
+		u.User == nil && u.RawQuery == "" && !u.ForceQuery && u.Fragment == ""
 }
 
 type InferenceFleets struct {

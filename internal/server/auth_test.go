@@ -1,49 +1,70 @@
 package server
 
 import (
-	"encoding/json"
+	"errors"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/runtime/schema"
+	dynamicfake "k8s.io/client-go/dynamic/fake"
+	k8stesting "k8s.io/client-go/testing"
 
 	"github.com/modelsphere/console-inference-fleets/internal/cluster"
+	"github.com/modelsphere/console-inference-fleets/internal/config"
 )
 
-func TestFleetCreationUsesConsoleSessionAndPersistsCreator(t *testing.T) {
-	console := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != http.MethodPost || r.URL.Path != "/api/iam/self-access-review" || r.Header.Get("Authorization") != "Bearer builder-session" {
-			w.WriteHeader(http.StatusUnauthorized)
-			return
-		}
-		var review accessReview
-		if err := json.NewDecoder(r.Body).Decode(&review); err != nil {
-			t.Error(err)
-			w.WriteHeader(http.StatusBadRequest)
-			return
-		}
-		allowed := review == (accessReview{Verb: "create", Resource: "modelfleets"}) ||
-			review == (accessReview{Verb: "get", Resource: "backends", Name: "swiss"})
-		writeJSON(w, http.StatusOK, map[string]any{"username": "builder", "allowed": allowed})
-	}))
-	defer console.Close()
-	s, dyn := fleetCreateTestServer(t, nil)
-	s.checkAccess = consoleAccessReviewer(console.URL)
+func TestFleetCreationUsesTrustedProxyAndPlatformIAM(t *testing.T) {
+	role := iamTestObject("IAMRole", "builder", "platform", "global", map[string]any{
+		"rules": []any{
+			map[string]any{"apiGroups": []any{iamGroup}, "resources": []any{"modelfleets"}, "verbs": []any{"create"}},
+			map[string]any{"apiGroups": []any{iamGroup}, "resources": []any{"modelfleets"}, "resourceNames": []any{"qwen-dual"}, "verbs": []any{"get"}},
+			map[string]any{"apiGroups": []any{iamGroup}, "resources": []any{"backends"}, "resourceNames": []any{"swiss"}, "verbs": []any{"get"}},
+		},
+	})
+	binding := func(name, scope, scopeValue, subjectKind, subjectName string) *unstructured.Unstructured {
+		return iamTestObject("IAMRoleBinding", name, scope, scopeValue, map[string]any{
+			"subjects": []any{map[string]any{"kind": subjectKind, "name": subjectName}},
+			"roleRef":  map[string]any{"kind": "IAMRole", "name": "builder"},
+		})
+	}
+	other := fleetTestObject("other")
+	if err := unstructured.SetNestedField(other.Object, "other-model", "spec", "modelName"); err != nil {
+		t.Fatal(err)
+	}
+	dyn := dynamicfake.NewSimpleDynamicClientWithCustomListKinds(runtime.NewScheme(), map[schema.GroupVersionResource]string{
+		cluster.ModelFleetsGVR: "ModelFleetList", iamRoleBindings: "IAMRoleBindingList", iamRoles: "IAMRoleList",
+	}, role, other,
+		binding("builder-group", "platform", "global", "Group", "fleet-builders"),
+		binding("namespace-admin", "namespace", fleetTestNamespace, "User", "namespace-admin"))
+	swiss := fleetSwissFixture(t, nil)
+	cfg := &config.Config{
+		TrustConsoleProxy: true,
+		InferenceFleets: &config.InferenceFleets{
+			Namespace: fleetTestNamespace, SwissBackend: "swiss",
+			Gateway: config.FleetGateway{Namespace: "higress-system", AuthConsumers: []string{"ops"}, UpstreamAuthSecretRef: "llm-route/keys:keys"},
+		},
+		Backends: []config.Backend{{Name: "swiss", Prefix: "/api/deploy", URL: swiss.URL + "/api"}},
+	}
+	s := New(cfg, cluster.NewKubeFrom(dyn), slog.Default())
 	h := s.Handler()
 	for _, test := range []struct {
-		user, token string
+		user, group string
 		want        int
 	}{
-		{"", "builder-session", http.StatusUnauthorized},
-		{"admin", "builder-session", http.StatusUnauthorized},
-		{"builder", "bad-session", http.StatusUnauthorized},
-		{"builder", "builder-session", http.StatusCreated},
+		{"", "fleet-builders", http.StatusUnauthorized},
+		{"namespace-admin", "", http.StatusForbidden},
+		{"builder", "", http.StatusForbidden},
+		{"constructor", "fleet-builders", http.StatusCreated},
 	} {
 		request := httptest.NewRequest(http.MethodPost, "/api/inference-fleets/", strings.NewReader(fleetTestRequest()))
 		request.Header.Set("X-Remote-User", test.user)
-		request.Header.Set("Authorization", "Bearer "+test.token)
+		request.Header.Set("X-Remote-Group", test.group)
 		response := httptest.NewRecorder()
 		h.ServeHTTP(response, request)
 		if response.Code != test.want {
@@ -54,8 +75,24 @@ func TestFleetCreationUsesConsoleSessionAndPersistsCreator(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := fleet.GetAnnotations()[fleetCreatorAnnotation]; got != "builder" {
-		t.Fatalf("created-by = %q, want builder", got)
+	if got := fleet.GetAnnotations()[fleetCreatorAnnotation]; got != "constructor" {
+		t.Fatalf("created-by = %q, want constructor", got)
+	}
+	for _, test := range []struct {
+		name string
+		want int
+	}{
+		{"qwen-dual", http.StatusOK},
+		{"other", http.StatusForbidden},
+	} {
+		request := httptest.NewRequest(http.MethodGet, "/api/inference-fleets/llm-route/"+test.name, nil)
+		request.Header.Set("X-Remote-User", "constructor")
+		request.Header.Set("X-Remote-Group", "fleet-builders")
+		response := httptest.NewRecorder()
+		h.ServeHTTP(response, request)
+		if response.Code != test.want {
+			t.Fatalf("Fleet %q: status %d, want %d: %s", test.name, response.Code, test.want, response.Body)
+		}
 	}
 	for _, path := range []string{"shutdown", "startup", "withdraw", "deletion"} {
 		response := do(h, http.MethodPost, "/api/inference-fleets/llm-route/qwen-dual/"+path, "builder", "{}")
@@ -63,4 +100,34 @@ func TestFleetCreationUsesConsoleSessionAndPersistsCreator(t *testing.T) {
 			t.Fatalf("legacy POST %s returned %d, want 405", path, response.Code)
 		}
 	}
+	dyn.PrependReactor("list", "iamrolebindings", func(k8stesting.Action) (bool, runtime.Object, error) {
+		return true, nil, errors.New("IAM unavailable")
+	})
+	fleetTestError(t, do(h, http.MethodGet, "/api/inference-fleets/", "constructor", ""), http.StatusBadGateway, "AuthorizationUnavailable")
+}
+
+func TestFleetRejectsIdentityHeadersUnlessProxyTrustIsEnabled(t *testing.T) {
+	for _, trusted := range []bool{false, true} {
+		s := New(&config.Config{TrustConsoleProxy: trusted}, nil, slog.Default())
+		request := httptest.NewRequest(http.MethodGet, "/api/inference-fleets/", nil)
+		request.Header.Add("X-Remote-User", "alice")
+		if trusted {
+			request.Header.Add("X-Remote-User", "bob")
+		}
+		request.Header.Set("X-Remote-Group", "system:masters")
+		response := httptest.NewRecorder()
+		s.Handler().ServeHTTP(response, request)
+		fleetTestError(t, response, http.StatusUnauthorized, "Unauthenticated")
+	}
+}
+
+func iamTestObject(kind, name, scope, scopeValue string, spec map[string]any) *unstructured.Unstructured {
+	return &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": iamGroup + "/v1alpha1",
+		"kind":       kind,
+		"metadata": map[string]any{
+			"name": name, "labels": map[string]any{platformScopeLabel: scope, platformValueLabel: scopeValue},
+		},
+		"spec": spec,
+	}}
 }

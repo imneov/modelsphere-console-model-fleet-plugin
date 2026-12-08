@@ -11,7 +11,6 @@ func TestFleetChartProxyAndNetworkPolicy(t *testing.T) {
 	objects := renderFleetChart(t, `
 console:
   namespace: console-system
-  serviceName: site-console
   podLabels:
     app.kubernetes.io/instance: site
 operations:
@@ -68,7 +67,7 @@ consumed:
 				continue
 			}
 			cfg := loadRenderedConfig(t, object)
-			if cfg.ConsoleURL != "http://site-console.console-system.svc:8080" ||
+			if !cfg.TrustConsoleProxy || cfg.ConsoleURL != "" ||
 				cfg.Operations.Namespace != "old-console" || cfg.Operations.Owner != "old-console-console" {
 				t.Fatalf("unexpected Fleet configuration: %+v", cfg)
 			}
@@ -83,6 +82,28 @@ consumed:
 			ns, _, _ := unstructured.NestedString(object, "metadata", "namespace")
 			if ns != "old-console" {
 				t.Fatalf("worker permissions are in %q, want old-console", ns)
+			}
+		case "ClusterRole", "ClusterRoleBinding":
+			name, _, _ := unstructured.NestedString(object, "metadata", "name")
+			if name != "console-fleetd-modelsphere-iam-read" {
+				continue
+			}
+			if kind == "ClusterRole" {
+				rules, _, _ := unstructured.NestedSlice(object, "rules")
+				want := []any{
+					map[string]any{"apiGroups": []any{"iam.theriseunion.io"}, "resources": []any{"iamrolebindings"}, "verbs": []any{"list"}},
+					map[string]any{"apiGroups": []any{"iam.theriseunion.io"}, "resources": []any{"iamroles"}, "verbs": []any{"get"}},
+				}
+				if !reflect.DeepEqual(rules, want) {
+					t.Fatalf("unexpected Fleet IAM read rules: %v", rules)
+				}
+			} else {
+				subjects, _, _ := unstructured.NestedSlice(object, "subjects")
+				want := []any{map[string]any{"kind": "ServiceAccount", "name": "console-fleetd", "namespace": "modelsphere"}}
+				ref, _, _ := unstructured.NestedString(object, "roleRef", "name")
+				if !reflect.DeepEqual(subjects, want) || ref != name {
+					t.Fatalf("unexpected Fleet IAM read binding: %v", object)
+				}
 			}
 		case "IAMRole":
 			name, _, _ := unstructured.NestedString(object, "metadata", "name")
@@ -105,7 +126,7 @@ consumed:
 	if len(roleVerbs) != 0 {
 		t.Errorf("missing Fleet IAM roles: %v", roleVerbs)
 	}
-	for _, kind := range []string{"NetworkPolicy", "ReverseProxy", "ConfigMap", "RoleBinding"} {
+	for _, kind := range []string{"NetworkPolicy", "ReverseProxy", "ConfigMap", "RoleBinding", "ClusterRole", "ClusterRoleBinding"} {
 		if !found[kind] {
 			t.Errorf("missing %s", kind)
 		}
