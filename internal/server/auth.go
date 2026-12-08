@@ -126,7 +126,7 @@ func platformAccess(r *http.Request, verb, resource, name string) (bool, error) 
 	return slices.ContainsFunc(rules, func(rule rbacv1.PolicyRule) bool {
 		return allows(rule.Verbs, verb) && allows(rule.APIGroups, iamGroup) &&
 			allows(rule.Resources, resource) &&
-			(name == "" || len(rule.ResourceNames) == 0 || slices.Contains(rule.ResourceNames, name))
+			(len(rule.ResourceNames) == 0 || name != "" && slices.Contains(rule.ResourceNames, name))
 	}), nil
 }
 

@@ -23,7 +23,7 @@ func TestFleetCreationUsesTrustedProxyAndPlatformIAM(t *testing.T) {
 	role := iamTestObject("IAMRole", "builder", "platform", "global", map[string]any{
 		"rules": []any{
 			map[string]any{"apiGroups": []any{iamGroup}, "resources": []any{"modelfleets"}, "verbs": []any{"create"}},
-			map[string]any{"apiGroups": []any{iamGroup}, "resources": []any{"modelfleets"}, "resourceNames": []any{"qwen-dual"}, "verbs": []any{"get"}},
+			map[string]any{"apiGroups": []any{iamGroup}, "resources": []any{"modelfleets"}, "resourceNames": []any{"qwen-dual"}, "verbs": []any{"get", "list"}},
 			map[string]any{"apiGroups": []any{iamGroup}, "resources": []any{"backends"}, "resourceNames": []any{"swiss"}, "verbs": []any{"get"}},
 		},
 	})
@@ -79,19 +79,21 @@ func TestFleetCreationUsesTrustedProxyAndPlatformIAM(t *testing.T) {
 		t.Fatalf("created-by = %q, want constructor", got)
 	}
 	for _, test := range []struct {
-		name string
+		path string
 		want int
 	}{
-		{"qwen-dual", http.StatusOK},
-		{"other", http.StatusForbidden},
+		{"/api/inference-fleets/llm-route/qwen-dual", http.StatusOK},
+		{"/api/inference-fleets/llm-route/other", http.StatusForbidden},
+		{"/api/inference-fleets", http.StatusForbidden},
+		{"/api/inference-fleets/", http.StatusForbidden},
 	} {
-		request := httptest.NewRequest(http.MethodGet, "/api/inference-fleets/llm-route/"+test.name, nil)
+		request := httptest.NewRequest(http.MethodGet, test.path, nil)
 		request.Header.Set("X-Remote-User", "constructor")
 		request.Header.Set("X-Remote-Group", "fleet-builders")
 		response := httptest.NewRecorder()
 		h.ServeHTTP(response, request)
 		if response.Code != test.want {
-			t.Fatalf("Fleet %q: status %d, want %d: %s", test.name, response.Code, test.want, response.Body)
+			t.Fatalf("GET %s: status %d, want %d: %s", test.path, response.Code, test.want, response.Body)
 		}
 	}
 	for _, path := range []string{"shutdown", "startup", "withdraw", "deletion"} {
