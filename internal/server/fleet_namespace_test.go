@@ -37,21 +37,22 @@ func TestFleetNamespacePrepareAndCapture(t *testing.T) {
 		obj.SetResourceVersion("7")
 		return false, nil, nil
 	})
-	h := testHandler(srv)
+	h := srv.Handler()
 	token := "admin"
 	req := `{"name":"qwen-dual","operationId":"operation-1"}`
-	path := "/api/inference-fleets/prepare-namespace"
-	namespace := func(body string) fleetNamespaceResult {
+	path := fleetOAPIPrefix + "/model-fleet-namespace-preparations"
+	namespace := func(path string) {
 		t.Helper()
-		r := do(h, "POST", path, token, body)
+		r := do(h, "POST", path, token, req)
 		var result fleetNamespaceResult
 		if r.Code != 200 || json.Unmarshal(r.Body.Bytes(), &result) != nil || result.Namespace != "qwen-dual" || result.ManagedNamespaceUID != "managed-ns" {
 			t.Fatalf("prepare: %v %s", r.Code, r.Body)
 		}
-		return result
 	}
-	namespace(req)
-	namespace(req)
+	namespace(path)
+	namespace(fleetOAPIPrefix + "/modelfleet-namespace-preparations")
+	namespace(fleetOAPIPrefix + "/modelfleetnamespacepreparations")
+	namespace("/api/inference-fleets/prepare-namespace")
 	fleetTestError(t, do(h, "POST", path, token, strings.Replace(req, "operation-1", "second", 1)), 409, "NamespaceConflict")
 	fleetTestError(t, do(h, "POST", path, token, strings.Replace(req, "qwen-dual", "llm-route", 1)), 400, "InvalidRequest")
 	// Namespace receipts from another operation cannot authorize namespace cleanup.
@@ -261,7 +262,7 @@ func TestFleetServiceNameValidationAtEveryEntry(t *testing.T) {
 					input["members"] = []fleetMemberInput{{Name: "member-01", Namespace: "models", Release: "qwen-01"}}
 				}
 				body, _ := json.Marshal(input)
-				fleetTestError(t, do(testHandler(srv), "POST", "/api/inference-fleets/"+endpoint, "admin", string(body)), 400, "InvalidRequest")
+				fleetTestError(t, do(srv.Handler(), "POST", "/api/inference-fleets/"+endpoint, "admin", string(body)), 400, "InvalidRequest")
 				if len(dyn.Actions()) != 0 {
 					t.Fatal("invalid name accessed Kubernetes")
 				}
@@ -271,7 +272,7 @@ func TestFleetServiceNameValidationAtEveryEntry(t *testing.T) {
 	for _, name := range []string{"a", "qwen-chat", strings.Repeat("a", 50)} {
 		srv, dyn := fleetTestServer(t, nil)
 		body, _ := json.Marshal(map[string]string{"name": name})
-		r := do(testHandler(srv), "POST", "/api/inference-fleets/validate-name", "admin", string(body))
+		r := do(srv.Handler(), "POST", "/api/inference-fleets/validate-name", "admin", string(body))
 		if r.Code != 200 {
 			t.Fatalf("valid name %q: %d %s", name, r.Code, r.Body)
 		}
@@ -310,7 +311,7 @@ func TestFleetNameAvailabilityConflicts(t *testing.T) {
 				if endpoint == "prepare-namespace" {
 					body = `{"name":"qwen-dual","operationId":"op"}`
 				}
-				fleetTestError(t, do(testHandler(srv), "POST", "/api/inference-fleets/"+endpoint, "admin", body), 409, code)
+				fleetTestError(t, do(srv.Handler(), "POST", "/api/inference-fleets/"+endpoint, "admin", body), 409, code)
 				for _, action := range dyn.Actions() {
 					if action.GetVerb() != "list" && action.GetVerb() != "get" {
 						t.Fatal("conflict wrote resources")

@@ -230,6 +230,34 @@ function advanceShutdown(state: MockState, fleet: Fleet) {
   return true;
 }
 
+const fleetPath = "/api/inference-fleets";
+const fleetOAPIPrefix = "/oapis/inference-fleets.modelsphere.dev/v1alpha1";
+const legacyDiscoveryPath = `${fleetPath}/targets`;
+const discoveryPath = `${fleetOAPIPrefix}/fleet-targets`;
+const fleetResources = ["model-fleets", "modelfleets"];
+
+function mockPathParts(path: string) {
+  const parts = path.split("/").slice(1).map(decodeURIComponent);
+  if (!path.startsWith(`${fleetOAPIPrefix}/`)) return parts;
+  const [, , , resource, namespace, namespaceResource, name, ...subresources] = parts;
+  const fleet = ["api", "inference-fleets"];
+  if (parts.length === 4) {
+    switch (resource) {
+      case "model-fleets":
+      case "modelfleets": return fleet;
+      case "model-fleet-name-checks":
+      case "modelfleetnamechecks": return [...fleet, "validate-name"];
+      case "model-fleet-namespace-preparations":
+      case "modelfleet-namespace-preparations":
+      case "modelfleetnamespacepreparations": return [...fleet, "prepare-namespace"];
+    }
+  }
+  if (resource === "namespaces" && namespace && fleetResources.includes(namespaceResource) && name) {
+    return [...fleet, namespace, name, ...subresources];
+  }
+  return parts;
+}
+
 export function mockTransport(
   read: () => MockState, save: (state: MockState) => void,
   options: { readOnly?: boolean; delay?: number; sessionExpired?: boolean; swissDenied?: boolean; swissReadOnly?: boolean; site?: MockSite } = {},
@@ -241,7 +269,7 @@ export function mockTransport(
     init?.signal?.throwIfAborted();
     const state = read();
     const url = new URL(path, "http://localhost");
-    const parts = url.pathname.split("/").slice(1).map(decodeURIComponent);
+    const parts = mockPathParts(url.pathname);
     const body = typeof init?.body === "string" ? JSON.parse(init.body) : undefined;
     const method = init?.method ?? "GET";
     if (parts[0] === "api" && options.sessionExpired) return error(401, "Login required");
@@ -249,7 +277,7 @@ export function mockTransport(
     if (parts[0] === "api" && parts[1] === "inference-fleets") {
       const collection = parts.length === 2 || (parts.length === 3 && parts[2] === "");
       if (parts.length === 3 && ["validate-name", "prepare-namespace"].includes(parts[2]) && method === "POST") {
-        if (options.readOnly || options.swissDenied || options.swissReadOnly) return error(403, "没有创建成员部署的权限", "Forbidden");
+        if (options.readOnly) return error(403, "没有创建成员部署的权限", "Forbidden");
         if (!/^[a-z](?:[a-z0-9-]*[a-z0-9])?$/.test(body.name) || body.name.length > 50
           || ["default", "llm-route", fleetNamespace].includes(body.name) || body.name.startsWith("kube-")) return error(400, "服务名称不合法或为保留名称", "InvalidRequest");
         if (state.fleets.some((fleet) => fleet.metadata.name === body.name || fleet.spec.modelName === body.name)) return error(409, "服务名称已存在", "FleetAlreadyExists");
@@ -259,7 +287,7 @@ export function mockTransport(
         }
       }
       if (parts.length === 3 && parts[2] === "prepare-namespace" && method === "POST") {
-        if (options.readOnly || options.swissDenied || options.swissReadOnly) return error(403, "没有创建成员部署的权限", "Forbidden");
+        if (options.readOnly) return error(403, "没有创建成员部署的权限", "Forbidden");
         state.namespaces ??= {};
         const ns = state.namespaces[body.name] ??= { operationId: body.operationId, uid: crypto.randomUUID() };
         if (!ns.operationId || ns.operationId !== body.operationId) return error(409, "成员命名空间属于另一个创建操作", "NamespaceConflict");
@@ -326,7 +354,7 @@ export function mockTransport(
           }
           return json(operation);
         }
-        if (options.readOnly || options.swissDenied || options.swissReadOnly) return error(403, "没有删除权限", "Forbidden");
+        if (options.readOnly) return error(403, "没有删除权限", "Forbidden");
         if (!fleet) return error(404, "服务不存在", "FleetNotFound");
         if (!fleet.creation) return error(409, "无法确认成员归属", "FleetNotManaged");
         if (body.uid !== fleet.metadata.uid || body.generation !== fleet.metadata.generation || body.confirmName !== fleet.metadata.name) return error(409, "服务或确认名称不匹配", "FleetStateConflict");
@@ -347,7 +375,7 @@ export function mockTransport(
           if (advanceShutdown(state, fleet)) save(state);
           return fleet.shutdown ? json(fleet.shutdown) : error(404, "关机记录不存在", "ShutdownNotFound");
         }
-        if (options.readOnly || options.swissDenied || options.swissReadOnly) return error(403, "没有关机权限", "Forbidden");
+        if (options.readOnly) return error(403, "没有关机权限", "Forbidden");
         if (!fleet.creation) return error(409, "Fleet 缺少成员部署记录", "FleetNotManaged");
         if (body.uid !== fleet.metadata.uid || body.generation !== fleet.metadata.generation) return error(409, "Fleet 已变更", "FleetStateConflict");
         const previous = fleet.shutdown;
@@ -369,7 +397,6 @@ export function mockTransport(
       }
       if (collection && method === "POST") {
         if (options.readOnly) return error(403, "没有创建 Fleet 的权限", "Forbidden");
-        if (options.swissDenied) return error(403, "没有 Swiss backend 的读取权限", "Forbidden");
         const request = body as FleetCreateRequest;
         if (state.fleets.some((fleet) => fleet.metadata.name === request.name)) return error(409, "同名 Fleet 已存在", "FleetAlreadyExists");
         if (state.fleets.some((fleet) => fleet.spec.modelName === request.modelName)) return error(409, "模型名已被其他 Fleet 使用", "ModelNameConflict");
@@ -396,7 +423,11 @@ export function mockTransport(
         state.fleets.unshift(fleet);
         state.pending[request.name] = Date.now() + 1800;
         save(state);
-        return json(fleet, 201, { Location: `/api/inference-fleets/${fleetNamespace}/${request.name}` });
+        const fleetResource = url.pathname.slice(fleetOAPIPrefix.length + 1);
+        const location = url.pathname.startsWith(`${fleetOAPIPrefix}/`) && fleetResources.includes(fleetResource)
+          ? `${fleetOAPIPrefix}/namespaces/${fleetNamespace}/${fleetResource}/${request.name}`
+          : `${fleetPath}/${fleetNamespace}/${request.name}`;
+        return json(fleet, 201, { Location: location });
       }
     }
 
@@ -553,11 +584,8 @@ export function mockTransport(
   };
 }
 
-const fleetPath = "/api/inference-fleets";
-const discoveryPath = `${fleetPath}/targets`;
-
 function mockFleetTarget({ id, label, canDeploy, canShutdown }: Omit<FleetTarget, "swissPrefix">): FleetTarget {
-  return { id, label, canDeploy, canShutdown, canDelete: canDeploy, swissPrefix: `${discoveryPath}/${id}/deploy` };
+  return { id, label, canDeploy, canShutdown, canDelete: canDeploy, swissPrefix: `${legacyDiscoveryPath}/${id}/deploy` };
 }
 
 export function mockTargetsTransport(
@@ -570,11 +598,13 @@ export function mockTargetsTransport(
   return (path, init) => {
     const url = new URL(path, "http://localhost");
     if (sessionExpired) return Promise.resolve(error(401, "Login required"));
-    if (url.pathname === discoveryPath) return Promise.resolve(json({ defaultTarget, items }));
+    if ([discoveryPath, `${fleetOAPIPrefix}/fleettargets`, legacyDiscoveryPath].includes(url.pathname)) {
+      return Promise.resolve(json({ defaultTarget, items }));
+    }
     if (url.pathname.startsWith("/api/deploy/")) return byId.get(defaultTarget)!(path, init);
     const selectedSwiss = items.find(({ swissPrefix }) => url.pathname.startsWith(`${swissPrefix}/`));
     if (selectedSwiss) return byId.get(selectedSwiss.id)!(`/api/deploy${url.pathname.slice(selectedSwiss.swissPrefix.length)}${url.search}`, init);
-    if (url.pathname === fleetPath || url.pathname.startsWith(`${fleetPath}/`)) {
+    if (url.pathname === fleetPath || url.pathname.startsWith(`${fleetPath}/`) || url.pathname.startsWith(`${fleetOAPIPrefix}/`)) {
       const transport = byId.get(url.searchParams.get("target") ?? defaultTarget);
       return transport ? transport(url.pathname, init) : Promise.resolve(error(404, "目标集群不存在", "TargetNotFound"));
     }
@@ -594,9 +624,9 @@ function demoTransport(key: string, site: MockSite, seed?: Fleet[]) {
 }
 
 const demoClusters = [
-  { id: "cpu-16", label: "cpu-16", canDeploy: !readOnly && !swissDenied, canShutdown: !readOnly && !swissDenied,
+  { id: "cpu-16", label: "cpu-16", canDeploy: true, canShutdown: true,
     transport: demoTransport(storageKey, firstSite) },
-  { id: "gpu-west", label: "gpu-west", canDeploy: !readOnly && !swissDenied, canShutdown: !readOnly && !swissDenied,
+  { id: "gpu-west", label: "gpu-west", canDeploy: true, canShutdown: true,
     transport: demoTransport(`${storageKey}.gpu-west`, secondSite, []) },
 ];
 export const demoTargets = demoClusters.map(mockFleetTarget);

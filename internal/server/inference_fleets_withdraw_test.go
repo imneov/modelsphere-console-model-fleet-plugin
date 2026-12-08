@@ -15,7 +15,7 @@ import (
 	"github.com/modelsphere/console-inference-fleets/internal/cluster"
 )
 
-const fleetWithdrawPath = "/api/inference-fleets/llm-route/qwen-dual/withdraw"
+const fleetWithdrawPath = fleetOAPIPrefix + "/namespaces/llm-route/model-fleets/qwen-dual/withdraw"
 const fleetWithdrawBody = `{"uid":"uid-qwen-dual","generation":1}`
 
 func fleetWithdrawalFixture(t *testing.T) *unstructured.Unstructured {
@@ -45,7 +45,7 @@ func fleetWithdrawalFixture(t *testing.T) *unstructured.Unstructured {
 func TestInferenceFleetWithdrawUpdatesOnlyEnabledMembers(t *testing.T) {
 	obj := fleetWithdrawalFixture(t)
 	srv, dyn := fleetTestServer(t, nil, obj)
-	h := testHandler(srv)
+	h := srv.Handler()
 	token := "admin"
 	response := do(h, "PATCH", fleetWithdrawPath, token, fleetWithdrawBody)
 	if response.Code != http.StatusOK || response.Header().Get("Cache-Control") != "no-store" {
@@ -111,7 +111,7 @@ func TestInferenceFleetWithdrawRejectsUntrustedOrChangedFleet(t *testing.T) {
 				obj.SetAnnotations(nil)
 			}
 			srv, dyn := fleetTestServer(t, nil, obj)
-			h := testHandler(srv)
+			h := srv.Handler()
 			token := "admin"
 			fleetTestError(t, do(h, "PATCH", tc.path, token, tc.body), tc.status, tc.code)
 			if actions := dyn.Actions(); len(actions) != tc.wantClusterReads || (len(actions) > 0 && actions[0].GetVerb() != "get") {
@@ -121,21 +121,11 @@ func TestInferenceFleetWithdrawRejectsUntrustedOrChangedFleet(t *testing.T) {
 	}
 }
 
-func TestInferenceFleetWithdrawNeedsFleetUpdateAndSwissWrite(t *testing.T) {
+func TestInferenceFleetWithdrawReportsConcurrentUpdate(t *testing.T) {
 	srv, dyn := fleetTestServer(t, nil, fleetWithdrawalFixture(t))
-	h := testHandler(srv)
-	grantFleetVerbs(t, h, "get")
-	grantBackend(t, h, "bob", "get")
-	token := "bob"
-	fleetTestError(t, do(h, "PATCH", fleetWithdrawPath, token, fleetWithdrawBody), http.StatusForbidden, "")
-	grantFleetVerbs(t, h, "update")
-	fleetTestError(t, do(h, "PATCH", fleetWithdrawPath, token, fleetWithdrawBody), http.StatusForbidden, "")
-	if len(dyn.Actions()) != 0 {
-		t.Fatalf("permission denial reached Kubernetes: %+v", dyn.Actions())
-	}
-	grantBackend(t, h, "bob", "create")
 	dyn.PrependReactor("patch", "modelfleets", func(k8stesting.Action) (bool, runtime.Object, error) {
 		return true, nil, apierrors.NewConflict(cluster.ModelFleetsGVR.GroupResource(), "qwen-dual", nil)
 	})
-	fleetTestError(t, do(h, "PATCH", fleetWithdrawPath, token, fleetWithdrawBody), http.StatusConflict, "FleetStateConflict")
+	response := do(srv.Handler(), http.MethodPatch, fleetWithdrawPath, "bob", fleetWithdrawBody)
+	fleetTestError(t, response, http.StatusConflict, "FleetStateConflict")
 }

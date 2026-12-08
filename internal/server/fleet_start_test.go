@@ -246,9 +246,9 @@ func testFleetStartupRecovery(t *testing.T, repairLegacy bool) {
 		Backends:        []config.Backend{{Name: "swiss", Prefix: "/api/deploy", URL: upstream.URL + "/api", APIKeyEnv: "FLEET_TEST_STARTUP_KEY"}},
 	})
 	server.kube, server.fleetShutdown = kube, store
-	handler := testHandler(server)
+	handler := server.Handler()
 	admin := "admin"
-	const fleetPath = "/api/inference-fleets/llm-route/qwen-dual"
+	const fleetPath = fleetOAPIPrefix + "/namespaces/llm-route/model-fleets/qwen-dual"
 	const path = fleetPath + "/startup"
 	detail := do(handler, "GET", fleetPath, admin, "")
 	if detail.Code != http.StatusOK || !strings.Contains(detail.Body.String(), `"startupAvailable": true`) {

@@ -26,13 +26,13 @@ import (
 	k8stesting "k8s.io/client-go/testing"
 )
 
-const fleetDeletionPath = "/api/inference-fleets/llm-route/qwen-dual/deletion"
+const fleetDeletionPath = fleetOAPIPrefix + "/namespaces/llm-route/model-fleets/qwen-dual/deletion"
 const fleetDeletionBody = `{"uid":"uid-qwen-dual","generation":1,"confirmName":"qwen-dual"}`
 
 type deletionFixture struct {
 	s            *Server
 	dyn          *dynamicfake.FakeDynamicClient
-	handler      *fleetTestHandler
+	handler      http.Handler
 	token        string
 	deletes      int
 	fail         bool
@@ -155,7 +155,7 @@ func newDeletionFixtureInNamespace(t *testing.T, memberNS string) *deletionFixtu
 	s.kube = cluster.NewKubeFrom(dyn).WithTyped(f.typed)
 	s.fleetShutdown = newFleetShutdownStore(s.kube, "console-test", "console")
 	s.fleetDeletionEnabled = true
-	f.s, f.handler = s, testHandler(s)
+	f.s, f.handler = s, s.Handler()
 	f.token = "admin"
 	return f
 }
@@ -412,26 +412,18 @@ func TestFleetDeletionPreflightAndIdentity(t *testing.T) {
 	}
 }
 
-func TestFleetDeletionRequiresConfirmationAndPermission(t *testing.T) {
+func TestFleetDeletionRequiresConfirmationAndEnabledOperations(t *testing.T) {
 	f := newDeletionFixture(t)
 	resp := do(f.handler, "DELETE", fleetDeletionPath, f.token, strings.ReplaceAll(fleetDeletionBody, `"confirmName":"qwen-dual"`, `"confirmName":"wrong"`))
 	if resp.Code != 400 {
 		t.Fatalf("confirmation: %d", resp.Code)
-	}
-	grantFleetVerbs(t, f.handler, "get", "update")
-	for _, verb := range []string{"get", "create", "delete"} {
-		grantBackend(t, f.handler, "bob", verb)
-	}
-	bob := "bob"
-	if resp := do(f.handler, "DELETE", fleetDeletionPath, bob, fleetDeletionBody); resp.Code != 403 {
-		t.Fatalf("missing deletion permission: %d %s", resp.Code, resp.Body.String())
 	}
 	f.s.fleetDeletionEnabled = false
 	if resp := do(f.handler, "DELETE", fleetDeletionPath, f.token, fleetDeletionBody); resp.Code != 503 {
 		t.Fatalf("disabled deletion: %d", resp.Code)
 	}
 	if f.deletes != 0 {
-		t.Fatal("unauthorized uninstall")
+		t.Fatal("disabled deletion uninstalled a release")
 	}
 }
 

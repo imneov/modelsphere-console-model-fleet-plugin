@@ -18,12 +18,10 @@ type Server struct {
 	fleetKubes           map[string]func() (*cluster.Kube, error)
 	fleetShutdown        *fleetShutdownStore
 	fleetDeletionEnabled bool
-	checkAccess          func(*http.Request, string, string, string) (bool, error)
 }
 
 func New(cfg *config.Config, kube *cluster.Kube, log *slog.Logger) *Server {
 	s := &Server{cfg: cfg, kube: kube, log: log, fleetKubes: configuredFleetKubes(cfg)}
-	s.checkAccess = consoleAccessReviewer(cfg.ConsoleURL)
 	if cfg.Operations.Shutdown || cfg.Operations.Delete {
 		s.fleetShutdown = newFleetShutdownStore(kube, cfg.Operations.Namespace, cfg.Operations.Owner)
 		s.fleetDeletionEnabled = cfg.Operations.Delete
@@ -47,8 +45,8 @@ func (s *Server) Handler() http.Handler {
 	})
 	mux.Handle("/", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		users := r.Header.Values("X-Remote-User")
-		if len(users) != 1 || strings.TrimSpace(users[0]) == "" {
-			writeFleetError(w, fleetFailure(http.StatusUnauthorized, "Unauthenticated", "Console user identity is required"))
+		if !s.cfg.TrustConsoleProxy || len(users) != 1 || strings.TrimSpace(users[0]) == "" {
+			writeFleetError(w, fleetFailure(http.StatusUnauthorized, "Unauthenticated", "trusted Console proxy identity is required"))
 			return
 		}
 		id := &identity{Name: strings.TrimSpace(users[0]), Groups: r.Header.Values("X-Remote-Group")}

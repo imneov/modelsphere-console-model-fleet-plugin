@@ -9,7 +9,7 @@ metadata:
 data:
   fleetd.yaml: |
     consoleNamespace: {{ include "fleetd.consoleNamespace" . | quote }}
-    consoleURL: {{ printf "http://%s.%s.svc:%d" .Values.console.serviceName (include "fleetd.consoleNamespace" .) (int .Values.console.servicePort) | quote }}
+    trustConsoleProxy: true
     operations:
       namespace: {{ include "fleetd.operationsNamespace" . | quote }}
       owner: {{ .Values.operations.owner | default (include "fleetd.fullname" .) | quote }}

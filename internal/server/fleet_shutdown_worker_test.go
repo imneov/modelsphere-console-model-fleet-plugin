@@ -161,9 +161,9 @@ func testFleetShutdownResumesFailedApply(t *testing.T, firstApplyAdvancesRevisio
 	}
 	s := newTestServer(cfg)
 	s.kube, s.fleetShutdown = kube, store
-	handler := testHandler(s)
+	handler := s.Handler()
 	admin := "admin"
-	const path = "/api/inference-fleets/llm-route/qwen-dual/shutdown"
+	const path = fleetOAPIPrefix + "/namespaces/llm-route/model-fleets/qwen-dual/shutdown"
 	request := func(method, path, body string, want int) fleetShutdownView {
 		t.Helper()
 		response := do(handler, method, path, admin, body)

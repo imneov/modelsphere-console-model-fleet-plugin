@@ -107,9 +107,6 @@ func (s *Server) requestFleetScope(w http.ResponseWriter, r *http.Request) (flee
 		writeFleetError(w, err)
 		return fleetScope{}, nil, false
 	}
-	if s.multiFleetTargets() && !s.authorize(w, r, "get", backendResource, scope.config.SwissBackend) {
-		return fleetScope{}, nil, false
-	}
 	kube, err := s.fleetKube(scope)
 	if err != nil {
 		writeFleetError(w, err)
@@ -134,9 +131,6 @@ func (s *Server) multiFleetTargets() bool {
 func fleetTargetSwissPrefix(id string) string { return fleetTargetsPath + "/" + id + "/deploy" }
 
 func (s *Server) handleFleetTargets(w http.ResponseWriter, r *http.Request) {
-	if !s.authorize(w, r, "list", "modelfleets", "") {
-		return
-	}
 	scopes := s.fleetScopes()
 	if len(scopes) == 0 {
 		writeFleetError(w, fleetFailure(http.StatusServiceUnavailable, "FleetUnavailable", "inference fleets need a configured namespace and Kubernetes connection"))
@@ -152,56 +146,39 @@ func (s *Server) handleFleetTargets(w http.ResponseWriter, r *http.Request) {
 		ShutdownAvailable bool   `json:"shutdownAvailable"`
 	}
 	items := make([]option, 0, len(scopes))
-	allowed := func(verb, resource, name string) (bool, error) {
-		return s.checkAccess(r, verb, resource, name)
-	}
-	canCreateFleet, err := allowed("create", "modelfleets", "")
-	if err != nil {
-		writeAccessError(w, err)
-		return
-	}
 	for _, scope := range scopes {
 		item := option{ID: scope.id, Label: scope.label}
-		backend, ok := s.fleetSwissBackend(scope.config.SwissBackend)
-		if !ok {
-			if !s.multiFleetTargets() {
-				items = append(items, item)
+		if backend, ok := s.fleetSwissBackend(scope.config.SwissBackend); ok {
+			item.SwissPrefix = strings.TrimSuffix(backend.Prefix, "/")
+			if s.multiFleetTargets() {
+				item.SwissPrefix = fleetTargetSwissPrefix(scope.id)
 			}
-			continue
+			item.CanDeploy = true
+			item.ShutdownAvailable = s.fleetShutdown != nil && backend.APIKey() != ""
+			item.CanShutdown = item.ShutdownAvailable
+			item.CanDelete = item.ShutdownAvailable && s.fleetDeletionEnabled
 		}
-		canRead, err := allowed("get", backendResource, backend.Name)
-		if err != nil {
-			writeAccessError(w, err)
-			return
-		}
-		if !canRead {
-			if !s.multiFleetTargets() {
-				items = append(items, item)
-			}
-			continue
-		}
-		canWrite, err := allowed("create", backendResource, backend.Name)
-		if err != nil {
-			writeAccessError(w, err)
-			return
-		}
-		item.SwissPrefix = strings.TrimSuffix(backend.Prefix, "/")
-		if s.multiFleetTargets() {
-			item.SwissPrefix = fleetTargetSwissPrefix(scope.id)
-		}
-		item.CanDeploy = canCreateFleet && canWrite
-		canDelete, err := allowed("delete", backendResource, backend.Name)
-		if err != nil {
-			writeAccessError(w, err)
-			return
-		}
-		item.CanDelete = canWrite && canDelete && s.fleetDeletionEnabled && s.fleetShutdown != nil && backend.APIKey() != ""
-		item.CanShutdown = canWrite
-		item.ShutdownAvailable = s.fleetShutdown != nil && backend.APIKey() != ""
 		items = append(items, item)
 	}
 	w.Header().Set("Cache-Control", "no-store")
 	writeJSON(w, http.StatusOK, map[string]any{"defaultTarget": scopes[0].id, "items": items})
+}
+
+// Console authorizes the HTTP verb on the Fleet backend. Expose only the
+// Swiss endpoints used by Fleet clients under that grant.
+func (s *Server) mountFleetSwissProxy(mux *http.ServeMux) {
+	const prefix = fleetTargetsPath + "/{target}/deploy"
+	for _, path := range []string{
+		"/cluster", "/profile", "/nodes", "/catalog", "/catalog/{model}", "/catalog/{model}/history",
+		"/deployments", "/runs", "/releases/{namespace}/{release}/status",
+		"/releases/{namespace}/{release}/plan", "/releases/{namespace}/{release}/objects",
+		"/releases/{namespace}/{release}/revisions", "/releases/{namespace}/{release}/revisions/{revision}/plan",
+	} {
+		mux.HandleFunc("GET "+prefix+path, s.handleFleetSwissProxy)
+	}
+	for _, path := range []string{"/plans", "/diff", "/install", "/apply"} {
+		mux.HandleFunc("POST "+prefix+path, s.handleFleetSwissProxy)
+	}
 }
 
 func (s *Server) handleFleetSwissProxy(w http.ResponseWriter, r *http.Request) {
@@ -214,19 +191,20 @@ func (s *Server) handleFleetSwissProxy(w http.ResponseWriter, r *http.Request) {
 		writeFleetError(w, err)
 		return
 	}
-	backend, ok := s.fleetSwissBackend(scope.config.SwissBackend)
-	if !ok {
+	if _, ok := s.fleetSwissBackend(scope.config.SwissBackend); !ok {
 		writeFleetError(w, fleetFailure(http.StatusServiceUnavailable, "FleetUnavailable", "target Swiss backend is not configured"))
-		return
-	}
-	verb := backendVerb(r.Method)
-	if !s.authorize(w, r, "get", backendResource, backend.Name) || (verb != "get" && !s.authorize(w, r, verb, backendResource, backend.Name)) {
 		return
 	}
 	prefix := fleetTargetSwissPrefix(scope.id)
 	if !strings.HasPrefix(r.URL.Path, prefix+"/") {
 		writeFleetError(w, fleetFailure(http.StatusBadRequest, "InvalidRequest", "invalid target Swiss path"))
 		return
+	}
+	for _, name := range []string{"model", "namespace", "release", "revision"} {
+		if strings.Contains(r.PathValue(name), "/") {
+			writeFleetError(w, fleetFailure(http.StatusBadRequest, "InvalidRequest", "invalid target Swiss path"))
+			return
+		}
 	}
 	for _, segment := range strings.Split(r.URL.Path, "/") {
 		if segment == "." || segment == ".." || strings.Contains(segment, `\`) {

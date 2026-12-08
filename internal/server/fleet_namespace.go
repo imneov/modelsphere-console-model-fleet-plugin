@@ -50,15 +50,8 @@ func fleetNamespaceClaim(scope fleetScope, actor, name, operation string) string
 }
 
 func (s *Server) handlePrepareFleetNamespace(w http.ResponseWriter, r *http.Request) {
-	if !s.authorize(w, r, "create", "modelfleets", "") {
-		return
-	}
 	scope, kube, ok := s.requestFleetScope(w, r)
 	if !ok {
-		return
-	}
-	backend := scope.config.SwissBackend
-	if !s.authorize(w, r, "get", backendResource, backend) || !s.authorize(w, r, "create", backendResource, backend) {
 		return
 	}
 	var input fleetNamespacePreparation

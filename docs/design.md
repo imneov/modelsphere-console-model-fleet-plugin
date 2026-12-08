@@ -43,10 +43,10 @@ Fleet 名由对外模型名派生，并用于生成各成员 release 名；成�
 
 | 请求 | 用途 |
 | --- | --- |
-| `GET /api/inference-fleets/targets` | 仅用于读取默认目标的部署和操作权限，不用于选择或切换后端。 |
-| `GET /api/inference-fleets` | 返回默认目标的 `{ "namespace": "...", "items": [...] }`，每项是一个带 `metadata`、`spec` 和可选 `status` 的 Fleet。 |
-| `GET /api/inference-fleets/{namespace}/{name}` | 返回对应的 Fleet。创建回包中断后可查询实际结果。 |
-| `POST /api/inference-fleets/` | 接收 Fleet 名、对外模型名、操作 ID 与成员 release 引用，返回已创建的 Fleet。 |
+| `GET /oapis/inference-fleets.modelsphere.dev/v1alpha1/fleet-targets` | 仅用于读取默认目标的部署和操作权限，不用于选择或切换后端。 |
+| `GET /oapis/inference-fleets.modelsphere.dev/v1alpha1/model-fleets` | 返回默认目标的 `{ "namespace": "...", "items": [...] }`，每项是一个带 `metadata`、`spec` 和可选 `status` 的 Fleet。 |
+| `GET /oapis/inference-fleets.modelsphere.dev/v1alpha1/namespaces/{namespace}/model-fleets/{name}` | 返回对应的 Fleet。创建回包中断后可查询实际结果。 |
+| `POST /oapis/inference-fleets.modelsphere.dev/v1alpha1/model-fleets` | 接收 Fleet 名、对外模型名、操作 ID 与成员 release 引用，返回已创建的 Fleet。 |
 | Swiss `/catalog`、`/nodes`、`/cluster`、`/profile` | 通过固定 `/api/deploy` 前缀 读取目录、库存、站点与部署能力。 |
 | Swiss `/plans`、`/diff`、`/install` | 在同一目标按成员预览和安装。 |
 | Swiss `/releases/{namespace}/{release}/{status,plan,objects}` | 核对该目标的成员部署、计划和实际路由。 |
@@ -65,7 +65,7 @@ Fleet 名由对外模型名派生，并用于生成各成员 release 名；成�
 
 Console 用 Swiss 返回的对象 GVK、命名空间和对象名解析 `modelRouteRef`。Fleet 放在 openresty 所在命名空间。成员 Route 可用 `namespace/name` 引用其他命名空间里的对象，Route 写入同一套 openresty 配置。Fleet 的网关根地址从 Swiss Site Profile 的 `route.gateway` 读取。授权消费者和上游 Secret 引用从受运维管理的 Console 站点配置获取。
 
-Fleet 列表、详情和创建分别按 Console IAM `modelfleets` 的 list/get/create 授权，并核对显式目标对应的 Swiss backend 读取权限。Console 使用该目标的 Kubernetes 客户端和限定命名空间权限读写 Fleet。同名服务可在不同目标各自创建，同一目标的同名对象返回冲突。恢复和关机继续使用该记录的目标 ID。集合的有/无尾斜杠路径直接兼容，无重定向。
+Console 按请求方法检查 `backends/inference-fleets` 的权限。fleetd 使用目标的 Kubernetes 客户端和限定命名空间权限读写 Fleet。同名服务可在不同目标各自创建，同一目标的同名对象返回冲突。恢复和关机继续使用该记录的目标 ID。集合的有/无尾斜杠路径直接兼容，无重定向。
 
 ## 失败与恢复
 
@@ -88,4 +88,4 @@ Fleet API、生命周期 worker 和站点配置由插件 Chart 交付，服务�
 
 列表提供独立的“彻底删除…”操作和名称确认，按 `inference-fleets.delete` 与目标 `canDelete` 显示。任务提交后显示入口撤回、宽限等待、成员卸载和最终清理进度；关闭页面后由 Console 继续执行。共享或归属无法核实的成员会阻止删除；完成后服务移出列表，当前弹窗仍可按原 Fleet UID 查询完成结果。
 
-接口为 DELETE `/api/inference-fleets/{namespace}/{name}/deletion`，提交 `{uid,generation,confirmName}`；GET 同路径携带 `uid` 查询进度。多集群请求沿用 `target`。后端实现和约束见 [删除设计](fleet-deletion-design.md)。
+接口为 DELETE `/oapis/inference-fleets.modelsphere.dev/v1alpha1/namespaces/{namespace}/model-fleets/{name}/deletion`，提交 `{uid,generation,confirmName}`；GET 同路径携带 `uid` 查询进度。多集群请求沿用 `target`。后端实现和约束见 [删除设计](fleet-deletion-design.md)。

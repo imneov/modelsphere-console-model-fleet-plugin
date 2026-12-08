@@ -2,7 +2,9 @@
 
 Fleet API 和后台任务迁入插件的 `fleetd`。Console 通过动态插件代理检查 `backends/inference-fleets` 的权限，再转发用户身份。开关机和撤回使用 PATCH，删除使用 DELETE，创建继续使用 POST。查询沿用 GET。
 
-fleetd 通过 Console 的通用 `POST /api/iam/self-access-review` 检查对象级 Fleet 权限和目标 Swiss 权限。该接口只检查当前会话自身的权限。插件使用转发的会话调用 Console 内网地址，并核对返回的用户名。Swiss 凭据由插件单独配置。插件后端使用 ClusterIP，入站策略同时匹配 Console 的命名空间和 Pod 标签。
+与 Canary 插件的受信任代理模式一样，Console 校验会话和插件入口权限，然后由 `ReverseProxy` 的 `authProxy` 转发用户及组。Chart 在 fleetd 中启用 `trustConsoleProxy`，使用 ClusterIP 和 NetworkPolicy 限制入站来源，要求同时匹配 Console 的命名空间和 Pod 标签。手工配置 fleetd 时，应先建立同样的网络隔离，再启用该选项。
+
+Console 统一按请求方法检查 `backends/inference-fleets`。fleetd 使用转发的身份记录操作人和验证业务归属，通过插件配置的服务凭据访问目标 Swiss。Fleet 角色的权限覆盖此插件配置的全部目标和其中的 Fleet。浏览器直接走 Console 的 Swiss 代理时，由 Console 另外检查对应的 Swiss backend 权限。
 
 新建 ModelFleet 时，在 `metadata.annotations["fleet.modelsphere.dev/created-by"]` 写入 Console 确认的用户名。已有资源无需修改 CRD，也无需回填创建人。
 
@@ -72,7 +74,7 @@ python3 scripts/adopt-member-namespace.py qwen-service \
 
 升级前将已有 Fleet 的所有成员 namespace 加入清单（旧对象可能使用共享 namespace）。采用同一 Helm release 升级可自动移除旧的成员集群授权；跨 release 迁移或手工创建的旧 ClusterRoleBinding 需要管理员另行清理。RBAC 授权叠加，保留旧绑定会使新的范围限制失效。
 
-先构建并发布 fleetd 镜像，再将镜像地址写入站点 values。以实际 Console Service、Service port 和 Deployment 标签填写 `console`，同命名空间安装时可省略 `console.namespace`。若跨命名空间安装，Console 需要读取插件 Helm release 的权限。fleetd Pod 引用的 Swiss Secret 也须在插件 release 命名空间。
+先构建并发布 fleetd 镜像，再将镜像地址写入站点 values。以实际 Console Deployment 标签填写 `console.podLabels`，同命名空间安装时可省略 `console.namespace`。若跨命名空间安装，Console 需要读取插件 Helm release 的权限。fleetd Pod 引用的 Swiss Secret 也须在插件 release 命名空间。
 
 ```yaml
 image:
@@ -80,8 +82,6 @@ image:
   tag: "0.2.0"
 console:
   namespace: console
-  serviceName: console-console
-  servicePort: 8080
   podLabels:
     app.kubernetes.io/name: console
     app.kubernetes.io/instance: console
@@ -115,7 +115,7 @@ modelsphere plugin install ./dist/console-inference-fleets-0.2.0.tgz \
 | operator | get、update | 开机、关机、撤回 |
 | deleter | get、delete | 彻底删除 |
 
-Chart 创建角色。管理员将角色绑定给用户或组。保留旧的自定义角色时，只追加对应的 `backends/inference-fleets` 动作，继续保留原有 Fleet 对象和 Swiss 授权范围。Chart 提供的操作角色只授予默认 Swiss backend 的权限，额外集群由站点另行授权。
+Chart 创建角色，管理员将角色绑定给用户或组。迁移自定义角色时，按上表审核 `backends/inference-fleets` 的绑定。以前仅授权某个 Fleet 或目标的用户，获得此插件角色后可以对全部配置目标执行对应动作。向导直接调用默认 Swiss 代理所需的 `get/create` 由 creator 角色授予。
 
 ## 旧任务切换
 
