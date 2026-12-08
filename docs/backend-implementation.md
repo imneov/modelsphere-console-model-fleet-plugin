@@ -8,10 +8,10 @@ Fleet API 和生命周期任务由插件的 fleetd 提供。Console 验证会话
 
 | 方法与路径 | 授权 | 成功响应 |
 | --- | --- | --- |
-| `GET /api/inference-fleets/` | `list modelfleets` | `200`，`{ "namespace": "llm-route", "items": [...] }` |
-| `GET /api/inference-fleets/{namespace}/{name}` | `get modelfleets`，传入对象名 | `200`，单个 Fleet 视图 |
+| `GET /oapis/inference-fleets.modelsphere.dev/v1alpha1/model-fleets` | `list modelfleets` | `200`，`{ "namespace": "llm-route", "items": [...] }` |
+| `GET /oapis/inference-fleets.modelsphere.dev/v1alpha1/namespaces/{namespace}/model-fleets/{name}` | `get modelfleets`，传入对象名 | `200`，单个 Fleet 视图 |
 
-使用 GVR `routing.modelsphere.dev/v1alpha1/modelfleets`，通过 `.Namespace(configuredNamespace)` 查询。列表包含该命名空间内所有 Fleet，包括手工创建的对象。空列表返回 `items: []`。详情对象缺失或路径 namespace 超出站点范围时返回 `404`；CRD/API 不可用为 `503 FleetUnavailable`，不能显示为空列表。成功的 GET/POST 返回 `Cache-Control: no-store`。
+使用 GVR `routing.modelsphere.dev/v1alpha1/model-fleets`，通过 `.Namespace(configuredNamespace)` 查询。列表包含该命名空间内所有 Fleet，包括手工创建的对象。空列表返回 `items: []`。详情对象缺失或路径 namespace 超出站点范围时返回 `404`；CRD/API 不可用为 `503 FleetUnavailable`，不能显示为空列表。成功的 GET/POST 返回 `Cache-Control: no-store`。
 
 列表与详情采用相同的投影视图，保留以下字段。
 
@@ -34,11 +34,11 @@ Fleet API 和生命周期任务由插件的 fleetd 提供。Console 验证会话
 
 ## 创建接口
 
-`POST /api/inference-fleets/validate-name` 接收 `{name}`，只读检查服务名格式、保留名称、同站点 Fleet 资源名/调用别名及集群 namespace 是否冲突，返回 `{name}`。需要 `modelfleets.create` 权限。名称统一限制为小写字母开头，仅含小写字母、数字、连字符，以字母或数字结尾，最多 50 字符，为成员 Helm release 的 `-NN` 后缀留出空间。格式或保留名称返回 `400 InvalidRequest`，已有 Fleet/调用别名返回 `409 FleetAlreadyExists`，已有 namespace 返回 `409 NamespaceConflict`。
+`POST /oapis/inference-fleets.modelsphere.dev/v1alpha1/model-fleet-name-checks` 接收 `{name}`，只读检查服务名格式、保留名称、同站点 Fleet 资源名/调用别名及集群 namespace 是否冲突，返回 `{name}`。Console 要求 `backends/inference-fleets` 的 `create` 权限。名称统一限制为小写字母开头，仅含小写字母、数字、连字符，以字母或数字结尾，最多 50 字符，为成员 Helm release 的 `-NN` 后缀留出空间。格式或保留名称返回 `400 InvalidRequest`，已有 Fleet/调用别名返回 `409 FleetAlreadyExists`，已有 namespace 返回 `409 NamespaceConflict`。
 
 快速创建直接使用填写的服务名称作为 Fleet 资源名和成员 namespace，不再转换字符或追加哈希。生成计划前先调用上述校验；`prepare-namespace` 在实际安装前重复检查，同一操作可通过归属标记重试，其他操作和已有非托管 namespace 均被拒绝。发布 Fleet 时仍检查格式、保留名称和资源名/网关模型名冲突，Kubernetes Create 保证同名 Fleet 并发创建失败。历史 Fleet 及其开关机仍使用原名称和 namespace。
 
-`POST /api/inference-fleets/` 接收已安装成员的 release 引用。fleetd 通过 Console 检查 `modelfleets.create` 及配置 Swiss backend 的 get。`operationId` 为可选字段，快速创建插件始终提交并持久保存同一个非空值。Go 请求类型使用 `*string` 区分缺省与显式空字符串：缺省或 JSON `null` 视为未提供，`""` 返回 `400 InvalidRequest`；未提供时仍保存 `creation.request`，响应省略 `creation.operationId`。POST 只接受一个 JSON 对象，拒绝未知字段和超过 1 MiB 的请求。
+`POST /oapis/inference-fleets.modelsphere.dev/v1alpha1/model-fleets` 接收已安装成员的 release 引用。Console 检查 `backends/inference-fleets` 的 `create` 权限，fleetd 使用 Swiss 服务凭据验证已安装的成员。`operationId` 为可选字段，快速创建插件始终提交并持久保存同一个非空值。Go 请求类型使用 `*string` 区分缺省与显式空字符串：缺省或 JSON `null` 视为未提供，`""` 返回 `400 InvalidRequest`；未提供时仍保存 `creation.request`，响应省略 `creation.operationId`。POST 只接受一个 JSON 对象，拒绝未知字段和超过 1 MiB 的请求。
 
 ```json
 {
@@ -145,7 +145,7 @@ Apply 恢复只针对明确属于本次操作的失败成员，用户在恢复�
 | 列表 | 手工 Fleet、缺失 status、缺失部分状态字段 | 对象正常返回，待回填显示「发布中」，未知数值保留缺省。 |
 | 权限 | 只读用户调用 GET 与 POST | GET 成功，POST 返回 403。 |
 | 权限 | fleetd ServiceAccount 缺少 Fleet 权限，包括第一阶段未授予 create | 返回 502 并指出 SA 权限问题。 |
-| 权限 | Fleet create 已授予，但用户缺少 Swiss backend get | POST 返回 403，不创建 Fleet。 |
+| 权限 | 用户通过 Console 直接读 Swiss，但缺少对应 Swiss backend 的 get | 该 Swiss 请求返回 403。 |
 | 集成 | 使用带尾斜杠的集合 GET/POST | Console 动态代理直接转发，IAM 的 get/create 分别生效。 |
 | 详情 | 不存在对象、超出站点 namespace | 返回 404。 |
 | 创建 | 同名 POST 与并发同名 POST | 一个 Create 成功，其余返回 409，已有对象可通过 GET 查询。 |

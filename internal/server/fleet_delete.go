@@ -26,9 +26,6 @@ func fleetDeletionConflict() *fleetError {
 }
 
 func (s *Server) handleFleetDeletion(w http.ResponseWriter, r *http.Request) {
-	if !s.authorize(w, r, "get", "modelfleets", r.PathValue("name")) {
-		return
-	}
 	ctx, cancel := context.WithTimeout(r.Context(), 15*time.Second)
 	defer cancel()
 	scope, _, ok := s.requestFleetScope(w, r.WithContext(ctx))
@@ -59,9 +56,6 @@ func (s *Server) handleFleetDeletion(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleStartFleetDeletion(w http.ResponseWriter, r *http.Request) {
 	name := r.PathValue("name")
-	if !s.authorize(w, r, "delete", "modelfleets", name) {
-		return
-	}
 	if !s.fleetDeletionEnabled {
 		writeFleetError(w, fleetFailure(http.StatusServiceUnavailable, "FleetDeletionUnavailable", "server-side Fleet deletion is not enabled"))
 		return
@@ -70,9 +64,6 @@ func (s *Server) handleStartFleetDeletion(w http.ResponseWriter, r *http.Request
 	defer cancel()
 	scope, kube, obj := s.fleetShutdownTarget(w, r.WithContext(ctx), true)
 	if obj == nil {
-		return
-	}
-	if !s.authorize(w, r, "delete", backendResource, scope.config.SwissBackend) {
 		return
 	}
 	var input struct {

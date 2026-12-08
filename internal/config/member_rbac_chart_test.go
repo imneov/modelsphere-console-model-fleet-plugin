@@ -36,11 +36,6 @@ func TestFleetMemberRBACIsNamespaceScoped(t *testing.T) {
 						t.Fatalf("unbounded rule in %s: %v", name, rule)
 					}
 					if kind == "ClusterRole" {
-						if name == "console-fleetd-modelsphere-iam-read" && slices.Equal(groups, []string{"iam.theriseunion.io"}) &&
-							(slices.Equal(resources, []string{"iamrolebindings"}) && slices.Equal(verbs, []string{"list"}) ||
-								slices.Equal(resources, []string{"iamroles"}) && slices.Equal(verbs, []string{"get"})) {
-							continue
-						}
 						if !reflect.DeepEqual(resources, []string{"namespaces"}) {
 							t.Fatalf("cluster-wide member resource grant: %v", obj)
 						}

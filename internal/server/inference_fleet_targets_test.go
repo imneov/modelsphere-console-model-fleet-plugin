@@ -72,7 +72,7 @@ func TestInferenceFleetTargetPublicationWithdrawalAndDiscoveryStayScoped(t *test
 	})
 	localFleet := fleetTestObject("qwen-dual")
 	srv, local, remote := newMultiFleetTestServer(t, localSwiss.URL, remoteSwiss.URL, localFleet, nil)
-	h := testHandler(srv)
+	h := srv.Handler()
 	token := "admin"
 
 	options := do(h, "GET", fleetTargetsPath, token, "")
@@ -133,12 +133,13 @@ func TestInferenceFleetTargetPublicationWithdrawalAndDiscoveryStayScoped(t *test
 }
 
 func TestInferenceFleetScopedSwissProxyChecksRealClusterBeforeForwarding(t *testing.T) {
-	var plans, nodes atomic.Int32
+	var plans, nodes, upstreamRequests atomic.Int32
 	var resolvedCatalogRefs atomic.Int32
 	var remoteUID atomic.Value
 	remoteUID.Store("west-uid")
 	hit := func(uid func() string, label string) *httptest.Server {
 		return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			upstreamRequests.Add(1)
 			if r.Header.Get("X-Remote-User") != "admin" {
 				t.Errorf("missing caller identity on %s: %q", r.URL.Path, r.Header.Get("X-Remote-User"))
 			}
@@ -169,10 +170,27 @@ func TestInferenceFleetScopedSwissProxyChecksRealClusterBeforeForwarding(t *test
 	t.Cleanup(localSwiss.Close)
 	t.Cleanup(remoteSwiss.Close)
 	srv, _, remote := newMultiFleetTestServer(t, localSwiss.URL, remoteSwiss.URL, nil, nil)
-	h := testHandler(srv)
+	h := srv.Handler()
 	token := "admin"
 
 	remotePrefix := fleetTargetSwissPrefix("west")
+	for _, request := range []struct {
+		method, path string
+		status       int
+	}{
+		{"GET", "/secrets", http.StatusNotFound},
+		{"POST", "/rollback", http.StatusNotFound},
+		{"DELETE", "/releases/models/qwen", http.StatusNotFound},
+		{"POST", "/nodes", http.StatusMethodNotAllowed},
+	} {
+		response := do(h, request.method, remotePrefix+request.path, token, "")
+		if response.Code != request.status {
+			t.Fatalf("unlisted Swiss endpoint %s %s: %d %s", request.method, request.path, response.Code, response.Body.String())
+		}
+	}
+	if upstreamRequests.Load() != 0 {
+		t.Fatal("unlisted requests reached Swiss")
+	}
 	for _, req := range []struct{ method, path, body string }{{"GET", "/nodes", ""}, {"POST", "/plans", `{}`}} {
 		r := do(h, req.method, remotePrefix+req.path, token, req.body)
 		if r.Code != http.StatusOK || !strings.Contains(r.Body.String(), `"target":"west"`) {
@@ -215,41 +233,7 @@ func TestInferenceFleetScopedSwissProxyChecksRealClusterBeforeForwarding(t *test
 	}
 }
 
-func TestInferenceFleetTargetsRespectBackendIAM(t *testing.T) {
-	localSwiss := fleetSwissFixture(t, nil)
-	remoteSwiss := fleetSwissFixture(t, nil)
-	srv, _, remote := newMultiFleetTestServer(t, localSwiss.URL, remoteSwiss.URL, nil, nil)
-	h := testHandler(srv)
-	grantFleetVerbs(t, h, "list", "get", "update")
-	bob := "bob"
-	fleetTestError(t, do(h, "GET", "/api/inference-fleets", bob, ""), http.StatusForbidden, "")
-	fleetTestError(t, do(h, "GET", "/api/inference-fleets?target=east", bob, ""), http.StatusForbidden, "")
-	grantBackendFor(h, "bob", "swiss", "get")
-	r := do(h, "GET", fleetTargetsPath, bob, "")
-	var response struct {
-		Items []struct {
-			ID          string `json:"id"`
-			CanDeploy   bool   `json:"canDeploy"`
-			CanShutdown bool   `json:"canShutdown"`
-		} `json:"items"`
-	}
-	if r.Code != http.StatusOK || json.Unmarshal(r.Body.Bytes(), &response) != nil || len(response.Items) != 1 || response.Items[0].ID != "east" || response.Items[0].CanDeploy || response.Items[0].CanShutdown {
-		t.Fatalf("unexpected access catalog: %d %s", r.Code, r.Body.String())
-	}
-	fleetTestError(t, do(h, "GET", "/api/inference-fleets?target=west", bob, ""), http.StatusForbidden, "")
-	fleetTestError(t, do(h, "GET", fleetTargetSwissPrefix("west")+"/nodes", bob, ""), http.StatusForbidden, "")
-	fleetTestError(t, do(h, "POST", fleetTargetSwissPrefix("east")+"/plans", bob, `{}`), http.StatusForbidden, "")
-	if len(remote.Actions()) != 0 {
-		t.Fatalf("access denied requested remote Kubernetes: %+v", remote.Actions())
-	}
-	grantBackendFor(h, "bob", "swiss-west", "get", "create")
-	r = do(h, "GET", fleetTargetsPath, bob, "")
-	if r.Code != http.StatusOK || json.Unmarshal(r.Body.Bytes(), &response) != nil || len(response.Items) != 2 || response.Items[1].ID != "west" || response.Items[1].CanDeploy || !response.Items[1].CanShutdown {
-		t.Fatalf("unexpected shutdown permissions: %d %s", r.Code, r.Body.String())
-	}
-}
-
-func TestInferenceFleetTargetDiscoveryPreservesSingleClusterFleetReaders(t *testing.T) {
+func TestInferenceFleetTargetDiscoveryReportsConfiguredCapabilities(t *testing.T) {
 	for _, swissBackend := range []string{"", "swiss"} {
 		t.Run("backend_"+swissBackend, func(t *testing.T) {
 			cfg := &config.Config{
@@ -257,8 +241,7 @@ func TestInferenceFleetTargetDiscoveryPreservesSingleClusterFleetReaders(t *test
 				Backends:        []config.Backend{{Name: "swiss", Prefix: "/api/deploy", URL: "http://swiss.example/api"}},
 			}
 			srv, _ := fleetTestServer(t, cfg, fleetTestObject("qwen-dual"))
-			h := testHandler(srv)
-			grantFleetVerbs(t, h, "list", "get", "create")
+			h := srv.Handler()
 			bob := "bob"
 			r := do(h, "GET", fleetTargetsPath, bob, "")
 			var manifest struct {
@@ -269,16 +252,21 @@ func TestInferenceFleetTargetDiscoveryPreservesSingleClusterFleetReaders(t *test
 					CanDeploy   bool   `json:"canDeploy"`
 				} `json:"items"`
 			}
-			if r.Code != http.StatusOK || json.Unmarshal(r.Body.Bytes(), &manifest) != nil || manifest.DefaultTarget != "default" || len(manifest.Items) != 1 || manifest.Items[0].ID != "default" || manifest.Items[0].SwissPrefix != "" || manifest.Items[0].CanDeploy {
-				t.Fatalf("unexpected read-only target: %d %s", r.Code, r.Body.String())
+			if r.Code != http.StatusOK || json.Unmarshal(r.Body.Bytes(), &manifest) != nil || manifest.DefaultTarget != "default" || len(manifest.Items) != 1 || manifest.Items[0].ID != "default" {
+				t.Fatalf("unexpected target: %d %s", r.Code, r.Body.String())
+			}
+			wantPrefix := ""
+			if swissBackend != "" {
+				wantPrefix = "/api/deploy"
+			}
+			item := manifest.Items[0]
+			if item.SwissPrefix != wantPrefix || item.CanDeploy != (swissBackend != "") {
+				t.Fatalf("unexpected target capabilities: %+v", item)
 			}
 			for _, path := range []string{"/api/inference-fleets?target=default", "/api/inference-fleets/llm-route/qwen-dual?target=default"} {
 				if r := do(h, "GET", path, bob, ""); r.Code != http.StatusOK {
 					t.Fatalf("legacy read %s: %d %s", path, r.Code, r.Body.String())
 				}
-			}
-			if swissBackend != "" {
-				fleetTestError(t, do(h, "POST", "/api/inference-fleets?target=default", bob, fleetTestRequest()), http.StatusForbidden, "")
 			}
 		})
 	}

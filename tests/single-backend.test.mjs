@@ -37,7 +37,7 @@ test("single backend uses the default Fleet scope and fixed Swiss prefix even wi
   assert.equal(site.targetId, undefined);
   assert.ok(calls.includes("/api/deploy/cluster?catalogRefs=false"));
   assert.ok(calls.includes("/api/deploy/nodes"));
-  assert.ok(calls.includes("/api/inference-fleets/"));
+  assert.ok(calls.includes("/oapis/inference-fleets.modelsphere.dev/v1alpha1/model-fleets"));
   assert.ok(calls.every((path) => !path.includes("?target=") && !path.includes("/targets/default/") && !path.includes("/targets/other/")));
 });
 

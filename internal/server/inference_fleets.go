@@ -20,6 +20,10 @@ import (
 const (
 	fleetCreationAnnotation = "console.modelsphere.dev/fleet-creation"
 	fleetCreatorAnnotation  = "fleet.modelsphere.dev/created-by"
+
+	fleetOAPIPrefix           = "/oapis/inference-fleets.modelsphere.dev/v1alpha1"
+	fleetOAPICollection       = fleetOAPIPrefix + "/model-fleets"
+	legacyFleetOAPICollection = fleetOAPIPrefix + "/modelfleets"
 )
 
 type fleetMemberInput struct {
@@ -69,28 +73,46 @@ func writeFleetError(w http.ResponseWriter, err error) {
 }
 
 func (s *Server) mountInferenceFleets(mux *http.ServeMux) {
-	for _, path := range []string{"/api/inference-fleets", "/api/inference-fleets/{$}"} {
+	for _, path := range []string{fleetOAPICollection, legacyFleetOAPICollection, "/api/inference-fleets", "/api/inference-fleets/{$}"} {
 		mux.HandleFunc("GET "+path, s.handleListInferenceFleets)
 		mux.HandleFunc("POST "+path, s.handleCreateInferenceFleet)
 	}
-	mux.HandleFunc("POST /api/inference-fleets/validate-name", s.handleValidateFleetName)
-	mux.HandleFunc("POST /api/inference-fleets/prepare-namespace", s.handlePrepareFleetNamespace)
-	mux.HandleFunc("GET /api/inference-fleets/{namespace}/{name}", s.handleGetInferenceFleet)
-	mux.HandleFunc("PATCH /api/inference-fleets/{namespace}/{name}/withdraw", s.handleWithdrawInferenceFleet)
-	mux.HandleFunc("GET /api/inference-fleets/{namespace}/{name}/shutdown", s.handleFleetShutdown)
-	mux.HandleFunc("PATCH /api/inference-fleets/{namespace}/{name}/shutdown", s.handleStartFleetShutdown)
-	mux.HandleFunc("GET /api/inference-fleets/{namespace}/{name}/deletion", s.handleFleetDeletion)
-	mux.HandleFunc("DELETE /api/inference-fleets/{namespace}/{name}/deletion", s.handleStartFleetDeletion)
-	mux.HandleFunc("GET /api/inference-fleets/{namespace}/{name}/startup", s.handleFleetStartup)
-	mux.HandleFunc("PATCH /api/inference-fleets/{namespace}/{name}/startup", s.handleStartFleetStartup)
+	for _, path := range []string{
+		fleetOAPIPrefix + "/model-fleet-name-checks",
+		fleetOAPIPrefix + "/modelfleetnamechecks",
+		"/api/inference-fleets/validate-name",
+	} {
+		mux.HandleFunc("POST "+path, s.handleValidateFleetName)
+	}
+	for _, path := range []string{
+		fleetOAPIPrefix + "/model-fleet-namespace-preparations",
+		fleetOAPIPrefix + "/modelfleet-namespace-preparations",
+		fleetOAPIPrefix + "/modelfleetnamespacepreparations",
+		"/api/inference-fleets/prepare-namespace",
+	} {
+		mux.HandleFunc("POST "+path, s.handlePrepareFleetNamespace)
+	}
+	for _, path := range []string{
+		fleetOAPIPrefix + "/namespaces/{namespace}/model-fleets/{name}",
+		fleetOAPIPrefix + "/namespaces/{namespace}/modelfleets/{name}",
+		"/api/inference-fleets/{namespace}/{name}",
+	} {
+		mux.HandleFunc("GET "+path, s.handleGetInferenceFleet)
+		mux.HandleFunc("PATCH "+path+"/withdraw", s.handleWithdrawInferenceFleet)
+		mux.HandleFunc("GET "+path+"/shutdown", s.handleFleetShutdown)
+		mux.HandleFunc("PATCH "+path+"/shutdown", s.handleStartFleetShutdown)
+		mux.HandleFunc("GET "+path+"/deletion", s.handleFleetDeletion)
+		mux.HandleFunc("DELETE "+path+"/deletion", s.handleStartFleetDeletion)
+		mux.HandleFunc("GET "+path+"/startup", s.handleFleetStartup)
+		mux.HandleFunc("PATCH "+path+"/startup", s.handleStartFleetStartup)
+	}
+	mux.HandleFunc("GET "+fleetOAPIPrefix+"/fleet-targets", s.handleFleetTargets)
+	mux.HandleFunc("GET "+fleetOAPIPrefix+"/fleettargets", s.handleFleetTargets)
 	mux.HandleFunc("GET "+fleetTargetsPath, s.handleFleetTargets)
-	mux.HandleFunc(fleetTargetsPath+"/{target}/deploy/{path...}", s.handleFleetSwissProxy)
+	s.mountFleetSwissProxy(mux)
 }
 
 func (s *Server) handleListInferenceFleets(w http.ResponseWriter, r *http.Request) {
-	if !s.authorize(w, r, "list", "modelfleets", "") {
-		return
-	}
 	scope, kube, ok := s.requestFleetScope(w, r)
 	if !ok {
 		return
@@ -126,9 +148,6 @@ func (s *Server) handleListInferenceFleets(w http.ResponseWriter, r *http.Reques
 
 func (s *Server) handleGetInferenceFleet(w http.ResponseWriter, r *http.Request) {
 	name := r.PathValue("name")
-	if !s.authorize(w, r, "get", "modelfleets", name) {
-		return
-	}
 	scope, kube, ok := s.requestFleetScope(w, r)
 	if !ok {
 		return
@@ -177,9 +196,6 @@ func (s *Server) handleGetInferenceFleet(w http.ResponseWriter, r *http.Request)
 }
 
 func (s *Server) handleCreateInferenceFleet(w http.ResponseWriter, r *http.Request) {
-	if !s.authorize(w, r, "create", "modelfleets", "") {
-		return
-	}
 	scope, kube, ok := s.requestFleetScope(w, r)
 	if !ok {
 		return
@@ -187,10 +203,6 @@ func (s *Server) handleCreateInferenceFleet(w http.ResponseWriter, r *http.Reque
 	cfg := &scope.config
 	if cfg.SwissBackend == "" {
 		writeFleetError(w, fleetFailure(http.StatusServiceUnavailable, "FleetUnavailable", "inferenceFleets.swissBackend is required for creation"))
-		return
-	}
-	if (!s.multiFleetTargets() && !s.authorize(w, r, "get", backendResource, cfg.SwissBackend)) ||
-		(s.multiFleetTargets() && !s.authorize(w, r, "create", backendResource, cfg.SwissBackend)) {
 		return
 	}
 	var input fleetCreateRequest
@@ -285,9 +297,6 @@ func (s *Server) handleCreateInferenceFleet(w http.ResponseWriter, r *http.Reque
 	creator := identityFrom(r.Context()).Name
 	record := fleetCreation{OperationID: operationID, Request: input.fleetRequest}
 	if input.ManagedNamespaceUID != "" {
-		if !s.authorize(w, r, "create", backendResource, cfg.SwissBackend) {
-			return
-		}
 		if err := captureFleetNamespace(ctx, kube, scope, creator, input.ManagedNamespaceUID, &record); err != nil {
 			writeFleetError(w, err)
 			return
@@ -309,6 +318,12 @@ func (s *Server) handleCreateInferenceFleet(w http.ResponseWriter, r *http.Reque
 		return
 	}
 	location := url.URL{Path: "/api/inference-fleets/" + cfg.Namespace + "/" + input.Name}
+	switch r.URL.Path {
+	case fleetOAPICollection:
+		location.Path = fleetOAPIPrefix + "/namespaces/" + cfg.Namespace + "/model-fleets/" + input.Name
+	case legacyFleetOAPICollection:
+		location.Path = fleetOAPIPrefix + "/namespaces/" + cfg.Namespace + "/modelfleets/" + input.Name
+	}
 	if scope.explicit {
 		location.RawQuery = url.Values{"target": {scope.id}}.Encode()
 	}

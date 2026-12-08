@@ -14,9 +14,6 @@ import (
 
 func (s *Server) handleWithdrawInferenceFleet(w http.ResponseWriter, r *http.Request) {
 	name := r.PathValue("name")
-	if !s.authorize(w, r, "get", "modelfleets", name) || !s.authorize(w, r, "update", "modelfleets", name) {
-		return
-	}
 	scope, kube, ok := s.requestFleetScope(w, r)
 	if !ok {
 		return
@@ -28,9 +25,6 @@ func (s *Server) handleWithdrawInferenceFleet(w http.ResponseWriter, r *http.Req
 	}
 	if cfg.SwissBackend == "" {
 		writeFleetError(w, fleetFailure(http.StatusServiceUnavailable, "FleetUnavailable", "inferenceFleets.swissBackend is required for withdrawal"))
-		return
-	}
-	if (!s.multiFleetTargets() && !s.authorize(w, r, "get", backendResource, cfg.SwissBackend)) || !s.authorize(w, r, "create", backendResource, cfg.SwissBackend) {
 		return
 	}
 	var input struct {

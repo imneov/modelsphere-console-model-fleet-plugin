@@ -27,6 +27,10 @@ consumed:
 `)
 	t.Setenv("FLEET_SWISS_KEY_0", "test-key")
 	found := make(map[string]bool)
+	proxyMatchers := map[string]string{
+		"console-fleetd":      "/api/inference-fleets/*",
+		"console-fleetd-oapi": "/oapis/inference-fleets.modelsphere.dev/v1alpha1/*",
+	}
 	roleVerbs := map[string][]string{
 		"inference-fleets-plugin-reader":   {"get"},
 		"inference-fleets-plugin-creator":  {"get", "create"},
@@ -55,12 +59,15 @@ consumed:
 				t.Fatalf("unexpected fleetd ingress: %v", ingress)
 			}
 		case "ReverseProxy":
+			name, _, _ := unstructured.NestedString(object, "metadata", "name")
 			host, _, _ := unstructured.NestedString(object, "spec", "upstream", "host")
 			prefix, _, _ := unstructured.NestedString(object, "spec", "matcher", "path")
+			method, _, _ := unstructured.NestedString(object, "spec", "matcher", "method")
 			auth, _, _ := unstructured.NestedBool(object, "spec", "directives", "authProxy")
-			if host != "console-fleetd.modelsphere.svc" || prefix != "/api/inference-fleets/*" || !auth {
+			if host != "console-fleetd.modelsphere.svc" || prefix == "" || prefix != proxyMatchers[name] || method != "*" || !auth {
 				t.Fatalf("unexpected Fleet proxy: %v", object)
 			}
+			delete(proxyMatchers, name)
 		case "ConfigMap":
 			name, _, _ := unstructured.NestedString(object, "metadata", "name")
 			if name != "console-fleetd" {
@@ -85,29 +92,31 @@ consumed:
 			}
 		case "ClusterRole", "ClusterRoleBinding":
 			name, _, _ := unstructured.NestedString(object, "metadata", "name")
-			if name != "console-fleetd-modelsphere-iam-read" {
-				continue
+			if name == "console-fleetd-modelsphere-iam-read" {
+				t.Fatalf("obsolete fleetd IAM read grant: %v", object)
 			}
-			if kind == "ClusterRole" {
-				rules, _, _ := unstructured.NestedSlice(object, "rules")
-				want := []any{
-					map[string]any{"apiGroups": []any{"iam.theriseunion.io"}, "resources": []any{"iamrolebindings"}, "verbs": []any{"list"}},
-					map[string]any{"apiGroups": []any{"iam.theriseunion.io"}, "resources": []any{"iamroles"}, "verbs": []any{"get"}},
-				}
-				if !reflect.DeepEqual(rules, want) {
-					t.Fatalf("unexpected Fleet IAM read rules: %v", rules)
-				}
-			} else {
-				subjects, _, _ := unstructured.NestedSlice(object, "subjects")
-				want := []any{map[string]any{"kind": "ServiceAccount", "name": "console-fleetd", "namespace": "modelsphere"}}
-				ref, _, _ := unstructured.NestedString(object, "roleRef", "name")
-				if !reflect.DeepEqual(subjects, want) || ref != name {
-					t.Fatalf("unexpected Fleet IAM read binding: %v", object)
-				}
-			}
+			continue
 		case "IAMRole":
 			name, _, _ := unstructured.NestedString(object, "metadata", "name")
 			backend, _, _ := unstructured.NestedSlice(object, "spec", "rules")
+			wantRules := 2
+			if name == "inference-fleets-plugin-reader" {
+				wantRules = 1
+			}
+			if len(backend) != wantRules {
+				t.Fatalf("unexpected IAM rules on %s: %v", name, backend)
+			}
+			if len(backend) == 2 {
+				directSwiss := backend[1].(map[string]any)
+				verbs := []any{"get"}
+				if name == "inference-fleets-plugin-creator" {
+					verbs = append(verbs, "create")
+				}
+				want := map[string]any{"apiGroups": []any{"iam.theriseunion.io"}, "resources": []any{"backends"}, "resourceNames": []any{"swiss"}, "verbs": verbs}
+				if !reflect.DeepEqual(directSwiss, want) {
+					t.Fatalf("unexpected direct Swiss rule on %s: %v", name, directSwiss)
+				}
+			}
 			rule := backend[0].(map[string]any)
 			resources, _, _ := unstructured.NestedStringSlice(rule, "resources")
 			resourceNames, _, _ := unstructured.NestedStringSlice(rule, "resourceNames")
@@ -126,7 +135,10 @@ consumed:
 	if len(roleVerbs) != 0 {
 		t.Errorf("missing Fleet IAM roles: %v", roleVerbs)
 	}
-	for _, kind := range []string{"NetworkPolicy", "ReverseProxy", "ConfigMap", "RoleBinding", "ClusterRole", "ClusterRoleBinding"} {
+	if len(proxyMatchers) != 0 {
+		t.Errorf("missing Fleet reverse proxies: %v", proxyMatchers)
+	}
+	for _, kind := range []string{"NetworkPolicy", "ReverseProxy", "ConfigMap", "RoleBinding"} {
 		if !found[kind] {
 			t.Errorf("missing %s", kind)
 		}

@@ -23,9 +23,6 @@ func validFleetServiceName(name string) bool {
 // Check availability without reserving or creating any resources during preview.
 // Preparation and publication repeat conflict checks to handle concurrent requests.
 func (s *Server) handleValidateFleetName(w http.ResponseWriter, r *http.Request) {
-	if !s.authorize(w, r, "create", "modelfleets", "") {
-		return
-	}
 	scope, kube, ok := s.requestFleetScope(w, r)
 	if !ok {
 		return

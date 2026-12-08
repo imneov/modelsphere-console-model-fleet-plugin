@@ -176,9 +176,6 @@ func (s *Server) fleetShutdownViews(ctx context.Context, scope fleetScope) map[s
 
 func (s *Server) fleetShutdownTarget(w http.ResponseWriter, r *http.Request, requireWrite bool) (fleetScope, *cluster.Kube, *unstructured.Unstructured) {
 	name := r.PathValue("name")
-	if !s.authorize(w, r, "get", "modelfleets", name) || requireWrite && !s.authorize(w, r, "update", "modelfleets", name) {
-		return fleetScope{}, nil, nil
-	}
 	scope, kube, ok := s.requestFleetScope(w, r)
 	if !ok {
 		return fleetScope{}, nil, nil
@@ -195,9 +192,6 @@ func (s *Server) fleetShutdownTarget(w http.ResponseWriter, r *http.Request, req
 		backend, configured := s.fleetSwissBackend(scope.config.SwissBackend)
 		if !configured {
 			writeFleetError(w, fleetFailure(http.StatusServiceUnavailable, "FleetShutdownUnavailable", "the Fleet needs a configured Swiss backend"))
-			return fleetScope{}, nil, nil
-		}
-		if (!s.multiFleetTargets() && !s.authorize(w, r, "get", backendResource, backend.Name)) || !s.authorize(w, r, "create", backendResource, backend.Name) {
 			return fleetScope{}, nil, nil
 		}
 		if backend.APIKey() == "" {

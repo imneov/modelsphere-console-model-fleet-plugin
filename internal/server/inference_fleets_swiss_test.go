@@ -133,7 +133,7 @@ func TestInferenceFleetSwissGatewayDistinguishesEmptyConsumers(t *testing.T) {
 			var swissCalls atomic.Int32
 			srv, dyn := fleetCreateTestServer(t, func(string, map[string]any) { swissCalls.Add(1) })
 			srv.cfg.InferenceFleets.Gateway.AuthConsumers = tc.consumers
-			h := testHandler(srv)
+			h := srv.Handler()
 			token := "admin"
 			response := do(h, http.MethodPost, "/api/inference-fleets", token, fleetTestRequest())
 			if tc.consumers == nil {

@@ -18,12 +18,10 @@ type Server struct {
 	fleetKubes           map[string]func() (*cluster.Kube, error)
 	fleetShutdown        *fleetShutdownStore
 	fleetDeletionEnabled bool
-	checkAccess          func(*http.Request, string, string, string) (bool, error)
 }
 
 func New(cfg *config.Config, kube *cluster.Kube, log *slog.Logger) *Server {
 	s := &Server{cfg: cfg, kube: kube, log: log, fleetKubes: configuredFleetKubes(cfg)}
-	s.checkAccess = platformAccess
 	if cfg.Operations.Shutdown || cfg.Operations.Delete {
 		s.fleetShutdown = newFleetShutdownStore(kube, cfg.Operations.Namespace, cfg.Operations.Owner)
 		s.fleetDeletionEnabled = cfg.Operations.Delete
@@ -51,7 +49,7 @@ func (s *Server) Handler() http.Handler {
 			writeFleetError(w, fleetFailure(http.StatusUnauthorized, "Unauthenticated", "trusted Console proxy identity is required"))
 			return
 		}
-		id := s.proxyIdentity(r, strings.TrimSpace(users[0]))
+		id := &identity{Name: strings.TrimSpace(users[0]), Groups: r.Header.Values("X-Remote-Group")}
 		api.ServeHTTP(w, r.WithContext(withIdentity(r.Context(), id)))
 	}))
 	return mux

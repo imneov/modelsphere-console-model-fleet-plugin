@@ -442,20 +442,23 @@ interface SwissModelDetail {
   localPath?: string;
 }
 
-const fleetCollection = "/api/inference-fleets/";
-const fleetTargets = `${fleetCollection}targets`;
+const fleetOAPIPrefix = "/oapis/inference-fleets.modelsphere.dev/v1alpha1";
+const fleetCollection = `${fleetOAPIPrefix}/model-fleets`;
+const fleetTargets = `${fleetOAPIPrefix}/fleet-targets`;
+const legacyFleetPrefix = "/api/inference-fleets";
 const legacySwissPrefix = "/api/deploy";
 const consoleSwissPrefix = "/oapis/swiss.modelsphere.dev/v1alpha1";
 const legacyTarget: FleetTarget = { id: "", label: "当前集群", swissPrefix: legacySwissPrefix, canDeploy: true, canShutdown: true };
-const fleetPath = (ns: string, name: string) => `${fleetCollection}${encodeURIComponent(ns)}/${encodeURIComponent(name)}`;
+const fleetPath = (ns: string, name: string) =>
+  `${fleetOAPIPrefix}/namespaces/${encodeURIComponent(ns)}/model-fleets/${encodeURIComponent(name)}`;
 const targetIdPattern = /^[a-z0-9](?:[-a-z0-9]{0,61}[a-z0-9])?$/;
-const targetDeployPrefix = (id: string) => `${fleetTargets}/${encodeURIComponent(id)}/deploy`;
+const targetDeployPrefix = (id: string) => `${legacyFleetPrefix}/targets/${encodeURIComponent(id)}/deploy`;
 
 function isSingleSwissPrefix(prefix: string) {
   if (prefix === consoleSwissPrefix) return true;
   return /^\/api(?:\/[A-Za-z0-9_.~-]+)+$/.test(prefix)
     && !prefix.split("/").some((segment) => segment === "." || segment === "..")
-    && prefix !== fleetCollection.slice(0, -1) && !prefix.startsWith(fleetCollection);
+    && prefix !== legacyFleetPrefix && !prefix.startsWith(`${legacyFleetPrefix}/`);
 }
 
 function query(params: Record<string, string | undefined>) {
@@ -797,7 +800,7 @@ export function createApi(transport: Transport, target: FleetTarget = legacyTarg
   const modelPath = (model: string) => `${deployPrefix}/catalog/${encodeURIComponent(model)}`;
 
   async function request<T = unknown>(path: string, options: { method?: "PATCH" | "DELETE"; body?: object; signal?: AbortSignal; expected?: number | readonly number[] } = {}): Promise<T> {
-    if (!deployPrefix && path !== fleetTargets && !path.startsWith(fleetCollection)) {
+    if (!deployPrefix && !path.startsWith(`${fleetOAPIPrefix}/`)) {
       throw new ApiError("当前集群没有配置 Swiss 部署服务。", 403, "DeploymentDisabled");
     }
     const { body, signal, expected, method } = options;
@@ -1150,11 +1153,11 @@ export function createApi(transport: Transport, target: FleetTarget = legacyTarg
       return getPlan(member, `${releasePath(member)}/revisions/${encodeURIComponent(revision)}/plan`);
     },
     async validateName(name, signal) {
-      const result = await request(scopedFleetPath(`${fleetCollection}validate-name`), { body: { name }, signal, expected: 200 });
+      const result = await request(scopedFleetPath(`${fleetOAPIPrefix}/model-fleet-name-checks`), { body: { name }, signal, expected: 200 });
       if (!isRecord(result) || result.name !== name) throw new ApiError("Console 返回的服务名称与校验请求不一致。", 200);
     },
     async prepareNamespace(name, operationId, signal) {
-      const result = await request(scopedFleetPath(`${fleetCollection}prepare-namespace`), { body: { name, operationId }, signal, expected: 200 });
+      const result = await request(scopedFleetPath(`${fleetOAPIPrefix}/model-fleet-namespace-preparations`), { body: { name, operationId }, signal, expected: 200 });
       if (!isRecord(result) || result.namespace !== name || !optionalFields(result, ["managedNamespaceUID"], isText)) {
         throw new ApiError("Console 返回的成员命名空间与创建请求不一致。", 200);
       }

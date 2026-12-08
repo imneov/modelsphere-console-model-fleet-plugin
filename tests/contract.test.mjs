@@ -18,14 +18,16 @@ const { executeCreation, namespaceRestartWarning, previewCreation, resourceRange
 const { saveDeploymentYaml } = await import("../src/deploymentYaml.ts");
 const { fleetNamespace, mockTargetsTransport, mockTransport, newMockState, secondSite } = await import("../preview/data.ts");
 
-const fleetPath = "/api/inference-fleets/";
+const fleetOAPIPrefix = "/oapis/inference-fleets.modelsphere.dev/v1alpha1";
+const fleetPath = `${fleetOAPIPrefix}/model-fleets`;
+const fleetDetail = (namespace, name) => `${fleetOAPIPrefix}/namespaces/${namespace}/model-fleets/${name}`;
 const deployPath = "/api/deploy";
 const clusterPath = "/cluster?catalogRefs=false";
 const actor = { origin: "https://console.example.com", username: "test" };
 const wait = globalThis.setTimeout;
 const install = `${deployPath}/install`;
 const apply = `${deployPath}/apply`;
-const prepareNamespace = `${fleetPath}prepare-namespace`;
+const prepareNamespace = `${fleetOAPIPrefix}/model-fleet-namespace-preparations`;
 const draft = {
   fleetName: "qwen-dual", modelName: "qwen3-8b",
   localPath: "/weights/qwen", catalog: "models", model: "qwen3-8b",
@@ -99,16 +101,16 @@ test("empty, 403 and 404 responses have distinct meanings", async (t) => {
     { status: 422, code: "ModelNameMismatch", member: "member-02", message: "model mismatch" });
 });
 
-test("Fleet collection accepts both native paths directly and preserves the detail path", async (t) => {
+test("Fleet client uses OAPI paths and the preview still accepts legacy collection paths", async (t) => {
   const { api, calls, state } = harness(t, { readOnly: true });
   await api.listFleets();
   await api.getFleet("llm-route", "missing");
   await assert.rejects(api.createFleet({ name: "fleet", modelName: "model", members: [] }), { status: 403 });
   assert.deepEqual(calls.map(({ method, path }) => [method, path]), [
-    ["GET", "/api/inference-fleets/"], ["GET", "/api/inference-fleets/llm-route/missing"], ["POST", "/api/inference-fleets/"],
+    ["GET", fleetPath], ["GET", fleetDetail("llm-route", "missing")], ["POST", fleetPath],
   ]);
   const transport = mockTransport(state, () => {}, { readOnly: true });
-  for (const path of ["/api/inference-fleets", "/api/inference-fleets/"]) {
+  for (const path of [fleetPath, `${fleetOAPIPrefix}/modelfleets`, "/api/inference-fleets", "/api/inference-fleets/"]) {
     const list = await transport(path, { method: "GET" });
     assert.equal(list.status, 200);
     assert.deepEqual(await list.json(), { namespace: fleetNamespace, items: [] });
@@ -238,7 +240,7 @@ test("Fleet creation rejects a different cluster or inventory before offering it
 });
 
 test("target discovery uses the selected endpoint and keeps old and read-only Console listings available", async () => {
-  const targetsPath = `${fleetPath}targets`;
+  const targetsPath = `${fleetOAPIPrefix}/fleet-targets`;
   const target = { id: "default", label: "默认集群", swissPrefix: "/api/backends/swiss", canDeploy: true, canShutdown: true };
   const namespace = { namespace: fleetNamespace, items: [] };
   const calls = [];
@@ -361,14 +363,14 @@ test("same-named Fleets in two clusters keep catalog, GPU, paths, recovery, writ
   assert.ok(Object.values(secondary.releases).every(({ status }) => status.total === 0));
 });
 
-test("native Fleet publication requires Swiss read permission and keeps installed members on a 403", async (t) => {
+test("Fleet publication keeps installed members on a 403 and uses separate permissions from Swiss", async (t) => {
   const { api, fault, writes, state } = harness(t);
   const operation = await begin(api);
   fault((call, next) => call.path === fleetPath && call.method === "POST"
-    ? responseError(403, "没有 Swiss backend 的读取权限", "Forbidden")
+    ? responseError(403, "没有创建 Fleet 的权限", "Forbidden")
     : next());
   const failed = await continueOperation(api, operation);
-  assert.match(failed.error, /Swiss backend 的读取权限/);
+  assert.match(failed.error, /没有创建 Fleet 的权限/);
   assert.ok(failed.members.every((member) => member.phase === "ready"));
   assert.equal(failed.request.operationId, operation.id);
   assert.equal(writes(install).length, 2);
@@ -376,11 +378,10 @@ test("native Fleet publication requires Swiss read permission and keeps installe
   const fleetOnly = createApi(mockTransport(state, () => {}, { swissDenied: true }));
   assert.deepEqual(await fleetOnly.listFleets(), { namespace: fleetNamespace, items: [] });
   await assert.rejects(fleetOnly.loadWizard(), { status: 403 });
-  await assert.rejects(fleetOnly.createFleet(failed.request), { status: 403, message: "没有 Swiss backend 的读取权限" });
 
   const swissReader = createApi(mockTransport(state, () => {}, { swissReadOnly: true }));
   await assert.rejects(swissReader.compose(operation.preview.members[0].planRequest), { status: 403 });
-  assert.equal((await swissReader.createFleet(failed.request)).creation.operationId, operation.id);
+  assert.equal((await fleetOnly.createFleet(failed.request)).creation.operationId, operation.id);
 });
 
 test("two GPU groups render versioned plans, install using confirmed hashes and publish cross-namespace members", async (t) => {
@@ -560,7 +561,7 @@ test("an actual model name mismatch prevents Fleet publication", async (t) => {
 test("Fleet shutdown reads a durable blocked result and resumes it with the same operation ID", async (t) => {
   const { api, state, calls } = harness(t);
   const { fleet } = await continueOperation(api, await begin(api, { ...draft, members: [draft.members[0]] }));
-  const path = `${fleetPath}${fleet.metadata.namespace}/${fleet.metadata.name}/shutdown`;
+  const path = `${fleetDetail(fleet.metadata.namespace, fleet.metadata.name)}/shutdown`;
   assert.equal(await api.getFleetShutdown(fleet.metadata), null);
   const started = await api.startFleetShutdown(fleet.metadata);
   assert.equal(started.phase, "pending");
@@ -599,7 +600,7 @@ test("Fleet shutdown reads a durable blocked result and resumes it with the same
 test("Fleet shutdown rejects malformed or mismatched progress and never writes through an old Console route", async (t) => {
   const { api, fault, state, calls } = harness(t);
   const { fleet } = await continueOperation(api, await begin(api));
-  const path = `${fleetPath}${fleet.metadata.namespace}/${fleet.metadata.name}/shutdown`;
+  const path = `${fleetDetail(fleet.metadata.namespace, fleet.metadata.name)}/shutdown`;
   const operation = await api.startFleetShutdown(fleet.metadata);
   fault(({ path: actual }, next) => actual === path ? Response.json({ ...operation, fleetUID: "different" }) : next());
   await assert.rejects(api.getFleetShutdown(fleet.metadata), /与当前 Fleet 不匹配/);
@@ -615,7 +616,7 @@ test("Fleet shutdown rejects malformed or mismatched progress and never writes t
 test("Fleet startup scopes requests to the target and reads progress only for the current Fleet", async () => {
   const target = { id: "gpu-west", label: "West", swissPrefix: "/api/inference-fleets/targets/gpu-west/deploy", canDeploy: true, canShutdown: true };
   const fleet = { name: "qwen", namespace: "llm-route", uid: "west-fleet", generation: 2 };
-  const path = `${fleetPath}${fleet.namespace}/${fleet.name}/startup?target=${target.id}`;
+  const path = `${fleetDetail(fleet.namespace, fleet.name)}/startup?target=${target.id}`;
   const calls = [];
   const operation = {
     id: "durable-startup", fleetUID: fleet.uid, phase: "pending", updatedAt: "2026-11-30T00:00:00Z",
@@ -877,13 +878,13 @@ test("deletion is confirmed, scoped and remains queryable after the Fleet disapp
   const queued = await api.startFleetDeletion(metadata, "delete-me");
   assert.equal(queued.phase, "pending");
   assert.deepEqual(JSON.parse(calls.at(-1)[1].body), { uid: "delete-uid", generation: 1, confirmName: "delete-me" });
-  assert.equal(calls.at(-1)[0], "/api/inference-fleets/llm-route/delete-me/deletion?target=gpu-a");
+  assert.equal(calls.at(-1)[0], `${fleetDetail("llm-route", "delete-me")}/deletion?target=gpu-a`);
   let operation;
   for (let i = 0; i < 5; i++) operation = await api.getFleetDeletion(metadata);
   assert.equal(operation.phase, "completed");
   assert.equal(state.fleets.length, 0);
   assert.equal((await api.getFleetDeletion(metadata)).phase, "completed");
-  assert.equal(calls.at(-1)[0], "/api/inference-fleets/llm-route/delete-me/deletion?target=gpu-a&uid=delete-uid");
+  assert.equal(calls.at(-1)[0], `${fleetDetail("llm-route", "delete-me")}/deletion?target=gpu-a&uid=delete-uid`);
 });
 
 test("deletion never treats unrelated 404s or another Fleet's progress as absence", async () => {

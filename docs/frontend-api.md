@@ -7,7 +7,7 @@ Fleet API 由 fleetd 提供，经 Console 动态插件代理访问。快速创�
 | 项目 | 约定 |
 | --- | --- |
 | 插件页面 | `/inference-fleets`；快速创建 `/inference-fleets/new`。 |
-| Fleet API | 插件后端接口。集合路径为 `/api/inference-fleets/`；详情为 `/api/inference-fleets/{namespace}/{name}`。 |
+| Fleet API | 插件后端的 OAPI，前缀为 `/oapis/inference-fleets.modelsphere.dev/v1alpha1`。 |
 | Swiss API | 通过 `/oapis/swiss.modelsphere.dev/v1alpha1` 访问当前 Swiss 的 `/api`，兼容旧 Console 的 `/api/deploy`。 |
 | HTTP transport | 使用宿主 `getBusiness().console.apiFetch`，沿用登录与会话处理。 |
 | 请求与响应 | JSON；写请求设置 `Content-Type: application/json`，读取设置 `Accept: application/json`。 |
@@ -17,9 +17,25 @@ Fleet API 由 fleetd 提供，经 Console 动态插件代理访问。快速创�
 
 所有路径参数分别使用 `encodeURIComponent`，查询参数使用 `URLSearchParams`。浏览器不读取后端 API Key，不自行构造 `X-Remote-*`。
 
-集合请求需要尾斜杠以匹配动态代理。插件的 Fleet 列表、详情、创建及电源操作均省略 `target` 参数，使用默认目标。后端仍兼容显式目标参数。
+OAPI 集合使用无尾斜杠的资源路径。原 Fleet API 路径继续兼容已部署的前端。插件的 Fleet 列表、详情、创建及电源操作均省略 `target` 参数，使用默认目标。后端仍兼容显式目标参数。
 
-`GET /api/inference-fleets/targets` 返回 `{defaultTarget, items}`。每项包含 `{id, label, swissPrefix, canDeploy, canShutdown, shutdownAvailable}`。多目标模式只返回调用者可读取对应 Swiss backend 的目标，Swiss 前缀为 `/api/inference-fleets/targets/{id}/deploy`。单目标继续使用该 backend 原有前缀。只有 Fleet 读取权限时，单目标的 `swissPrefix` 为空，两个操作权限字段均为 `false`。`canShutdown` 表示可以向此目标的 Swiss 写入，`shutdownAvailable` 表示站点已启用后台关机并配置服务凭据。关机接口仍需对应 Fleet 的 `get/update`。插件从发现响应读取默认目标的操作权限，部署请求使用 Console 的 Swiss 代理。创建向导不显示集群选择；恢复旧记录时校验账号、站点名、Fleet 命名空间及旧目标 ID 是否对应当前默认目标，匹配后移除旧目标 ID。
+正式路径使用下表的短横线拼法。此前发布的 OAPI 拼法继续作为兼容入口。
+
+以下路径均相对于 Fleet OAPI 前缀。列表与创建使用目标配置的 Fleet 命名空间。详情及子资源在路径中携带命名空间。
+
+| 方法 | 路径 | 用途 |
+| --- | --- | --- |
+| GET、POST | `/model-fleets` | 列表、创建 |
+| GET | `/namespaces/{namespace}/model-fleets/{name}` | 详情 |
+| POST | `/model-fleet-name-checks` | 校验服务名 |
+| POST | `/model-fleet-namespace-preparations` | 准备成员命名空间 |
+| GET | `/fleet-targets` | 查询目标和操作能力 |
+| PATCH | `/namespaces/{namespace}/model-fleets/{name}/withdraw` | 撤下流量 |
+| GET、PATCH | `/namespaces/{namespace}/model-fleets/{name}/shutdown` | 查询、提交关机 |
+| GET、PATCH | `/namespaces/{namespace}/model-fleets/{name}/startup` | 查询、提交开机 |
+| GET、DELETE | `/namespaces/{namespace}/model-fleets/{name}/deletion` | 查询、提交删除 |
+
+`GET /oapis/inference-fleets.modelsphere.dev/v1alpha1/fleet-targets` 返回 `{defaultTarget, items}`。每项包含 `{id, label, swissPrefix, canDeploy, canShutdown, canDelete, shutdownAvailable}`。这些字段描述站点配置，前端同时使用 Console 的 UI 权限控制操作入口。多目标模式使用 `/api/inference-fleets/targets/{id}/deploy` 访问 Fleet 使用的 Swiss 接口。单目标使用该站点的 Console Swiss 代理。创建向导省略目标选择。恢复旧记录时校验账号、站点名、Fleet 命名空间及旧目标 ID 是否对应当前默认目标，匹配后移除旧目标 ID。
 
 ## 2. Fleet 数据类型
 
@@ -106,7 +122,7 @@ export interface ApiErrorBody {
 ### 3.1 列表
 
 ```http
-GET /api/inference-fleets/
+GET /oapis/inference-fleets.modelsphere.dev/v1alpha1/model-fleets
 ```
 
 成功：`200 OK`，响应为 `FleetListResponse`。没有分页、搜索或排序参数，前端在返回数据上搜索、排序和展开成员。空列表也返回权威 namespace：
@@ -163,7 +179,7 @@ GET /api/inference-fleets/
 ### 3.2 详情
 
 ```http
-GET /api/inference-fleets/{namespace}/{name}
+GET /oapis/inference-fleets.modelsphere.dev/v1alpha1/namespaces/{namespace}/model-fleets/{name}
 ```
 
 成功：`200 OK`，直接返回 `FleetView`，没有 `fleet` 或 `item` 包装。
@@ -173,7 +189,7 @@ GET /api/inference-fleets/{namespace}/{name}
 ### 3.3 创建
 
 ```http
-POST /api/inference-fleets/
+POST /oapis/inference-fleets.modelsphere.dev/v1alpha1/model-fleets
 Content-Type: application/json
 ```
 
@@ -223,7 +239,7 @@ POST 仅接受上表字段，未知字段（包括自行指定 gateway、硬件�
 
 ### 3.4 关机
 
-`PATCH /api/inference-fleets/{namespace}/{name}/shutdown` 提交当前 Fleet 的 `{uid, generation}`，创建操作或继续可重试的关机。成功返回 `202` 或 `200`，响应为关机进度对象。同路径 GET 查询当前记录，`404` 表示当前没有进度可展示。列表和详情也可以通过可选的 `shutdown` 字段返回进度对象。
+`PATCH /oapis/inference-fleets.modelsphere.dev/v1alpha1/namespaces/{namespace}/model-fleets/{name}/shutdown` 提交当前 Fleet 的 `{uid, generation}`，创建操作或继续可重试的关机。成功返回 `202` 或 `200`，响应为关机进度对象。同路径 GET 查询当前记录，`404` 表示当前没有进度可展示。列表和详情也可以通过可选的 `shutdown` 字段返回进度对象。
 
 | 字段 | 前端处理 |
 | --- | --- |
@@ -286,19 +302,16 @@ POST 仅接受上表字段，未知字段（包括自行指定 gateway、硬件�
 
 ## 5. 权限与错误
 
-Console 先按 HTTP 方法检查插件后端权限。GET 对应 `get`，创建和准备命名空间的 POST 对应 `create`，开关机和撤回的 PATCH 对应 `update`，彻底删除的 DELETE 对应 `delete`。fleetd 继续检查下表的 Fleet 对象和 Swiss 授权。
+Console 按 HTTP 方法检查 `backends/inference-fleets`。权限覆盖配置中的全部 Fleet 目标。
 
-| 操作 | UI 权限 | 服务端实际校验 |
+| 操作 | UI 权限 | Console 权限 |
 | --- | --- | --- |
-| 列表入口 | `inference-fleets.view` | IAM `modelfleets` 的 `list`。 |
-| 详情与恢复 GET | 查看权限 | IAM `modelfleets` 的 `get`。 |
-| 快速创建入口 | `inference-fleets.create` | Fleet POST 要求 `modelfleets.create`，并检查配置 Swiss backend 的 `get`。 |
-| 关机、继续关机 | `inference-fleets.shutdown` | IAM `modelfleets` 的 `get/update`，及所选 Swiss backend 的 `get/create`。 |
-| Swiss 读取、Plan/Diff/Install/Apply | 创建流程内 | Swiss 代理 GET 要求 `backends/<swiss-name>.get`，POST 要求 `create`；还受 Swiss `allowDeploy` 控制。 |
+| 列表、详情与进度查询 | `inference-fleets.view` | `get` |
+| 名称检查、命名空间准备、创建 | `inference-fleets.create` | `create` |
+| 开机、关机、撤回 | `inference-fleets.shutdown` | `update` |
+| 删除 | `inference-fleets.delete` | `delete` |
 
-上述 IAM 资源均属于 `iam.theriseunion.io`。Fleet 创建角色授予 `modelfleets` 的 list/get/create；创建校验需要 Swiss backend get，向导安装另需 Swiss backend create。Console ServiceAccount 的 Kubernetes Fleet 读取/创建权限由站点命名空间 Role 授予，与用户 IAM 分开。
-
-UI 用 SDK `usePermissions().hasPermission` 控制入口，继续使用 `inference-fleets.view/create`。UI 权限不能证明 IAM 动作权限已授予，接口 403 仍须处理。`allowDeploy=false` 禁止 Plan/Diff/Install/Apply。现有 `/api/capabilities` 的 `canWrite` 同时要求 backend create 和 update，不能直接用其 false 判定本次 Swiss POST 流程无权执行。[权限源码](/Users/cattan/Documents/git_repos/modelsphere/console/internal/server/capabilities.go:33)
+浏览器直接请求 Swiss 时，Console 按对应 Swiss backend 的 `get/create` 权限放行。Fleet 的目标内 Swiss 代理使用 Fleet backend 的 `get/create` 权限，仅开放 Fleet 使用的查询、Plan、Diff、Install 和 Apply。站点的 `allowDeploy` 仍由 Swiss 和部署流程检查。fleetd 用自己的 Kubernetes 和 Swiss 服务凭据执行业务操作。前端仍须处理接口返回的 403。
 
 Fleet handler 的业务错误包含 `code`；Console 通用登录/授权中间件和 Swiss 错误可能只有 `{ "error": "..." }`，因此 `code` 必须可选。错误适配器保存 HTTP status、error、code、member；不依赖英文 message 做业务分支。
 
@@ -385,7 +398,7 @@ GET Fleet 列表，保存 Fleet namespace
   → 每个成员 Plan → Diff
   → 展示实际 release / 配方版本 / 推理实例范围 / 差异
   → 用户确认一次，保存操作记录
-  → POST /api/inference-fleets/prepare-namespace，提交 {name, operationId}，记录返回的可选 managedNamespaceUID
+  → POST /oapis/inference-fleets.modelsphere.dev/v1alpha1/model-fleet-namespace-preparations，提交 {name, operationId}，记录返回的可选 managedNamespaceUID
   → 逐成员 Install → 查询实际状态与 ModelRoute
   → 全部完成后 POST Fleet，托管命名空间随请求传入 managedNamespaceUID
   → 201 或 GET 确认本次已创建 → 返回列表跟踪发布状态
@@ -429,19 +442,19 @@ Install 的 `note` 统一携带可识别的标记，例如 `inference-fleets:<op
 
 ## 9. 前端 agent 的修改与验收清单
 
-1. `src/api.ts`：集合 GET/POST 使用 `/api/inference-fleets/`，详情路径不变；`listFleets()` 保留 `{namespace, items}`。详情和创建按裸 Fleet 解析，保留 metadata、creation、可选 code/member，创建提交 operationId。
+1. `src/api.ts` 使用上表的 OAPI 路径。`listFleets()` 保留 `{namespace, items}`。详情和创建按裸 Fleet 解析，保留 metadata、creation、可选 code/member，创建提交 operationId。
 2. `src/creation.ts`：保存原始 PlanRequest 和完整 Plan；恢复比较操作记录、UID、成员顺序及实际 Route；覆盖失败 release 的 Diff/Apply、hash 丢失和自动伸缩分支。
 3. `src/FleetList.tsx`：缺失状态显示「发布中」；按当前 generation 判断条件；正确展示 Disabled/NotFound，保留未知与零的区别。
-4. `src/runtime.tsx`、`src/QuickCreate.tsx`：使用权威 namespace；UI 保留 `inference-fleets.view/create`，API 权限使用原生 `modelfleets` list/get/create，创建另查 Swiss backend get；处理真实 403；保留逐项进度和恢复入口；201 后返回列表并轮询。
+4. `src/runtime.tsx`、`src/QuickCreate.tsx`：使用权威 namespace；UI 保留 `inference-fleets.view/create`，Fleet API 权限由 Console 按 `backends/inference-fleets` 校验；处理真实 403；保留逐项进度和恢复入口；201 后返回列表并轮询。
 5. preview/mock 使用本文响应格式，覆盖空列表、手工 Fleet、无 status、旧 generation、当前同步失败但 endpoint 存在、实际权重为 0、用户会话过期。已有旧代理错误兼容分支可以保留，但不作为本版 Fleet 新接口的必需契约。
 6. 联调 `llm-route/qwen-trial`：一行 H800、1 成员、1 就绪副本、并发容量 50，展开显示实际 Route。
 7. 验收只读权限、Fleet 与 Swiss 分别缺权、Console SA 缺权、同名冲突、第二成员失败恢复、Install/Fleet 响应丢失、Fleet 单独重试，以及第一成员自动伸缩后恢复第二成员。
-8. 验证带尾斜杠的集合请求经 Console 动态代理直接转发。双硬件验收须得到两个 release、两条 Route、一行 Fleet，并通过实际 status.endpoint 使用统一 modelName 完成真实推理；前端开发完成不等于集群验收已通过。
+8. 验证 OAPI 集合和详情请求经 Console 动态代理直接转发。双硬件验收须得到两个 release、两条 Route、一行 Fleet，并通过实际 status.endpoint 使用统一 modelName 完成真实推理；前端开发完成不等于集群验收已通过。
 
 本文与后端实施方案共同约束实现；原 `docs/design.md` 的接口概述和现有 mock 有差异时，以本文的字段、包装和恢复规则为准。修改交付时运行插件类型检查与构建。
 
 ### 成员空间准备与自动授权
 
-`POST /api/inference-fleets/prepare-namespace`（可带 `?target=<id>`）接收 `{name, operationId}`，成功返回 `{namespace, managedNamespaceUID}`。后端核对目标 Swiss 与集群身份、准备带创建归属的 namespace，并用实际 fleetd 凭据确认 ModelRoute、Deployment、Pod 及配置声明的全部成员权限可用后才返回 200。前端随后才安装成员。
+`POST /oapis/inference-fleets.modelsphere.dev/v1alpha1/model-fleet-namespace-preparations`（可带 `?target=<id>`）接收 `{name, operationId}`，成功返回 `{namespace, managedNamespaceUID}`。后端核对目标 Swiss 与集群身份、准备带创建归属的 namespace，并用实际 fleetd 凭据确认 ModelRoute、Deployment、Pod 及配置声明的全部成员权限可用后才返回 200。前端随后才安装成员。
 
 权限尚未生效、控制器不可用或手工授权缺失时，返回 `NamespaceAuthorizationPending`；保留原 operationId 重试。不得因空间已经创建就跳过授权检查，也不得换 operationId 认领另一创建操作的空间。自动授权控制器只处理当前插件实例拥有的空间；历史服务需经创建记录与 namespace UID 核验后迁入。

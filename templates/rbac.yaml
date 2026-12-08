@@ -1,38 +1,7 @@
 {{- $fleets := .Values.inferenceFleets -}}
 {{- $cleanup := and $fleets.rbac.allowDelete $fleets.rbac.allowNamespaceCleanup -}}
 {{- $memberNamespaces := include "fleetd.memberNamespaces" . | fromYamlArray -}}
-{{- if $fleets.rbac.create -}}
-apiVersion: rbac.authorization.k8s.io/v1
-kind: ClusterRole
-metadata:
-  name: {{ include "fleetd.fullname" . }}-{{ .Release.Namespace }}-iam-read
-  labels:
-    {{- include "fleetd.labels" . | nindent 4 }}
-rules:
-  - apiGroups: [iam.theriseunion.io]
-    resources: [iamrolebindings]
-    verbs: [list]
-  - apiGroups: [iam.theriseunion.io]
-    resources: [iamroles]
-    verbs: [get]
----
-apiVersion: rbac.authorization.k8s.io/v1
-kind: ClusterRoleBinding
-metadata:
-  name: {{ include "fleetd.fullname" . }}-{{ .Release.Namespace }}-iam-read
-  labels:
-    {{- include "fleetd.labels" . | nindent 4 }}
-roleRef:
-  apiGroup: rbac.authorization.k8s.io
-  kind: ClusterRole
-  name: {{ include "fleetd.fullname" . }}-{{ .Release.Namespace }}-iam-read
-subjects:
-  - kind: ServiceAccount
-    name: {{ include "fleetd.fullname" . }}
-    namespace: {{ .Release.Namespace | quote }}
-{{- end }}
-{{- if and $fleets.rbac.create $fleets.namespace }}
----
+{{- if and $fleets.rbac.create $fleets.namespace -}}
 apiVersion: rbac.authorization.k8s.io/v1
 kind: Role
 metadata:

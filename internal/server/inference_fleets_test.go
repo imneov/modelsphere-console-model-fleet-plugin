@@ -78,9 +78,9 @@ func fleetTestError(t *testing.T, response *httptest.ResponseRecorder, status in
 
 func TestInferenceFleetListEmptyAndSlashAlias(t *testing.T) {
 	srv, dyn := fleetTestServer(t, nil)
-	h := testHandler(srv)
+	h := srv.Handler()
 	token := "admin"
-	for _, path := range []string{"/api/inference-fleets", "/api/inference-fleets/"} {
+	for _, path := range []string{fleetOAPICollection, legacyFleetOAPICollection, "/api/inference-fleets", "/api/inference-fleets/"} {
 		response := do(h, "GET", path, token, "")
 		if response.Code != http.StatusOK || response.Header().Get("Location") != "" {
 			t.Fatalf("%s: %d %s", path, response.Code, response.Body.String())
@@ -114,7 +114,7 @@ func TestInferenceFleetManualObjectsAndZeroStatus(t *testing.T) {
 		"members":       []any{map[string]any{"name": "h800", "readyReplicas": int64(0), "effectiveWeight": int64(0)}},
 	}
 	srv, _ := fleetTestServer(t, nil, manual, zero)
-	h := testHandler(srv)
+	h := srv.Handler()
 	token := "admin"
 	response := do(h, "GET", "/api/inference-fleets", token, "")
 	if response.Code != http.StatusOK {
@@ -153,46 +153,53 @@ func TestInferenceFleetManualObjectsAndZeroStatus(t *testing.T) {
 	}
 }
 
-func TestInferenceFleetReadPermissionsAreSeparate(t *testing.T) {
-	for _, verb := range []string{"list", "get"} {
-		t.Run(verb, func(t *testing.T) {
-			srv, dyn := fleetTestServer(t, nil, fleetTestObject("manual"))
-			h := testHandler(srv)
-			grantFleetVerbs(t, h, verb)
-			token := "bob"
-			for _, request := range []struct{ path, required string }{{"/api/inference-fleets", "list"}, {"/api/inference-fleets/llm-route/manual", "get"}} {
-				response := do(h, "GET", request.path, token, "")
-				if request.required == verb {
-					if response.Code != http.StatusOK {
-						t.Fatalf("allowed %s: %d %s", request.required, response.Code, response.Body.String())
-					}
-				} else {
-					fleetTestError(t, response, http.StatusForbidden, "")
-				}
-			}
-			dyn.ClearActions()
-			fleetTestError(t, do(h, "POST", "/api/inference-fleets", token, fleetTestRequest()), http.StatusForbidden, "")
-			if len(dyn.Actions()) != 0 {
-				t.Fatal("read-only user's POST accessed Kubernetes")
-			}
+func TestInferenceFleetOAPIOperations(t *testing.T) {
+	srv, dyn := fleetTestServer(t, nil, fleetTestObject("manual"))
+	h := srv.Handler()
+	const object = fleetOAPIPrefix + "/namespaces/llm-route/model-fleets/manual"
+	for _, test := range []struct {
+		path string
+		code string
+	}{
+		{object + "/shutdown", "FleetShutdownNotFound"},
+		{object + "/startup", "FleetStartupNotFound"},
+		{object + "/deletion?uid=uid-manual", "FleetDeletionNotFound"},
+		{fleetOAPIPrefix + "/namespaces/other/model-fleets/manual", "FleetNotFound"},
+	} {
+		fleetTestError(t, do(h, "GET", test.path, "admin", ""), http.StatusNotFound, test.code)
+	}
+	for _, path := range []string{fleetOAPIPrefix + "/fleet-targets", fleetOAPIPrefix + "/fleettargets"} {
+		targets := do(h, "GET", path, "admin", "")
+		if targets.Code != http.StatusOK {
+			t.Fatalf("target discovery on %s: %d %s", path, targets.Code, targets.Body.String())
+		}
+	}
+	for _, path := range []string{fleetOAPIPrefix + "/model-fleet-name-checks", fleetOAPIPrefix + "/modelfleetnamechecks"} {
+		fleetTestError(t, do(h, "POST", path, "admin", `{"name":"INVALID"}`), http.StatusBadRequest, "InvalidRequest")
+	}
+
+	dyn.ClearActions()
+	for _, test := range []struct{ method, path string }{
+		{"POST", fleetOAPICollection},
+		{"POST", fleetOAPIPrefix + "/model-fleet-name-checks"},
+		{"POST", fleetOAPIPrefix + "/model-fleet-namespace-preparations"},
+		{"PATCH", object + "/withdraw"},
+		{"PATCH", object + "/shutdown"},
+		{"PATCH", object + "/startup"},
+		{"DELETE", object + "/deletion"},
+	} {
+		t.Run(test.method+" "+test.path, func(t *testing.T) {
+			fleetTestError(t, do(h, test.method, test.path, "", "{}"), http.StatusUnauthorized, "Unauthenticated")
 		})
 	}
-}
-
-func TestInferenceFleetCreateNeedsSwissReadGrant(t *testing.T) {
-	srv, dyn := fleetTestServer(t, nil)
-	h := testHandler(srv)
-	grantFleetVerbs(t, h, "create")
-	token := "bob"
-	fleetTestError(t, do(h, "POST", "/api/inference-fleets", token, fleetTestRequest()), http.StatusForbidden, "")
 	if len(dyn.Actions()) != 0 {
-		t.Fatal("missing Swiss read grant must stop before Kubernetes access")
+		t.Fatal("unauthenticated requests reached Kubernetes through Fleet write endpoints")
 	}
 }
 
 func TestInferenceFleetNamespaceBoundaryAndMissingObject(t *testing.T) {
 	srv, dyn := fleetTestServer(t, nil)
-	h := testHandler(srv)
+	h := srv.Handler()
 	token := "admin"
 	fleetTestError(t, do(h, "GET", "/api/inference-fleets/other/missing", token, ""), http.StatusNotFound, "FleetNotFound")
 	if len(dyn.Actions()) != 0 {
@@ -214,7 +221,7 @@ func TestInferenceFleetClusterErrors(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			srv, dyn := fleetTestServer(t, nil)
 			dyn.PrependReactor("*", "modelfleets", func(k8stesting.Action) (bool, runtime.Object, error) { return true, nil, tc.err })
-			h := testHandler(srv)
+			h := srv.Handler()
 			token := "admin"
 			for _, path := range []string{"/api/inference-fleets", "/api/inference-fleets/llm-route/anything"} {
 				fleetTestError(t, do(h, "GET", path, token, ""), tc.status, tc.code)
@@ -225,7 +232,7 @@ func TestInferenceFleetClusterErrors(t *testing.T) {
 
 func TestInferenceFleetAbsentConfiguration(t *testing.T) {
 	srv, dyn := fleetTestServer(t, &config.Config{})
-	h := testHandler(srv)
+	h := srv.Handler()
 	token := "admin"
 	fleetTestError(t, do(h, "GET", "/api/inference-fleets", token, ""), http.StatusServiceUnavailable, "FleetUnavailable")
 	if len(dyn.Actions()) != 0 {
@@ -235,7 +242,7 @@ func TestInferenceFleetAbsentConfiguration(t *testing.T) {
 
 func TestInferenceFleetExistingNameConflictsBeforeSwiss(t *testing.T) {
 	srv, dyn := fleetTestServer(t, nil, fleetTestObject("qwen-dual"))
-	h := testHandler(srv)
+	h := srv.Handler()
 	token := "admin"
 	fleetTestError(t, do(h, "POST", "/api/inference-fleets/", token, fleetTestRequest()), http.StatusConflict, "FleetAlreadyExists")
 	for _, action := range dyn.Actions() {
@@ -327,16 +334,21 @@ func fleetCreateTestServer(t *testing.T, edit func(string, map[string]any)) (*Se
 }
 
 func TestInferenceFleetCreatePublishesAndPersistsRecovery(t *testing.T) {
-	for _, path := range []string{"/api/inference-fleets", "/api/inference-fleets/"} {
-		t.Run(path, func(t *testing.T) {
+	for _, test := range []struct{ path, location string }{
+		{"/api/inference-fleets", "/api/inference-fleets/llm-route/qwen-dual"},
+		{"/api/inference-fleets/", "/api/inference-fleets/llm-route/qwen-dual"},
+		{fleetOAPICollection, fleetOAPIPrefix + "/namespaces/llm-route/model-fleets/qwen-dual"},
+		{legacyFleetOAPICollection, fleetOAPIPrefix + "/namespaces/llm-route/modelfleets/qwen-dual"},
+	} {
+		t.Run(test.path, func(t *testing.T) {
 			srv, dyn := fleetCreateTestServer(t, nil)
-			h := testHandler(srv)
+			h := srv.Handler()
 			token := "admin"
-			response := do(h, "POST", path, token, fleetTestRequest())
+			response := do(h, "POST", test.path, token, fleetTestRequest())
 			if response.Code != http.StatusCreated {
 				t.Fatalf("create: %d %s", response.Code, response.Body.String())
 			}
-			if location := response.Header().Get("Location"); location != "/api/inference-fleets/llm-route/qwen-dual" {
+			if location := response.Header().Get("Location"); location != test.location {
 				t.Fatalf("Location %q", location)
 			}
 			var body struct {
@@ -381,7 +393,7 @@ func TestInferenceFleetCreatePublishesAndPersistsRecovery(t *testing.T) {
 			if response.Code != http.StatusOK || json.Unmarshal(response.Body.Bytes(), &body) != nil || body.Creation.OperationID != "operation-1" {
 				t.Fatalf("GET lost recovery record: %d %s", response.Code, response.Body.String())
 			}
-			fleetTestError(t, do(h, "POST", path, token, fleetTestRequest()), http.StatusConflict, "FleetAlreadyExists")
+			fleetTestError(t, do(h, "POST", test.path, token, fleetTestRequest()), http.StatusConflict, "FleetAlreadyExists")
 		})
 	}
 }
@@ -396,7 +408,7 @@ func TestInferenceFleetInvalidRequestsStopBeforeClusterAccess(t *testing.T) {
 		fleetTestRequest() + `{}`,
 	} {
 		srv, dyn := fleetTestServer(t, nil)
-		h := testHandler(srv)
+		h := srv.Handler()
 		token := "admin"
 		fleetTestError(t, do(h, "POST", "/api/inference-fleets", token, body), http.StatusBadRequest, "InvalidRequest")
 		if len(dyn.Actions()) != 0 {
@@ -439,7 +451,7 @@ func TestInferenceFleetCreateServiceRef(t *testing.T) {
 					body["backend"] = tc.backend
 				}
 			})
-			h := testHandler(srv)
+			h := srv.Handler()
 			token := "admin"
 			request := strings.Replace(fleetTestRequest(), `"namespace":"models"`, `"namespace":"`+tc.namespace+`"`, 1)
 			response := do(h, "POST", "/api/inference-fleets", token, request)
@@ -481,7 +493,7 @@ func TestInferenceFleetInvalidSecondMemberDoesNotPublishPartialFleet(t *testing.
 			body["helmStatus"] = "failed"
 		}
 	})
-	h := testHandler(srv)
+	h := srv.Handler()
 	token := "admin"
 	body := strings.Replace(fleetTestRequest(), `}]}`, `},{"name":"a100","namespace":"models","release":"qwen-a100"}]}`, 1)
 	response := do(h, "POST", "/api/inference-fleets", token, body)
@@ -536,7 +548,7 @@ func TestInferenceFleetMemberValidationDoesNotCreate(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			srv, dyn := fleetCreateTestServer(t, tc.edit)
-			h := testHandler(srv)
+			h := srv.Handler()
 			token := "admin"
 			response := do(h, "POST", "/api/inference-fleets", token, fleetTestRequest())
 			fleetTestError(t, response, tc.status, tc.code)
@@ -560,7 +572,7 @@ func TestInferenceFleetCreateServiceAccountDenied(t *testing.T) {
 	dyn.PrependReactor("create", "modelfleets", func(k8stesting.Action) (bool, runtime.Object, error) {
 		return true, nil, apierrors.NewForbidden(cluster.ModelFleetsGVR.GroupResource(), "qwen-dual", fmt.Errorf("read-only Role"))
 	})
-	h := testHandler(srv)
+	h := srv.Handler()
 	token := "admin"
 	fleetTestError(t, do(h, "POST", "/api/inference-fleets", token, fleetTestRequest()), http.StatusBadGateway, "ClusterAccessDenied")
 }
@@ -581,7 +593,7 @@ func TestInferenceFleetConcurrentCreateConflictsAtomically(t *testing.T) {
 			t.Error("concurrent requests did not both reach member validation")
 		}
 	})
-	h := testHandler(srv)
+	h := srv.Handler()
 	token := "admin"
 	responses := make([]*httptest.ResponseRecorder, 2)
 	var pending sync.WaitGroup

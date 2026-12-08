@@ -13,3 +13,19 @@ spec:
     port: 8080
   directives:
     authProxy: true
+---
+apiVersion: iam.theriseunion.io/v1alpha1
+kind: ReverseProxy
+metadata:
+  name: {{ include "fleetd.fullname" . }}-oapi
+  namespace: {{ .Release.Namespace }}
+spec:
+  matcher:
+    method: "*"
+    path: /oapis/inference-fleets.modelsphere.dev/v1alpha1/*
+  upstream:
+    scheme: http
+    host: {{ printf "%s.%s.svc" (include "fleetd.fullname" .) .Release.Namespace | quote }}
+    port: 8080
+  directives:
+    authProxy: true

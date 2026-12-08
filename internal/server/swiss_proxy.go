@@ -10,8 +10,6 @@ import (
 	"github.com/modelsphere/console-inference-fleets/internal/config"
 )
 
-const backendResource = "backends"
-
 type backendTarget struct {
 	url    url.URL
 	header string
@@ -64,18 +62,4 @@ func setBackendIdentity(out, in *http.Request, target *backendTarget) {
 	if target.key != "" {
 		out.Header.Set(target.header, target.key)
 	}
-}
-
-func backendVerb(method string) string {
-	switch method {
-	case http.MethodGet, http.MethodHead, http.MethodOptions:
-		return "get"
-	case http.MethodPost:
-		return "create"
-	case http.MethodPut, http.MethodPatch:
-		return "update"
-	case http.MethodDelete:
-		return "delete"
-	}
-	return strings.ToLower(method)
 }
