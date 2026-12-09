@@ -74,6 +74,7 @@ func TestCleanupFailedCreationUninstallsMembersAndDeletesNamespace(t *testing.T)
 		if r.Method == http.MethodGet && r.URL.Path == "/api/releases/qwen-fail/qwen-fail-01/status" {
 			writeJSON(w, http.StatusOK, map[string]any{
 				"release": "qwen-fail-01", "namespace": "qwen-fail", "exists": true, "revision": 1, "backend": "helm", "helmStatus": "failed",
+				"planStatus": map[string]any{"phase": "failed", "action": "install", "note": "inference-fleets:op-1:member-01"},
 			})
 			return
 		}
@@ -140,6 +141,7 @@ func TestCleanupFailedCreationKeepsNamespaceWhenMemberUninstallFails(t *testing.
 		if r.Method == http.MethodGet && r.URL.Path == "/api/releases/qwen-stuck/qwen-stuck-01/status" {
 			writeJSON(w, http.StatusOK, map[string]any{
 				"release": "qwen-stuck-01", "namespace": "qwen-stuck", "exists": true, "revision": 1, "backend": "helm",
+				"planStatus": map[string]any{"phase": "applied", "action": "install", "note": "inference-fleets:op-2:member-01"},
 			})
 			return
 		}
@@ -243,5 +245,52 @@ func TestCleanupFailedCreationRetainsNamespaceOnDiscoveryError(t *testing.T) {
 	}
 	if ns.GetAnnotations()[namespaceClaimAnnotation] != "" {
 		t.Fatalf("expected claim annotation to be cleared on retained namespace, got %v", ns.GetAnnotations())
+	}
+}
+
+func TestCleanupFailedCreationRefusesForeignRelease(t *testing.T) {
+	deleteCalled := false
+	srv, dyn := cleanupTestServer(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodGet && r.URL.Path == "/api/releases/qwen-foreign/qwen-foreign-01/status" {
+			writeJSON(w, http.StatusOK, map[string]any{
+				"release": "qwen-foreign-01", "namespace": "qwen-foreign", "exists": true, "revision": 2, "backend": "helm",
+				"planStatus": map[string]any{"phase": "applied", "action": "apply", "note": "manual-repurpose"},
+			})
+			return
+		}
+		if r.Method == http.MethodDelete {
+			deleteCalled = true
+			writeJSON(w, http.StatusOK, map[string]any{"status": "uninstalled"})
+			return
+		}
+		http.NotFound(w, r)
+	})
+	dyn.PrependReactor("create", "namespaces", func(a ktesting.Action) (bool, runtime.Object, error) {
+		obj := a.(ktesting.CreateAction).GetObject().(*unstructured.Unstructured)
+		obj.SetUID("ns-foreign-uid")
+		obj.SetResourceVersion("5")
+		return false, nil, nil
+	})
+
+	h := srv.Handler()
+	r := do(h, "POST", fleetOAPIPrefix+"/model-fleet-namespace-preparations", "admin", `{"name":"qwen-foreign","operationId":"op-5"}`)
+	if r.Code != http.StatusOK {
+		t.Fatalf("prepare failed: %d %s", r.Code, r.Body)
+	}
+
+	body := `{"name":"qwen-foreign","operationId":"op-5","members":[{"name":"member-01","namespace":"qwen-foreign","release":"qwen-foreign-01"}]}`
+	res := do(h, "POST", fleetOAPIPrefix+"/model-fleet-namespace-cleanups", "admin", body)
+	var got fleetCreationCleanupResult
+	if res.Code != http.StatusOK || json.Unmarshal(res.Body.Bytes(), &got) != nil {
+		t.Fatalf("cleanup request failed: %d %s", res.Code, res.Body)
+	}
+	if deleteCalled {
+		t.Fatal("must not delete a release owned by another operation")
+	}
+	if got.NamespaceStatus != "blocked" || len(got.Members) != 1 || got.Members[0].Status != "error" {
+		t.Fatalf("expected blocked cleanup for foreign release, got %+v", got)
+	}
+	if _, err := dyn.Resource(fleetNamespacesGVR).Get(t.Context(), "qwen-foreign", metav1.GetOptions{}); err != nil {
+		t.Fatalf("namespace must be kept when release ownership check fails, err=%v", err)
 	}
 }

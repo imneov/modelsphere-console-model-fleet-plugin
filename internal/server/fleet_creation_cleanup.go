@@ -157,6 +157,12 @@ func (s *Server) handleCleanupFailedCreation(w http.ResponseWriter, r *http.Requ
 				memberResults = append(memberResults, res)
 				continue
 			}
+			if err := verifyCreationMemberOwnership(ctx, client, member, input.OperationID, &status); err != nil {
+				res.Status, res.Error = "error", err.Error()
+				blocked = true
+				memberResults = append(memberResults, res)
+				continue
+			}
 			if err := client.deleteRelease(ctx, releasePath); err != nil {
 				res.Status, res.Error = "error", err.Error()
 				blocked = true
@@ -192,6 +198,55 @@ func (s *Server) handleCleanupFailedCreation(w http.ResponseWriter, r *http.Requ
 		Message:         nsMessage,
 		Members:         memberResults,
 	})
+}
+
+func verifyCreationMemberOwnership(ctx context.Context, client *fleetSwissClient, member fleetMemberInput, operationID string, status *fleetSwissStatus) error {
+	if status.External || status.EditedInPlace {
+		return fmt.Errorf("release %s/%s was externally modified and does not belong to this creation operation", member.Namespace, member.Release)
+	}
+	expectedNote := "inference-fleets:" + operationID + ":" + member.Name
+	if status.PlanStatus != nil && strings.TrimSpace(status.PlanStatus.Note) != "" {
+		if status.PlanStatus.Note == expectedNote {
+			return nil
+		}
+		if status.PlanStatus.Action != "autoscale" {
+			return fmt.Errorf("release %s/%s belongs to a different operation and was retained", member.Namespace, member.Release)
+		}
+	}
+
+	var audit struct {
+		HasStore bool `json:"hasStore"`
+		Runs     []struct {
+			Namespace string `json:"namespace"`
+			Release   string `json:"release"`
+			Action    string `json:"action"`
+			Revision  int    `json:"revision"`
+			Note      string `json:"note"`
+		} `json:"runs"`
+	}
+	runsPath := "runs?namespace=" + url.QueryEscape(member.Namespace) + "&release=" + url.QueryEscape(member.Release)
+	if err := client.get(ctx, runsPath, &audit); err != nil || !audit.HasStore {
+		return fmt.Errorf("release %s/%s ownership could not be verified for this creation operation", member.Namespace, member.Release)
+	}
+	matchedOwn := false
+	for _, run := range audit.Runs {
+		if run.Namespace != member.Namespace || run.Release != member.Release {
+			continue
+		}
+		if run.Action == "autoscale" {
+			continue
+		}
+		if run.Note == expectedNote {
+			matchedOwn = true
+			continue
+		}
+		// Any non-autoscale run for this release from another operation means ownership was replaced/repurposed.
+		return fmt.Errorf("release %s/%s was modified by another operation and was retained", member.Namespace, member.Release)
+	}
+	if !matchedOwn {
+		return fmt.Errorf("release %s/%s ownership could not be verified for this creation operation", member.Namespace, member.Release)
+	}
+	return nil
 }
 
 func reclaimFailedCreationNamespace(ctx context.Context, kube *cluster.Kube, scope fleetScope, initial *unstructured.Unstructured, claim string) (string, string, error) {

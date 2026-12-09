@@ -224,13 +224,15 @@ export function FleetDetail({ fleet, memberApi, memberServicePath, playgroundPat
       : undefined;
     const exactPodGpus = pods.map((pod) => (service ? gpuByPod.get(`${service.namespace}/${pod.name}`)?.gpus : undefined));
     const allPodsHaveExactGpus = pods.length > 0 && exactPodGpus.every((count): count is number => count !== undefined);
-    const estimatedGpus = allPodsHaveExactGpus
-      ? exactPodGpus.reduce((sum, count) => sum + (count ?? 0), 0)
-      : service?.recipe?.pd
-        ? service.recipe.totalGpus
-        : recipeCardsPerReplica !== undefined && service?.status?.total !== undefined
-          ? recipeCardsPerReplica * service.status.total
-          : undefined;
+    const estimatedGpus = service?.status?.total === 0 && pods.length === 0
+      ? 0
+      : allPodsHaveExactGpus
+        ? exactPodGpus.reduce((sum, count) => sum + (count ?? 0), 0)
+        : service?.recipe?.pd
+          ? service.recipe.totalGpus
+          : recipeCardsPerReplica !== undefined && service?.status?.total !== undefined
+            ? recipeCardsPerReplica * service.status.total
+            : undefined;
     const memberNodes = [...new Set(pods.map((pod) => pod.node).filter((n): n is string => Boolean(n)))];
     return { ...member, live, service, pods, gpus: estimatedGpus, memberNodes, recipeCardsPerReplica, uniformGpusPerPod };
   });

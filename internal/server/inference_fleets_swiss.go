@@ -63,7 +63,9 @@ type fleetSwissStatus struct {
 	Model         string `json:"model"`
 	Route         string `json:"route"`
 	PlanStatus    *struct {
-		Phase string `json:"phase"`
+		Phase  string `json:"phase"`
+		Action string `json:"action"`
+		Note   string `json:"note"`
 	} `json:"planStatus"`
 }
 
