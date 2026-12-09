@@ -487,7 +487,7 @@ export function FleetList({
   const location = useLocation();
   const [view, setView] = useListState("inference-fleets.list", location.key, {
     search: "",
-    statusFilter: "",
+    statusFilter: "ready",
     hardwareFilter: "",
     viewMode: "grid" as "grid" | "table",
     page: 1,
@@ -496,9 +496,13 @@ export function FleetList({
     expanded: [] as string[],
     sort: null as { key: string; order: "asc" | "desc" } | null,
   });
-  const { search, statusFilter, hardwareFilter, viewMode } = view;
+  const { search, hardwareFilter, viewMode } = view;
+  const statusFilter = view.statusFilter || "ready";
   const setSearch = (search: string) => setView((current) => ({ ...current, search, page: 1 }));
-  const setStatusFilter = (statusFilter: string) => setView((current) => ({ ...current, statusFilter, page: 1 }));
+  const setStatusFilter = (next: string) => {
+    if (!next) return;
+    setView((current) => ({ ...current, statusFilter: next, page: 1 }));
+  };
   const setHardwareFilter = (hardwareFilter: string) => setView((current) => ({ ...current, hardwareFilter, page: 1 }));
   const setViewMode = (viewMode: "grid" | "table") => setView((current) => ({ ...current, viewMode }));
   const [modelReload, setModelReload] = useState(0);
@@ -536,7 +540,7 @@ export function FleetList({
     return { ...fleet, key: `${fleet.metadata.namespace}/${fleet.metadata.name}`, detailPath: fleetDetailPath(fleet), models, modelsLoading: !!memberApi && !models };
   });
   const rows: FleetRow[] = allRows.filter((fleet) => {
-    const statusOk = !statusFilter || statusCategory(publishedStatus(fleet)) === statusFilter;
+    const statusOk = statusCategory(publishedStatus(fleet)) === statusFilter;
     const hardwareOk = !hardwareFilter || fleet.spec.members.some((member) => member.hardware.model === hardwareFilter);
     const searchOk = !needle || [
       fleet.key,
@@ -546,8 +550,8 @@ export function FleetList({
     ].some((value) => value.toLowerCase().includes(needle));
     return statusOk && hardwareOk && searchOk;
   });
-  const hasFilters = Boolean(needle || statusFilter || hardwareFilter);
-  const clearFilters = () => setView((current) => ({ ...current, search: "", statusFilter: "", hardwareFilter: "", page: 1 }));
+  const hasFilters = Boolean(needle || hardwareFilter);
+  const clearFilters = () => setView((current) => ({ ...current, search: "", hardwareFilter: "", page: 1 }));
   const handleRefresh = onRefresh ? () => { setModelReload((value) => value + 1); onRefresh(); } : undefined;
   const playgroundUrlFor = (fleet: FleetRow) => {
     if (!playgroundPath) return undefined;
@@ -637,6 +641,7 @@ export function FleetList({
       </div>
       <FilterSelect
         title="状态"
+        clearable={false}
         options={statusFilterOptions}
         value={statusFilter}
         onValueChange={setStatusFilter}
@@ -692,7 +697,7 @@ export function FleetList({
               {filterControls}
               <div className="fleet:ml-auto fleet:flex fleet:items-center fleet:gap-2">
                 <span className="fleet:text-xs fleet:tabular-nums fleet:text-muted-foreground">
-                  {hasFilters ? `${rows.length} / ${allRows.length}` : `共 ${allRows.length} 个服务`}
+                  {`共 ${rows.length} 个服务`}
                 </span>
                 {viewModeSwitch}
                 {canCreate && <Button onClick={onCreate}><Plus className="fleet:size-4" />快速创建</Button>}
@@ -715,7 +720,7 @@ export function FleetList({
               ) : rows.length === 0 ? (
                 <Empty className="fleet:py-16">
                   <EmptyHeader>
-                    <EmptyTitle>{hasFilters ? "未找到匹配的模型服务" : "暂无模型服务"}</EmptyTitle>
+                    <EmptyTitle>{hasFilters ? "未找到匹配的模型服务" : allRows.length > 0 ? "当前状态下暂无模型服务" : "暂无模型服务"}</EmptyTitle>
                   </EmptyHeader>
                   {hasFilters ? (
                     <Button variant="outline" onClick={clearFilters}>清除筛选</Button>
@@ -781,7 +786,7 @@ export function FleetList({
                 {canCreate && <Button onClick={onCreate}><Plus className="fleet:size-4" />快速创建</Button>}
               </div>
             }
-            emptyTitle={hasFilters ? "未找到匹配的模型服务" : "暂无模型服务"}
+            emptyTitle={hasFilters ? "未找到匹配的模型服务" : allRows.length > 0 ? "当前状态下暂无模型服务" : "暂无模型服务"}
             emptyAction={hasFilters ? (
               <Button variant="outline" onClick={clearFilters}>清除筛选</Button>
             ) : undefined}
