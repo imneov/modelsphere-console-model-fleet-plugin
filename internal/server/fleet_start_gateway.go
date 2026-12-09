@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"slices"
+	"strconv"
 	"time"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -16,7 +17,10 @@ import (
 	"github.com/modelsphere/console-inference-fleets/internal/cluster"
 )
 
-const fleetStartupGatewayAnnotation = "console.modelsphere.dev/fleet-startup"
+const (
+	fleetStartupGatewayAnnotation    = "console.modelsphere.dev/fleet-startup"
+	fleetStartupGenerationAnnotation = "console.modelsphere.dev/fleet-startup-generation"
+)
 
 func fleetStartupEnabledMembers(obj *unstructured.Unstructured, shutdown fleetShutdownOperation) ([]string, error) {
 	enabled := slices.Clone(shutdown.EnabledMembers)
@@ -57,37 +61,76 @@ func fleetStartupMemberIndexes(obj *unstructured.Unstructured, enabled []string)
 	return current, desired, nil
 }
 
-func startupFleetGatewayState(obj *unstructured.Unstructured, shutdown fleetShutdownOperation, enabled []string, startupID string, publishing bool) (bool, error) {
+func startupFleetGatewayState(obj *unstructured.Unstructured, shutdown fleetShutdownOperation, enabled []string) ([]string, error) {
 	changed := fleetFailure(http.StatusConflict, "FleetStateConflict", "Fleet changed since startup was checked")
 	if obj == nil || obj.GetDeletionTimestamp() != nil || string(obj.GetUID()) != shutdown.FleetUID ||
-		obj.GetName() != shutdown.FleetName || obj.GetNamespace() != shutdown.Namespace || shutdownSpecHash(obj) != shutdown.SpecHash ||
-		shutdown.WithdrawGeneration < 1 || startupID == "" {
-		return false, changed
+		obj.GetName() != shutdown.FleetName || obj.GetNamespace() != shutdown.Namespace || shutdown.WithdrawGeneration < 1 {
+		return nil, changed
 	}
 	current, desired, err := fleetStartupMemberIndexes(obj, enabled)
 	if err != nil {
-		return false, err
+		return nil, err
 	}
-	marker := obj.GetAnnotations()[fleetStartupGatewayAnnotation]
-	switch {
-	case obj.GetGeneration() == shutdown.WithdrawGeneration && len(current) == 0 && marker != startupID:
-		return false, nil
-	case publishing && obj.GetGeneration() == shutdown.WithdrawGeneration+1 && marker == startupID && slices.Equal(current, desired):
-		return true, nil
-	default:
-		return false, changed
+	startup, annotations := shutdown.Startup, obj.GetAnnotations()
+	marker := annotations[fleetStartupGatewayAnnotation]
+	generation := obj.GetGeneration()
+	if generation == shutdown.WithdrawGeneration && len(current) == 0 && (startup == nil || marker != startup.ID) &&
+		shutdownSpecHash(obj) == shutdown.SpecHash {
+		return nil, nil
 	}
+	if startup == nil || startup.ID == "" || startup.PublishSince.IsZero() || marker != startup.ID ||
+		generation <= shutdown.WithdrawGeneration || len(current) == 0 {
+		return nil, changed
+	}
+	members, _, _ := unstructured.NestedSlice(obj.Object, "spec", "members")
+	published := make([]string, 0, len(current))
+	for _, index := range current {
+		if !slices.Contains(desired, index) {
+			return nil, changed
+		}
+		published = append(published, members[index].(map[string]any)["name"].(string))
+	}
+	// Old workers published the whole gateway in one generation and only wrote the operation ID.
+	if annotations[fleetStartupGenerationAnnotation] == "" && generation == shutdown.WithdrawGeneration+1 &&
+		slices.Equal(current, desired) && shutdownSpecHash(obj) == shutdown.SpecHash {
+		return published, nil
+	}
+	if annotations[fleetStartupGenerationAnnotation] != strconv.FormatInt(generation, 10) {
+		return nil, changed
+	}
+	original := obj
+	if startup.OriginalDefaultMember != "" {
+		configured, _, _ := unstructured.NestedString(obj.Object, "spec", "defaultMember")
+		if configured != startupGatewayDefault(startup.OriginalDefaultMember, published, enabled) {
+			return nil, changed
+		}
+		original = obj.DeepCopy()
+		if err := unstructured.SetNestedField(original.Object, startup.OriginalDefaultMember, "spec", "defaultMember"); err != nil {
+			return nil, changed
+		}
+	}
+	if shutdownSpecHash(original) != shutdown.SpecHash {
+		return nil, changed
+	}
+	return published, nil
 }
 
-func publishFleetStartupGateway(ctx context.Context, kube *cluster.Kube, obj *unstructured.Unstructured, shutdown fleetShutdownOperation, enabled []string, startupID string) error {
-	published, err := startupFleetGatewayState(obj, shutdown, enabled, startupID, true)
-	if err != nil || published {
+func startupGatewayDefault(original string, published, enabled []string) string {
+	if original == "" || len(published) == len(enabled) || slices.Contains(published, original) {
+		return original
+	}
+	return published[0]
+}
+
+func publishFleetStartupGateway(ctx context.Context, kube *cluster.Kube, obj *unstructured.Unstructured, shutdown fleetShutdownOperation, enabled, ready []string) error {
+	published, err := startupFleetGatewayState(obj, shutdown, enabled)
+	if err != nil {
 		return err
 	}
-	if obj.GetResourceVersion() == "" || !confirmShutdownGateway(&shutdown, obj) {
-		return errors.New("could not verify the Fleet gateway was withdrawn before startup")
+	if obj.GetResourceVersion() == "" || len(published) == 0 && !confirmShutdownGateway(&shutdown, obj) {
+		return errors.New("could not verify the Fleet gateway before publishing ready members")
 	}
-	_, desired, err := fleetStartupMemberIndexes(obj, enabled)
+	_, desired, err := fleetStartupMemberIndexes(obj, append(published, ready...))
 	if err != nil {
 		return err
 	}
@@ -99,10 +142,23 @@ func publishFleetStartupGateway(ctx context.Context, kube *cluster.Kube, obj *un
 	patch := []operation{
 		{Op: "test", Path: "/metadata/uid", Value: obj.GetUID()},
 		{Op: "test", Path: "/metadata/resourceVersion", Value: obj.GetResourceVersion()},
-		{Op: "add", Path: "/metadata/annotations/console.modelsphere.dev~1fleet-startup", Value: startupID},
+		{Op: "add", Path: "/metadata/annotations/console.modelsphere.dev~1fleet-startup", Value: shutdown.Startup.ID},
+		{Op: "add", Path: "/metadata/annotations/console.modelsphere.dev~1fleet-startup-generation", Value: strconv.FormatInt(obj.GetGeneration()+1, 10)},
 	}
+	members, _, _ := unstructured.NestedSlice(obj.Object, "spec", "members")
+	next := make([]string, 0, len(desired))
 	for _, index := range desired {
-		patch = append(patch, operation{Op: "replace", Path: fmt.Sprintf("/spec/members/%d/disabled", index), Value: false})
+		name := members[index].(map[string]any)["name"].(string)
+		next = append(next, name)
+		if !slices.Contains(published, name) {
+			patch = append(patch, operation{Op: "replace", Path: fmt.Sprintf("/spec/members/%d/disabled", index), Value: false})
+		}
+	}
+	if fallback := startupGatewayDefault(shutdown.Startup.OriginalDefaultMember, next, enabled); fallback != "" {
+		configured, _, _ := unstructured.NestedString(obj.Object, "spec", "defaultMember")
+		if fallback != configured {
+			patch = append(patch, operation{Op: "replace", Path: "/spec/defaultMember", Value: fallback})
+		}
 	}
 	data, err := json.Marshal(patch)
 	if err != nil {

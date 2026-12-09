@@ -94,7 +94,7 @@ func (c *fleetShutdownSwiss) completedRestore(ctx context.Context, member fleetM
 }
 
 func (c *fleetShutdownSwiss) startMemberReady(ctx context.Context, member fleetMemberInput, obs *fleetShutdownObservation) (bool, error) {
-	if !workloadsKnown(obs) || *obs.Engine.Desired <= 0 {
+	if !obs.RouteReady || !workloadsKnown(obs) || *obs.Engine.Desired <= 0 {
 		return false, nil
 	}
 	values := mergeFleetValues(obs.Plan.Layers)

@@ -83,12 +83,13 @@ func (s fleetShutdownStatus) applied() bool {
 }
 
 type fleetShutdownObservation struct {
-	Status   fleetShutdownStatus
-	Plan     fleetShutdownPlan
-	RouteUID string
-	Objects  []fleetSwissObject
-	Engine   fleetShutdownWorkload
-	Cart     fleetShutdownWorkload
+	Status     fleetShutdownStatus
+	Plan       fleetShutdownPlan
+	RouteUID   string
+	RouteReady bool
+	Objects    []fleetSwissObject
+	Engine     fleetShutdownWorkload
+	Cart       fleetShutdownWorkload
 }
 
 type fleetShutdownDiff struct {
@@ -253,6 +254,9 @@ func (c *fleetShutdownSwiss) observe(ctx context.Context, member fleetMemberInpu
 		return observation, errors.New("member ModelRoute identity is unavailable")
 	}
 	observation.RouteUID = string(u.GetUID())
+	ready, _, _ := unstructured.NestedBool(u.Object, "status", "ready")
+	backends, _, _ := unstructured.NestedInt64(u.Object, "status", "backends")
+	observation.RouteReady = ready && backends > 0
 	return observation, nil
 }
 

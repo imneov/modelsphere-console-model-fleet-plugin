@@ -143,6 +143,7 @@ test("Fleet creation loads GPU inventory after the target cluster is confirmed",
   assert.deepEqual(groups.map(({ product, totalCards, freeCards }) => [product, totalCards, freeCards]), [
     ["A100", 16, 8], ["H800", 32, 24], ["L40S", 8, undefined],
   ]);
+  assert.deepEqual(groups.map(({ freeByNode }) => freeByNode), [[4, 4], [6, 6, 6, 6], undefined]);
   assert.equal(calls.filter(({ path }) => path === `${deployPath}/nodes`).length, 1);
 });
 
@@ -603,9 +604,9 @@ test("Fleet shutdown rejects malformed or mismatched progress and never writes t
   const path = `${fleetDetail(fleet.metadata.namespace, fleet.metadata.name)}/shutdown`;
   const operation = await api.startFleetShutdown(fleet.metadata);
   fault(({ path: actual }, next) => actual === path ? Response.json({ ...operation, fleetUID: "different" }) : next());
-  await assert.rejects(api.getFleetShutdown(fleet.metadata), /与当前 Fleet 不匹配/);
+  await assert.rejects(api.getFleetShutdown(fleet.metadata), /关机进度与当前模型服务不匹配/);
   state().fleets[0].shutdown = { ...operation, fleetUID: "different" };
-  await assert.rejects(api.listFleets(), /与当前 Fleet 不匹配/);
+  await assert.rejects(api.listFleets(), /关机进度与当前模型服务不匹配/);
   fault(({ path: actual, method }, next) => actual === path && method === "PATCH"
     ? new Response("404 page not found", { status: 404 }) : next());
   const before = calls.length;
@@ -641,7 +642,7 @@ test("Fleet startup scopes requests to the target and reads progress only for th
   assert.deepEqual(calls[1], { method: "PATCH", body: { uid: fleet.uid, generation: fleet.generation } });
   assert.deepEqual(await createApi(transport).forTarget(target).getFleetStartup(fleet), operation);
   mode = "mismatched";
-  await assert.rejects(api.getFleetStartup(fleet), /与当前 Fleet 不匹配/);
+  await assert.rejects(api.getFleetStartup(fleet), /开机进度与当前模型服务不匹配/);
   mode = "deleted";
   await assert.rejects(api.getFleetStartup(fleet), { code: "FleetNotFound" });
   mode = "old";
@@ -859,6 +860,25 @@ test("multi-node recipes require an instance's cards to fit actual node distribu
   const group = { id: "test", vendor: "nvidia", product: "H800", resource: "nvidia.com/gpu", totalCards: 12, cardsByNode: [8, 2, 2] };
   const recipe = { id: "dual", vendor: "nvidia", gpuProducts: ["H800"], gpusPerNode: 4, nodes: 2 };
   assert.match(resourceRange({ groupId: "test", recipeId: "dual", minCards: 8, maxCards: 8 }, recipe, group).error, /无法部署/);
+  const fragmented = { ...group, totalCards: 16, cardsByNode: [8, 8], freeCards: 8, freeByNode: [6, 2] };
+  const selection = { groupId: "test", recipeId: "dual", minCards: 8, maxCards: 16 };
+  assert.match(resourceRange(selection, recipe, fragmented).error, /需要 8 张 GPU，当前空闲 8 张，空闲卡分布/);
+  assert.deepEqual(resourceRange(selection, recipe, { ...fragmented, freeByNode: [4, 4] }), {
+    minReplicas: 1, maxReplicas: 2, error: undefined,
+  });
+});
+
+test("submission asks Swiss to check live GPU capacity and preserves its refusal", async (t) => {
+  const { api, writes, fault } = harness(t);
+  const operation = await begin(api);
+  fault((call, next) => call.path === install
+    ? responseError(409, "H800: requires 2 GPUs, currently free 0")
+    : next());
+  const blocked = await continueOperation(api, operation);
+  assert.equal(blocked.phase, "failed");
+  assert.match(blocked.members[0].error, /requires 2 GPUs, currently free 0/);
+  assert.deepEqual(writes(install).map(({ applyFlags }) => applyFlags), [{ requireFreeGPUProduct: "H800" }]);
+  assert.equal(writes(fleetPath).length, 0);
 });
 
 test("deletion is confirmed, scoped and remains queryable after the Fleet disappears", async () => {

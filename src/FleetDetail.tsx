@@ -6,6 +6,7 @@ import type { Fleet, FleetApi, ReleaseReference } from "./api";
 import { FleetStatusIndicator, useStatusLabel } from "./FleetStatus";
 import { publishedStatus } from "./FleetList";
 import { FleetInvocationSheet } from "./FleetInvocationSheet";
+import { fleetOperationMessage } from "./fleetOperationMessage";
 import { fleetModelKey, fleetServiceName, loadMemberServices, memberHealth, memberRecipePath, type MemberService } from "./memberServices";
 
 interface FleetDetailProps {
@@ -19,7 +20,7 @@ interface FleetDetailProps {
 
 const number = (value?: number) => value === undefined ? "—" : value.toLocaleString("zh-CN");
 const date = (value?: string) => value && !Number.isNaN(Date.parse(value)) ? new Date(value).toLocaleString("zh-CN", { hour12: false }) : "—";
-const conditionLabels: Record<string, string> = { Ready: "成员就绪", GatewaySynced: "网关同步", PolicyApplied: "流量策略" };
+const conditionLabels: Record<string, string> = { Ready: "实例就绪", GatewaySynced: "服务配置", PolicyApplied: "流量策略" };
 
 export function FleetDetail({ fleet, memberApi, memberServicePath, error, onBack, onRefresh }: FleetDetailProps) {
   const location = useLocation();
@@ -102,12 +103,11 @@ export function FleetDetail({ fleet, memberApi, memberServicePath, error, onBack
                 { label: "命名空间", value: fleet.metadata.namespace },
                 { label: "创建时间", value: date(fleet.metadata.creationTimestamp) },
               ]} /></SectionCard>
-              <SectionCard title="调用入口" actions={<Button variant="outline" size="sm" onClick={() => setInvocation(true)}>调用示例</Button>}>
-                {endpoint ? <div className="fleet:space-y-4"><PropertyList columns={1} labelClassName="fleet:w-24" valueClassName="fleet:whitespace-normal fleet:break-all" items={[
+              <SectionCard title="模型服务调用" actions={<Button variant="outline" size="sm" onClick={() => setInvocation(true)}>调用示例</Button>}>
+                {endpoint ? <PropertyList columns={1} labelClassName="fleet:w-24" valueClassName="fleet:whitespace-normal fleet:break-all" items={[
                   { label: "Base URL", value: <span className="fleet:inline-flex fleet:items-center fleet:gap-2"><code>{endpoint}</code><CopyButton text={endpoint} aria-label="复制访问地址" /></span> },
                   { label: "调用模型名", value: <span className="fleet:inline-flex fleet:items-center fleet:gap-2"><code>{fleetServiceName(fleet)}</code><CopyButton text={fleetServiceName(fleet)} aria-label="复制模型名称" /></span> },
-                ]} /><p className="fleet:text-xs fleet:text-muted-foreground">使用统一入口调用，由网关分发至可用成员。</p></div>
-                  : <p className="fleet:text-sm fleet:text-muted-foreground">{withdrawn ? "服务入口已撤回。" : "入口尚未发布。"}</p>}
+                ]} /> : <p className="fleet:text-sm fleet:text-muted-foreground">{withdrawn ? "模型服务已停止接收请求。" : "模型服务暂未提供访问地址。"}</p>}
               </SectionCard>
             </div>
             <div className="fleet:space-y-4">
@@ -138,7 +138,7 @@ export function FleetDetail({ fleet, memberApi, memberServicePath, error, onBack
           <SectionCard title="控制器状态" summary={`配置代次 ${fleet.metadata.generation} · 已观察 ${fleet.status?.observedGeneration ?? "—"}`}>
             {conditions.length ? <div className="fleet:divide-y fleet:divide-border">{conditions.map((condition) => <div key={condition.type} className="fleet:space-y-2 fleet:py-3 fleet:first:pt-0 fleet:last:pb-0">
               <div className="fleet:flex fleet:flex-wrap fleet:items-center fleet:justify-between fleet:gap-2"><span className="fleet:text-sm fleet:font-medium">{conditionLabels[condition.type] || condition.type}</span><FleetStatusIndicator size="sm" variant={!current(condition) || condition.status === "Unknown" ? "default" : condition.status === "True" ? "success" : "warning"} label={!current(condition) ? "待同步" : condition.status === "True" ? "已完成" : condition.status === "False" ? "未完成" : "未知"} /></div>
-              <p className="fleet:break-words fleet:text-sm">{condition.message || condition.reason || "—"}</p>
+              <p className="fleet:break-words fleet:text-sm">{condition.reason === "AllMembersDisabled" ? "模型服务已停止接收请求。" : fleetOperationMessage(condition.message) || condition.reason || "—"}</p>
               <p className="fleet:text-xs fleet:text-muted-foreground">{condition.reason} · {date(condition.lastTransitionTime)}</p>
             </div>)}</div> : <p className="fleet:text-sm fleet:text-muted-foreground">暂无控制器状态。</p>}
           </SectionCard>

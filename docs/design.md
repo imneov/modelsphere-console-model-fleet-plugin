@@ -23,7 +23,7 @@ ModelFleet 插件提供聚合列表和三步创建页面，fleetd 通过 Console
 
 读取当前 Swiss 的节点库存和可用配方。硬件按 GPU 型号、厂商与 Kubernetes 扩展资源分组。每组选匹配配方和版本，再填最少、最多卡数。可选多组，每组对应一个独立成员。
 
-界面按单个推理实例节点数和单节点卡数换算可部署的完整推理实例，检查卡数的整倍数和硬件组的容量。弹性范围映射到现有 scaler 配置；固定推理实例数走现有 replicaCount。空闲卡数未知时保持未知。Swiss Plan 校验最终的配方、拓扑、镜像和站点配置。
+界面按单个推理实例节点数和单节点卡数换算可部署的完整推理实例。空闲卡数及节点分布不足时禁用配方，提示需要卡数和当前空闲卡数。无可部署配方的硬件组不能勾选，默认选择第一个可部署配方。空闲卡数未知时显示未知，刷新 GPU 库存后可重新检查。固定实例数或弹性范围的最少实例数受空闲卡数约束，弹性上限受硬件总容量约束。Swiss Plan 校验最终的配方、拓扑、镜像和站点配置。
 
 ### 第三步 · 检查并创建
 
@@ -35,7 +35,7 @@ ModelFleet 插件提供聚合列表和三步创建页面，fleetd 通过 Console
 
 Fleet 名由对外模型名派生，并用于生成各成员 release 名；成员 `serviceId` 各自唯一。向导将对外模型名写入每个新成员部署计划的 `model.name`，发布前核对各成员的 Swiss `status.model`。详情抽屉可查看每个成员实际 Plan 中的权重目录、Diff、配方和推理实例数。
 
-确认后按已预览的 `planHash` 逐项请求 Install。每项成功后查询 release 状态和对象，拿到实际 `ModelRoute`。全部成员都确认后，调用一次 Fleet 插件创建接口。安装完成、等待 Route、发布 Fleet 和发布结果在创建页分别呈现。
+确认后按已预览的 `planHash` 逐项请求 Install，由 Swiss 用实时库存校验初始 GPU 需求。每项成功后查询 release 状态和对象，拿到实际 `ModelRoute`。全部成员都确认后，调用一次 Fleet 插件创建接口。安装完成、等待 Route、发布 Fleet 和发布结果在创建页分别呈现。
 
 未完成的创建记录可通过“重新开始新建”清除并回到模型选择。已部署的成员服务保留；请求进行中或其他页面持有创建锁时，不能清除记录。
 
@@ -86,6 +86,6 @@ Fleet API、生命周期 worker 和站点配置由插件 Chart 交付，服务�
 
 ## 彻底删除
 
-列表提供独立的“彻底删除…”操作和名称确认，按 `inference-fleets.delete` 与目标 `canDelete` 显示。任务提交后显示入口撤回、宽限等待、成员卸载和最终清理进度；关闭页面后由 Console 继续执行。共享或归属无法核实的成员会阻止删除；完成后服务移出列表，当前弹窗仍可按原 Fleet UID 查询完成结果。
+列表提供独立的“彻底删除…”操作和名称确认，按 `inference-fleets.delete` 与目标 `canDelete` 显示。任务提交后显示模型服务关闭、等待卸载、推理实例卸载和最终清理进度；关闭页面后由 Console 继续执行。共享或归属无法核实的成员会阻止删除；完成后服务移出列表，当前弹窗仍可按原 Fleet UID 查询完成结果。
 
 接口为 DELETE `/oapis/inference-fleets.modelsphere.dev/v1alpha1/namespaces/{namespace}/model-fleets/{name}/deletion`，提交 `{uid,generation,confirmName}`；GET 同路径携带 `uid` 查询进度。多集群请求沿用 `target`。后端实现和约束见 [删除设计](fleet-deletion-design.md)。

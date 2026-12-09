@@ -245,7 +245,7 @@ POST 仅接受上表字段，未知字段（包括自行指定 gateway、硬件�
 | --- | --- |
 | `id`、`fleetUID` | 识别操作，核对进度属于当前 Fleet。 |
 | `phase` | `pending`、`withdrawing`、`scaling`、`verifying` 显示进度。打开进度面板时轮询，`completed` 或 `blocked` 停止轮询。 |
-| `gateway.state` | `pending` 表示待撤回，`withdrawn` 表示已撤回，`unknown` 表示待核验。 |
+| `gateway.state` | 显示模型服务状态。`pending` 显示「待关闭」，`withdrawn` 显示「已关闭」，`unknown` 显示「待核验」。 |
 | `members[]` | 按成员显示 release、阶段、失败原因，以及推理引擎和 CART 的期望副本、实际 Pod 数、退出中的 Pod 数。缺失的计数显示「待核验」，真实的 `0` 显示为零。 |
 | `message`、`updatedAt` | 显示服务端原因及最近更新时间。 |
 
@@ -281,18 +281,19 @@ POST 仅接受上表字段，未知字段（包括自行指定 gateway、硬件�
 
 | 场景 | 中文状态 / 英文状态 |
 | --- | --- |
-| 发布及运行 | 发布中 / Publishing；同步失败 / Sync failed；撤回入口中 / Withdrawing；入口已撤回 / Withdrawn；流量异常 / Policy error；已就绪 / Ready；待就绪 / Pending |
+| 发布及运行 | 发布中 / Publishing；同步失败 / Sync failed；服务关闭中 / Disabling；服务已关闭 / Service off；流量异常 / Policy error；已就绪 / Ready；待就绪 / Pending |
 | 关机 | 关机中 / Stopping；已关机 / Stopped；关机受阻 / Stop blocked |
-| 开机 | 开机中 / Starting；已开机 / Started；开机受阻 / Start blocked |
+| 开机 | 开机中 / Starting；部分就绪 / Partly ready；已开机 / Started；开机受阻 / Start blocked |
 | 删除 | 删除中 / Deleting；已删除 / Deleted；删除受阻 / Delete blocked |
 
-执行中的主状态分别固定为「开机中」「关机中」「删除中」，具体阶段显示在状态下方的说明字段，并随宿主语言切换。完成和受阻状态单独保留；受阻时停止动画，错误原因可在详情或操作进度查看。
+开机时，首个原先启用的推理实例就绪后，Console 恢复统一入口。其余实例继续恢复，就绪后自动加入。开机进度的 `gatewayPublished` 表示网关已确认恢复入口，界面显示「入口已恢复」。所有成员恢复并确认网关配置后显示「已开机」。受阻时停止动画，错误原因可在详情或操作进度查看。
 
 | 主状态 | 说明字段中的阶段 |
 | --- | --- |
-| 开机中 | 待开机 / Start queued；恢复中 / Restoring；恢复入口中 / Publishing |
-| 关机中 | 待关机 / Stop queued；撤回入口中 / Withdrawing；缩容中 / Scaling down；核验关机中 / Checking stop |
-| 删除中 | 删除检查中 / Checking；撤回入口中 / Withdrawing；等待排空 / Draining；卸载中 / Uninstalling；清理服务中 / Cleaning up；回收空间中 / Reclaiming |
+| 开机中 | 待开机 / Start queued；恢复实例中 / Restoring；服务恢复中 / Enabling |
+| 部分就绪 | 恢复实例中 / Restoring；入口已恢复 / Endpoint live |
+| 关机中 | 待关机 / Stop queued；服务关闭中 / Disabling；停止实例中 / Stop instances；核验关机中 / Checking stop |
+| 删除中 | 删除检查中 / Checking；服务关闭中 / Disabling；等待卸载 / Wait to remove；卸载中 / Uninstalling；清理服务中 / Cleaning up；回收空间中 / Reclaiming |
 
 列表优先展示删除进度、未完成的开机进度、关机进度，再判断当前控制器状态。开机完成后，列表重新展示控制器状态；「已开机」用于开机进度窗口。删除完成后服务会从列表移除，「已删除」可在删除进度窗口查看。
 

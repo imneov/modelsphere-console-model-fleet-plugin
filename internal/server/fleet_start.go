@@ -29,13 +29,14 @@ type fleetStartupMember struct {
 }
 
 type fleetStartupView struct {
-	ID          string               `json:"id"`
-	FleetUID    string               `json:"fleetUID"`
-	Phase       string               `json:"phase"`
-	Message     string               `json:"message,omitempty"`
-	UpdatedAt   time.Time            `json:"updatedAt"`
-	CompletedAt time.Time            `json:"completedAt,omitzero"`
-	Members     []fleetStartupMember `json:"members"`
+	ID               string               `json:"id"`
+	FleetUID         string               `json:"fleetUID"`
+	Phase            string               `json:"phase"`
+	Message          string               `json:"message,omitempty"`
+	UpdatedAt        time.Time            `json:"updatedAt"`
+	CompletedAt      time.Time            `json:"completedAt,omitzero"`
+	GatewayPublished bool                 `json:"gatewayPublished,omitempty"`
+	Members          []fleetStartupMember `json:"members"`
 }
 
 type fleetStartupMemberState struct {
@@ -48,10 +49,13 @@ type fleetStartupMemberState struct {
 
 type fleetStartupOperation struct {
 	fleetStartupView
-	Actor         string                    `json:"actor"`
-	PublishSince  time.Time                 `json:"publishSince,omitzero"`
-	ReadinessFrom time.Time                 `json:"readinessFrom,omitzero"`
-	MemberStates  []fleetStartupMemberState `json:"memberStates"`
+	Actor                 string                    `json:"actor"`
+	PublishSince          time.Time                 `json:"publishSince,omitzero"`
+	PublishFromGeneration int64                     `json:"publishFromGeneration,omitempty"`
+	ReadinessFrom         time.Time                 `json:"readinessFrom,omitzero"`
+	OriginalDefaultMember string                    `json:"originalDefaultMember,omitempty"`
+	CompletedGeneration   int64                     `json:"completedGeneration,omitempty"`
+	MemberStates          []fleetStartupMemberState `json:"memberStates"`
 }
 
 func (op fleetShutdownOperation) startupSnapshot(obj *unstructured.Unstructured) ([]string, error) {
@@ -84,12 +88,7 @@ func (op fleetShutdownOperation) addStartupView(view map[string]any, obj *unstru
 	if err != nil {
 		return
 	}
-	id := op.ID
-	publishing := false
-	if startup := op.Startup; startup != nil {
-		id, publishing = startup.ID, !startup.PublishSince.IsZero()
-	}
-	if _, err := startupFleetGatewayState(obj, op, enabled, id, publishing); err == nil {
+	if _, err := startupFleetGatewayState(obj, op, enabled); err == nil {
 		view["startupAvailable"] = true
 	}
 }
@@ -116,7 +115,11 @@ func (s *Server) handleFleetStartup(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	op := record.Operation
-	if op.Startup.Phase == startupCompleted && obj.GetGeneration() != op.WithdrawGeneration+1 {
+	completedGeneration := op.Startup.CompletedGeneration
+	if completedGeneration == 0 {
+		completedGeneration = op.WithdrawGeneration + 1
+	}
+	if op.Startup.Phase == startupCompleted && obj.GetGeneration() != completedGeneration {
 		writeFleetError(w, notFound)
 		return
 	}
@@ -187,6 +190,7 @@ func (s *Server) queueFleetStartup(ctx context.Context, target, clusterUID, acto
 		}
 		now := time.Now().UTC()
 		startup := op.Startup
+		existing := startup != nil
 		if startup == nil {
 			if generation != obj.GetGeneration() {
 				return nil, changed
@@ -199,10 +203,11 @@ func (s *Server) queueFleetStartup(ctx context.Context, target, clusterUID, acto
 				startup.Members = append(startup.Members, fleetStartupMember{fleetMemberInput: member.fleetMemberInput, Phase: startupPending})
 			}
 		}
-		if _, err := startupFleetGatewayState(obj, op, enabled, startup.ID, !startup.PublishSince.IsZero()); err != nil {
+		op.Startup = startup
+		if _, err := startupFleetGatewayState(obj, op, enabled); err != nil {
 			return nil, err
 		}
-		if op.Startup != nil {
+		if existing {
 			if len(startup.Members) != len(op.Members) || len(startup.MemberStates) != len(op.Members) {
 				return nil, fleetFailure(http.StatusConflict, "FleetStartupUnavailable", "stored startup member progress is invalid")
 			}
@@ -231,14 +236,14 @@ func (startup *fleetStartupOperation) resume(now time.Time) {
 	switch {
 	case !startup.PublishSince.IsZero():
 		startup.Phase, startup.PublishSince = startupPublishing, now
-	case len(startup.MemberStates) != 0 && startup.MemberStates[0].StoppedRevision > 0:
+	case slices.ContainsFunc(startup.MemberStates, func(state fleetStartupMemberState) bool { return state.StoppedRevision > 0 }):
 		startup.Phase, startup.ReadinessFrom = startupRestoring, time.Time{}
 	default:
 		startup.Phase = startupPending
 	}
 	for i := range startup.Members {
 		state := &startup.MemberStates[i]
-		if startup.Phase == startupRestoring && state.Attempt.Note != "" && state.Restore.PlanHash == "" {
+		if state.Attempt.Note != "" && state.Restore.PlanHash == "" {
 			state.RepairApproved = true
 		}
 		if startup.Members[i].Phase == startupBlocked {
