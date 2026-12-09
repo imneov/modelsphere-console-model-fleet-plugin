@@ -199,17 +199,19 @@ func reclaimFailedCreationNamespace(ctx context.Context, kube *cluster.Kube, sco
 	nsClient := kube.Dynamic().Resource(fleetNamespacesGVR)
 
 	var groups []*metav1.APIResourceList
-	if kube.Typed() != nil {
+	var remaining string
+	if kube.Typed() == nil {
+		remaining = "could not verify emptiness: Kubernetes discovery client unavailable"
+	} else {
 		var err error
 		groups, err = discovery.ServerPreferredNamespacedResourcesWithContext(ctx, kube.Typed().Discovery())
 		if err != nil {
-			groups = nil
+			remaining = "could not verify emptiness: " + err.Error()
 		}
 	}
 
 	// Give uninstalled workloads a brief window to finish deleting before deciding whether to retain.
-	var remaining string
-	if groups != nil {
+	if remaining == "" {
 		for attempt := range 4 {
 			var err error
 			remaining, err = remainingNamespaceResource(ctx, kube.Dynamic(), groups, name, scope.config.Namespace, scope.config.MemberAccess, initial.GetUID())

@@ -131,6 +131,8 @@ function engineSummary(service?: MemberService): string {
 
 function podLogPath(basePath: string | undefined, podName: string): string | undefined {
   if (!basePath) return undefined;
+  // Only Swiss inference detail routes (/inferences/...) implement tab=logs; the fallback MemberServiceDetail page does not.
+  if (!basePath.startsWith("/inferences/")) return undefined;
   const sep = basePath.includes("?") ? "&" : "?";
   return `${basePath}${sep}${new URLSearchParams({ tab: "logs", pod: podName })}`;
 }
@@ -217,17 +219,20 @@ export function FleetDetail({ fleet, memberApi, memberServicePath, playgroundPat
       ?? (service?.recipe?.nodes && service?.recipe?.gpusPerNode
         ? service.recipe.nodes * service.recipe.gpusPerNode
         : undefined);
-    const podGpuSum = pods.reduce((sum, pod) => {
-      const exact = service ? gpuByPod.get(`${service.namespace}/${pod.name}`)?.gpus : undefined;
-      return sum + (exact ?? recipeCardsPerReplica ?? 0);
-    }, 0);
-    const estimatedGpus = podGpuSum > 0
-      ? podGpuSum
-      : recipeCardsPerReplica !== undefined && service?.status?.total !== undefined
-        ? recipeCardsPerReplica * service.status.total
-        : undefined;
+    const uniformGpusPerPod = !service?.recipe?.pd && service?.recipe?.gpusPerNode && service.recipe.gpusPerNode > 0
+      ? service.recipe.gpusPerNode
+      : undefined;
+    const exactPodGpus = pods.map((pod) => (service ? gpuByPod.get(`${service.namespace}/${pod.name}`)?.gpus : undefined));
+    const allPodsHaveExactGpus = pods.length > 0 && exactPodGpus.every((count): count is number => count !== undefined);
+    const estimatedGpus = allPodsHaveExactGpus
+      ? exactPodGpus.reduce((sum, count) => sum + (count ?? 0), 0)
+      : service?.recipe?.pd
+        ? service.recipe.totalGpus
+        : recipeCardsPerReplica !== undefined && service?.status?.total !== undefined
+          ? recipeCardsPerReplica * service.status.total
+          : undefined;
     const memberNodes = [...new Set(pods.map((pod) => pod.node).filter((n): n is string => Boolean(n)))];
-    return { ...member, live, service, pods, gpus: estimatedGpus, memberNodes, recipeCardsPerReplica };
+    return { ...member, live, service, pods, gpus: estimatedGpus, memberNodes, recipeCardsPerReplica, uniformGpusPerPod };
   });
   type Row = (typeof rows)[number];
 
@@ -258,7 +263,7 @@ export function FleetDetail({ fleet, memberApi, memberServicePath, playgroundPat
         servicePath: row.service && memberServicePath ? memberServicePath(row.service) : undefined,
         hardwareModel: row.hardware.model,
         nodeInfo: nodeName ? nodeByName.get(nodeName) : undefined,
-        gpus: exact?.gpus ?? row.recipeCardsPerReplica,
+        gpus: exact?.gpus ?? row.uniformGpusPerPod,
         gpuProduct: exact?.gpuProduct || row.hardware.model,
       };
     }),

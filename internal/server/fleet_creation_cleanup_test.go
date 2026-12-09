@@ -2,6 +2,7 @@ package server
 
 import (
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -203,6 +204,42 @@ func TestCleanupFailedCreationRetainsNamespaceWithUnrelatedResources(t *testing.
 	ns, err := dyn.Resource(fleetNamespacesGVR).Get(t.Context(), "qwen-busy", metav1.GetOptions{})
 	if err != nil {
 		t.Fatalf("expected namespace qwen-busy to remain, err=%v", err)
+	}
+	if ns.GetAnnotations()[namespaceClaimAnnotation] != "" {
+		t.Fatalf("expected claim annotation to be cleared on retained namespace, got %v", ns.GetAnnotations())
+	}
+}
+
+func TestCleanupFailedCreationRetainsNamespaceOnDiscoveryError(t *testing.T) {
+	srv, dyn := cleanupTestServer(t, nil)
+	dc := srv.kube.Typed().Discovery().(*fake.FakeDiscovery)
+	dc.PrependReactor("get", "resource", func(a ktesting.Action) (bool, runtime.Object, error) {
+		return true, nil, errors.New("aggregated API unavailable")
+	})
+	dyn.PrependReactor("create", "namespaces", func(a ktesting.Action) (bool, runtime.Object, error) {
+		obj := a.(ktesting.CreateAction).GetObject().(*unstructured.Unstructured)
+		obj.SetUID("ns-disc-uid")
+		obj.SetResourceVersion("4")
+		return false, nil, nil
+	})
+
+	h := srv.Handler()
+	r := do(h, "POST", fleetOAPIPrefix+"/model-fleet-namespace-preparations", "admin", `{"name":"qwen-disc","operationId":"op-4"}`)
+	if r.Code != http.StatusOK {
+		t.Fatalf("prepare failed: %d %s", r.Code, r.Body)
+	}
+
+	res := do(h, "POST", fleetOAPIPrefix+"/model-fleet-namespace-cleanups", "admin", `{"name":"qwen-disc","operationId":"op-4","members":[]}`)
+	var got fleetCreationCleanupResult
+	if res.Code != http.StatusOK || json.Unmarshal(res.Body.Bytes(), &got) != nil {
+		t.Fatalf("cleanup request failed: %d %s", res.Code, res.Body)
+	}
+	if got.NamespaceStatus != "retained" {
+		t.Fatalf("expected retained namespace when discovery fails, got %+v", got)
+	}
+	ns, err := dyn.Resource(fleetNamespacesGVR).Get(t.Context(), "qwen-disc", metav1.GetOptions{})
+	if err != nil {
+		t.Fatalf("namespace must be retained on discovery failure, err=%v", err)
 	}
 	if ns.GetAnnotations()[namespaceClaimAnnotation] != "" {
 		t.Fatalf("expected claim annotation to be cleared on retained namespace, got %v", ns.GetAnnotations())
