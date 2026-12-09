@@ -173,7 +173,7 @@ function MemberTable({ fleet, memberApi, memberServicePath }:
   return (
     <div ref={rootRef} className="fleet:p-3">
       <div className="fleet:overflow-hidden">
-        <table aria-label={`${fleet.metadata.name} 的成员服务`} className="fleet:table-fixed fleet:text-sm"
+        <table aria-label={`${fleet.metadata.name} 的推理服务`} className="fleet:table-fixed fleet:text-sm"
           style={{ width: layout?.width || "100%", transform: `translateX(${layout?.offset || 0}px)` }}>
           <colgroup>{layout?.columns.map(({ key, width }) => <col key={key} style={{ width }} />)}</colgroup>
           <TableHeader>
@@ -353,7 +353,7 @@ function FleetCard({ fleet, actions, playgroundUrl }: { fleet: FleetRow; actions
 
       <dl className="fleet:grid fleet:grid-cols-3 fleet:gap-2 fleet:rounded-md fleet:bg-muted/40 fleet:px-3 fleet:py-2 fleet:text-xs">
         <div>
-          <dt className="fleet:text-muted-foreground">成员数</dt>
+          <dt className="fleet:text-muted-foreground">推理服务</dt>
           <dd className="fleet:mt-0.5 fleet:font-medium fleet:tabular-nums fleet:text-foreground">{numberText(fleet.spec.members.length)}</dd>
         </div>
         <div>
@@ -459,7 +459,7 @@ const columns: FleetColumn[] = [
   },
   {
     key: "memberCount",
-    title: "成员数",
+    title: "推理服务",
     width: 76,
     align: "right",
     render: ({ spec }) => <span className="fleet:tabular-nums">{numberText(spec.members.length)}</span>,
@@ -568,7 +568,7 @@ export function FleetList({
     }];
     if (!shutdownApi) return invocation;
     const deletion: RowAction<FleetRow>[] = fleet.deletion || canDelete && !!fleet.creation?.request.members.length ? [{
-      key: "deletion", label: fleet.deletion ? (fleet.deletion.phase === "blocked" ? "删除受阻" : "查看删除进度") : "彻底删除…",
+      key: "deletion", label: fleet.deletion ? (fleet.deletion.phase === "blocked" ? "删除受阻" : "查看删除进度") : "删除",
       icon: <Trash2 className="fleet:size-3.5" aria-hidden />, danger: true,
       onClick: () => setPowerAction({ action: "deletion", fleet }),
     }] : [];

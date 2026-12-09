@@ -212,6 +212,16 @@ export interface SwissPlanStatus {
   note?: string;
 }
 
+export interface SwissPod {
+  name: string;
+  phase?: string;
+  ready?: boolean;
+  restarts?: number;
+  node?: string;
+  ageSeconds?: number;
+  message?: string;
+}
+
 export interface SwissReleaseStatus extends ReleaseReference {
   exists: boolean;
   revision: number;
@@ -224,6 +234,7 @@ export interface SwissReleaseStatus extends ReleaseReference {
   ready?: number;
   total?: number;
   cartPods?: number;
+  pods?: SwissPod[];
   warning?: string;
   external?: boolean;
   editedInPlace?: boolean;
@@ -337,6 +348,7 @@ export interface FleetApi {
   releaseStatus(member: ReleaseReference, options?: { includeCart?: boolean; signal?: AbortSignal }): Promise<SwissReleaseStatus>;
   releasePlan(member: ReleaseReference, signal?: AbortSignal): Promise<SwissPlan | null>;
   releaseObjects(member: ReleaseReference, signal?: AbortSignal): Promise<SwissObject[]>;
+  listNodes?(signal?: AbortSignal): Promise<SwissNode[]>;
   releaseRuns(member: ReleaseReference): Promise<SwissRuns>;
   releaseRevisions(member: ReleaseReference): Promise<SwissRevisions>;
   revisionPlan(member: ReleaseReference, revision: number): Promise<SwissPlan | null>;
@@ -400,13 +412,24 @@ function fleetRouteOverrides(profile: NonNullable<SwissProfile["profile"]>): Wiz
   };
 }
 
-interface SwissNode {
+export interface SwissNodeGpuPod {
+  namespace: string;
+  name: string;
+  gpus: number;
+  node?: string;
+}
+
+export interface SwissNode {
+  Name?: string;
   GPUProduct: string;
   GPUResource?: string;
   GPUs: number;
   Ready: boolean;
   Schedulable: boolean;
+  InternalIP?: string;
+  gpusUsed?: number;
   gpusFree?: number;
+  gpuPods?: SwissNodeGpuPod[];
 }
 
 interface SwissRecipe {
@@ -1126,6 +1149,7 @@ export function createApi(transport: Transport, target: FleetTarget = legacyTarg
         && isBoolean(data.exists) && isCount(data.revision)
         && optionalFields(data, ["uid", "helmStatus", "model", "route", "url", "warning"], isString)
         && optionalFields(data, ["ready", "total", "cartPods"], isCount)
+        && optionalFields(data, ["pods"], (pods) => Array.isArray(pods) && pods.every((pod) => isRecord(pod) && isText(pod.name)))
         && optionalFields(data, ["external", "editedInPlace"], isBoolean)
         && optionalFields(data, ["backend"], (backend) => backend === "helm" || backend === "llmsvc")
         && optionalFields(data, ["planStatus"], (status) => isRecord(status) && isText(status.phase)
@@ -1142,6 +1166,10 @@ export function createApi(transport: Transport, target: FleetTarget = legacyTarg
       const data = swissObject<{ objects: SwissObject[] }>(payload, "release 对象", (result) => Array.isArray(result.objects)
         && result.objects.every(isReleaseObject));
       return data.objects;
+    },
+    async listNodes(signal) {
+      const payload = await request<{ nodes?: SwissNode[] }>(`${deployPrefix}/nodes`, { signal });
+      return Array.isArray(payload?.nodes) ? payload.nodes : [];
     },
     async releaseRuns(member) {
       const payload = await request(`${deployPrefix}/runs${query({ namespace: member.namespace, release: member.release })}`);
