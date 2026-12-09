@@ -1,5 +1,5 @@
-import { recipeInfo, resourceRange } from "./creation";
-import type { CreateInput, GpuGroup, GroupSelection, MemberPreview, Recipe, WizardData, WizardModel, WizardSiteData } from "./creation";
+import { isPdRecipe, recipeInfo, recipeUnitCards, recipeUnitNodes, resourceRange } from "./creation";
+import type { CreateInput, GpuGroup, GroupSelection, MemberPreview, PdSpec, Recipe, WizardData, WizardModel, WizardSiteData } from "./creation";
 
 export interface FleetMemberInput {
   name: string;
@@ -189,6 +189,10 @@ export type MemberRecipe = SwissPlan["source"] & {
   modelLabel?: string;
   gpusPerNode?: number;
   nodes?: number;
+  totalGpus?: number;
+  totalNodes?: number;
+  topology?: string;
+  pd?: PdSpec;
   optimized?: boolean;
   uplift?: number;
 };
@@ -212,6 +216,16 @@ export interface SwissPlanStatus {
   note?: string;
 }
 
+export interface SwissPod {
+  name: string;
+  phase?: string;
+  ready?: boolean;
+  restarts?: number;
+  node?: string;
+  ageSeconds?: number;
+  message?: string;
+}
+
 export interface SwissReleaseStatus extends ReleaseReference {
   exists: boolean;
   revision: number;
@@ -224,6 +238,7 @@ export interface SwissReleaseStatus extends ReleaseReference {
   ready?: number;
   total?: number;
   cartPods?: number;
+  pods?: SwissPod[];
   warning?: string;
   external?: boolean;
   editedInPlace?: boolean;
@@ -312,6 +327,13 @@ export interface SwissRecipeHistory {
   revisions: { version: string; digest: string; releaseDate?: string; commit?: string; subject?: string; current?: boolean }[];
 }
 
+export interface FailedCreationCleanupResult {
+  namespace: string;
+  namespaceStatus: "removed" | "terminating" | "not-found" | "retained" | "blocked";
+  message: string;
+  members: { name: string; namespace: string; release: string; status: string; error?: string }[];
+}
+
 export interface FleetApi {
   readonly targetId?: string;
   loadTargets(signal?: AbortSignal): Promise<FleetTargets>;
@@ -320,13 +342,14 @@ export interface FleetApi {
   getFleet(namespace: string, name: string): Promise<Fleet | null>;
   validateName(name: string, signal?: AbortSignal): Promise<void>;
   prepareNamespace(name: string, operationId: string, signal?: AbortSignal): Promise<string | undefined>;
+  cleanupFailedCreation?(name: string, operationId: string, members: FleetMemberInput[], signal?: AbortSignal): Promise<FailedCreationCleanupResult>;
   loadRecoveryContext(signal?: AbortSignal): Promise<Pick<WizardData, "targetId" | "clusterName" | "fleetNamespace" | "allowDeploy">>;
   loadWizard(signal?: AbortSignal): Promise<WizardSiteData>;
   loadCatalog(catalog: string, signal?: AbortSignal): Promise<WizardModel[]>;
   loadGpuGroups(clusterName: string, signal?: AbortSignal): Promise<GpuGroup[]>;
   defaultWeightPath(catalog: string, model: string, variant: string, version?: string, signal?: AbortSignal): Promise<string | undefined>;
   recipeHistory(catalog: string, model: string, variant: string, signal?: AbortSignal): Promise<SwissRecipeHistory>;
-  recipeVersion(catalog: string, model: string, variant: string, version?: string): Promise<Recipe>;
+  recipeVersion(catalog: string, model: string, variant: string, version?: string, signal?: AbortSignal): Promise<Recipe>;
   memberRecipe(source: SwissPlan["source"], signal?: AbortSignal): Promise<MemberRecipe>;
   previewMember(input: CreateInput, selection: GroupSelection, group: GpuGroup, recipe: Recipe, memberId: string, release: string, routeOverrides?: WizardData["routeOverrides"]): Promise<MemberPreview>;
   compose(request: SwissPlanRequest | SwissUpgradeRequest): Promise<SwissPlan>;
@@ -337,6 +360,7 @@ export interface FleetApi {
   releaseStatus(member: ReleaseReference, options?: { includeCart?: boolean; signal?: AbortSignal }): Promise<SwissReleaseStatus>;
   releasePlan(member: ReleaseReference, signal?: AbortSignal): Promise<SwissPlan | null>;
   releaseObjects(member: ReleaseReference, signal?: AbortSignal): Promise<SwissObject[]>;
+  listNodes?(signal?: AbortSignal): Promise<SwissNode[]>;
   releaseRuns(member: ReleaseReference): Promise<SwissRuns>;
   releaseRevisions(member: ReleaseReference): Promise<SwissRevisions>;
   revisionPlan(member: ReleaseReference, revision: number): Promise<SwissPlan | null>;
@@ -400,13 +424,24 @@ function fleetRouteOverrides(profile: NonNullable<SwissProfile["profile"]>): Wiz
   };
 }
 
-interface SwissNode {
+export interface SwissNodeGpuPod {
+  namespace: string;
+  name: string;
+  gpus: number;
+  node?: string;
+}
+
+export interface SwissNode {
+  Name?: string;
   GPUProduct: string;
   GPUResource?: string;
   GPUs: number;
   Ready: boolean;
   Schedulable: boolean;
+  InternalIP?: string;
+  gpusUsed?: number;
   gpusFree?: number;
+  gpuPods?: SwissNodeGpuPod[];
 }
 
 interface SwissRecipe {
@@ -417,7 +452,8 @@ interface SwissRecipe {
   description?: string;
   default?: boolean;
   chart: { name: string; version: string };
-  requires: { vendor?: string; gpuProduct?: string[]; gpus: number; nodes?: number };
+  requires: { vendor?: string; gpuProduct?: string[]; gpus: number; nodes?: number; topology?: string };
+  values?: Values;
 }
 
 interface SwissModel {
@@ -618,7 +654,49 @@ function planObject(value: unknown): SwissPlan {
     && optionalFields(plan, ["warnings"], (warnings) => Array.isArray(warnings) && warnings.every(isString)));
 }
 
+function positiveInt(value: unknown): number | undefined {
+  if (typeof value === "number" && Number.isInteger(value) && value > 0) return value;
+  if (typeof value === "string" && /^\d+$/.test(value.trim())) {
+    const parsed = Number.parseInt(value.trim(), 10);
+    if (Number.isSafeInteger(parsed) && parsed > 0) return parsed;
+  }
+  return undefined;
+}
+
+export function parsePdSpec(values?: Values): PdSpec | undefined {
+  if (!isRecord(values) || !isRecord(values.pd) || values.pd.enabled !== true) return undefined;
+  const pd = values.pd;
+  const prefill = isRecord(pd.prefill) ? pd.prefill : undefined;
+  const decode = isRecord(pd.decode) ? pd.decode : undefined;
+  const prefillGpus = positiveInt(prefill?.gpus);
+  const decodeGpus = positiveInt(decode?.gpus);
+  if (!prefillGpus || !decodeGpus) return undefined;
+  const prefillReplicas = positiveInt(prefill?.replicas) ?? 1;
+  const decodeReplicas = positiveInt(decode?.replicas) ?? 1;
+  const prefillSize = positiveInt(prefill?.size) ?? 1;
+  const decodeSize = positiveInt(decode?.size) ?? 1;
+  const colocate = pd.colocate === true;
+  if (colocate) {
+    const totalGpus = prefillGpus * prefillReplicas + decodeGpus * decodeReplicas;
+    return { colocate: true, prefillGpus, prefillReplicas, prefillSize: 1, decodeGpus, decodeReplicas, decodeSize: 1, totalGpus, totalNodes: 1 };
+  }
+  const prefillNodes = prefillReplicas * prefillSize;
+  const decodeNodes = decodeReplicas * decodeSize;
+  return {
+    colocate: false,
+    prefillGpus,
+    prefillReplicas,
+    prefillSize,
+    decodeGpus,
+    decodeReplicas,
+    decodeSize,
+    totalGpus: prefillNodes * prefillGpus + decodeNodes * decodeGpus,
+    totalNodes: prefillNodes + decodeNodes,
+  };
+}
+
 function recipeRow(recipe: SwissRecipe): Recipe {
+  const pd = parsePdSpec(recipe.values);
   return {
     id: recipe.id,
     version: recipe.version,
@@ -627,6 +705,8 @@ function recipeRow(recipe: SwissRecipe): Recipe {
     gpuProducts: recipe.requires.gpuProduct ?? [],
     gpusPerNode: recipe.requires.gpus,
     nodes: recipe.requires.nodes || 1,
+    topology: recipe.requires.topology,
+    ...(pd && { pd }),
     engine: recipe.engine,
     servedName: recipe.servedName,
     description: recipe.description,
@@ -741,10 +821,13 @@ export function validateMemberPlan(
     throw new Error(`${request.release} 的部署计划未启用 ModelRoute。`);
   }
   const scaler = isRecord(values.scaler) ? values.scaler : undefined;
+  const isPdPlan = isRecord(values.pd) && values.pd.enabled === true;
   const fixed = member.minReplicas === member.maxReplicas;
-  const matches = fixed
-    ? scaler?.enabled === false && values.replicaCount === member.minReplicas
-    : scaler?.enabled === true && scaler.minReplicas === member.minReplicas && scaler.maxReplicas === member.maxReplicas;
+  const matches = isPdPlan
+    ? fixed && scaler?.enabled === false
+    : fixed
+      ? scaler?.enabled === false && values.replicaCount === member.minReplicas
+      : scaler?.enabled === true && scaler.minReplicas === member.minReplicas && scaler.maxReplicas === member.maxReplicas;
   if (!matches) throw new Error(`${request.release} 的部署计划与所选推理实例数范围不一致。`);
 }
 
@@ -1023,8 +1106,8 @@ export function createApi(transport: Transport, target: FleetTarget = legacyTarg
       return swissObject<SwissRecipeHistory>(result, "配方版本", (data) => data.model === model && data.variant === variant
         && Array.isArray(data.revisions) && data.revisions.every((item: unknown) => isRecord(item) && isText(item.version)));
     },
-    async recipeVersion(catalog, model, variant, version) {
-      return recipeRow((await recipeDetail(catalog, model, variant, version)).variant);
+    async recipeVersion(catalog, model, variant, version, signal) {
+      return recipeRow((await recipeDetail(catalog, model, variant, version, signal)).variant);
     },
     async memberRecipe(source, signal) {
       const catalog = source.catalogName || source.catalog || "";
@@ -1034,8 +1117,18 @@ export function createApi(transport: Transport, target: FleetTarget = legacyTarg
         throw new Error("配方硬件数量无效。");
       }
       const { optimized, uplift } = recipeInfo(modelRow(detail.model, catalog), recipe);
-      return { ...source, modelLabel: detail.model.displayName || source.model, gpusPerNode: recipe.gpusPerNode, nodes: recipe.nodes, optimized,
-        uplift: source.version ? uplift : undefined };
+      return {
+        ...source,
+        modelLabel: detail.model.displayName || source.model,
+        gpusPerNode: recipe.gpusPerNode,
+        nodes: recipe.nodes,
+        totalGpus: recipeUnitCards(recipe),
+        totalNodes: recipeUnitNodes(recipe),
+        topology: recipe.topology,
+        pd: recipe.pd,
+        optimized,
+        uplift: source.version ? uplift : undefined,
+      };
     },
     async previewMember(input, selection, group, recipe, memberId, release, routeOverrides) {
       const version = selection.recipeVersion || recipe.version;
@@ -1051,7 +1144,8 @@ export function createApi(transport: Transport, target: FleetTarget = legacyTarg
       const range = resourceRange(selection, resolved, group);
       if (range.error) throw new Error(`${group.product}：${range.error}`);
 
-      const fixed = range.minReplicas === range.maxReplicas;
+      const pdRecipe = isPdRecipe(resolved);
+      const fixed = pdRecipe || range.minReplicas === range.maxReplicas;
       const planRequest: SwissPlanRequest = {
         catalog: input.catalog || undefined,
         model: input.model,
@@ -1067,7 +1161,7 @@ export function createApi(transport: Transport, target: FleetTarget = legacyTarg
           model: { name: input.modelName },
           modelRoute: { enabled: true, ...routeOverrides },
           scaler: fixed ? { enabled: false } : { enabled: true, minReplicas: range.minReplicas, maxReplicas: range.maxReplicas },
-          ...(fixed && { replicaCount: range.minReplicas }),
+          ...(fixed && !pdRecipe && { replicaCount: range.minReplicas }),
         },
       };
       const plan = await compose(planRequest);
@@ -1126,6 +1220,7 @@ export function createApi(transport: Transport, target: FleetTarget = legacyTarg
         && isBoolean(data.exists) && isCount(data.revision)
         && optionalFields(data, ["uid", "helmStatus", "model", "route", "url", "warning"], isString)
         && optionalFields(data, ["ready", "total", "cartPods"], isCount)
+        && optionalFields(data, ["pods"], (pods) => Array.isArray(pods) && pods.every((pod) => isRecord(pod) && isText(pod.name)))
         && optionalFields(data, ["external", "editedInPlace"], isBoolean)
         && optionalFields(data, ["backend"], (backend) => backend === "helm" || backend === "llmsvc")
         && optionalFields(data, ["planStatus"], (status) => isRecord(status) && isText(status.phase)
@@ -1142,6 +1237,10 @@ export function createApi(transport: Transport, target: FleetTarget = legacyTarg
       const data = swissObject<{ objects: SwissObject[] }>(payload, "release 对象", (result) => Array.isArray(result.objects)
         && result.objects.every(isReleaseObject));
       return data.objects;
+    },
+    async listNodes(signal) {
+      const payload = await request<{ nodes?: SwissNode[] }>(`${deployPrefix}/nodes`, { signal });
+      return Array.isArray(payload?.nodes) ? payload.nodes : [];
     },
     async releaseRuns(member) {
       const payload = await request(`${deployPrefix}/runs${query({ namespace: member.namespace, release: member.release })}`);
@@ -1174,6 +1273,21 @@ export function createApi(transport: Transport, target: FleetTarget = legacyTarg
         throw new ApiError("Console 返回的成员命名空间与创建请求不一致。", 200);
       }
       return result.managedNamespaceUID as string | undefined;
+    },
+    async cleanupFailedCreation(name, operationId, members, signal) {
+      const result = await request(scopedFleetPath(`${fleetOAPIPrefix}/model-fleet-namespace-cleanups`), {
+        body: {
+          name,
+          operationId,
+          members: members.map(({ name: memberName, namespace, release }) => ({ name: memberName, namespace, release })),
+        },
+        signal,
+        expected: 200,
+      });
+      if (!isRecord(result) || result.namespace !== name || !isText(result.namespaceStatus) || !isString(result.message)) {
+        throw new ApiError("Console 返回的清理结果格式无效。", 200);
+      }
+      return result as unknown as FailedCreationCleanupResult;
     },
     async createFleet({ name, modelName, operationId, managedNamespaceUID, members }) {
       const body: FleetCreateRequest = {

@@ -63,7 +63,9 @@ type fleetSwissStatus struct {
 	Model         string `json:"model"`
 	Route         string `json:"route"`
 	PlanStatus    *struct {
-		Phase string `json:"phase"`
+		Phase  string `json:"phase"`
+		Action string `json:"action"`
+		Note   string `json:"note"`
 	} `json:"planStatus"`
 }
 
@@ -131,6 +133,43 @@ func (c *fleetSwissClient) get(ctx context.Context, path string, result any) err
 	}
 	if err := decoder.Decode(new(any)); err != io.EOF {
 		return fleetFailure(http.StatusBadGateway, "UpstreamError", "invalid JSON from Swiss: "+path)
+	}
+	return nil
+}
+
+func (c *fleetSwissClient) deleteRelease(ctx context.Context, path string) error {
+	endpoint := c.target.url.JoinPath(path)
+	request, err := http.NewRequestWithContext(ctx, http.MethodDelete, endpoint.String(), nil)
+	if err != nil {
+		return fleetFailure(http.StatusServiceUnavailable, "FleetUnavailable", "invalid Swiss backend address")
+	}
+	request.Header.Set("Accept", "application/json")
+	setBackendIdentity(request, c.caller, c.target)
+	client := *c.client
+	client.Timeout = 2 * time.Minute
+	response, err := client.Do(request)
+	if err != nil {
+		return fleetFailure(http.StatusBadGateway, "UpstreamError", "Swiss delete failed: "+path)
+	}
+	defer response.Body.Close()
+	if response.StatusCode == http.StatusNotFound || response.StatusCode == http.StatusNoContent {
+		return nil
+	}
+	body, _ := io.ReadAll(io.LimitReader(response.Body, 1<<20))
+	if response.StatusCode < 200 || response.StatusCode >= 300 {
+		var failure struct {
+			Error string `json:"error"`
+		}
+		if json.Unmarshal(body, &failure) == nil && strings.TrimSpace(failure.Error) != "" {
+			return fleetFailure(http.StatusBadGateway, "UpstreamError", failure.Error)
+		}
+		return fleetFailure(http.StatusBadGateway, "UpstreamError", fmt.Sprintf("Swiss DELETE %s returned HTTP %d", path, response.StatusCode))
+	}
+	var payload struct {
+		PlanError string `json:"planError"`
+	}
+	if len(body) > 0 && json.Unmarshal(body, &payload) == nil && strings.TrimSpace(payload.PlanError) != "" {
+		return fleetFailure(http.StatusBadGateway, "UpstreamError", payload.PlanError)
 	}
 	return nil
 }

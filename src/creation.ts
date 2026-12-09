@@ -12,6 +12,18 @@ import {
   type SwissReleaseStatus,
 } from "./api";
 
+export interface PdSpec {
+  colocate: boolean;
+  prefillGpus: number;
+  prefillReplicas: number;
+  prefillSize: number;
+  decodeGpus: number;
+  decodeReplicas: number;
+  decodeSize: number;
+  totalGpus: number;
+  totalNodes: number;
+}
+
 export interface Recipe {
   id: string;
   version?: string;
@@ -20,6 +32,8 @@ export interface Recipe {
   gpuProducts: string[];
   gpusPerNode: number;
   nodes: number;
+  topology?: string;
+  pd?: PdSpec;
   engine?: string;
   requiresInputs?: boolean;
   servedName?: string;
@@ -160,7 +174,72 @@ export interface Execution {
   fleet?: Fleet;
 }
 
+export function isPdRecipe(recipe: Pick<Recipe, "topology" | "pd">): boolean {
+  const topology = recipe.topology?.toLowerCase() ?? "";
+  return Boolean(recipe.pd) || topology === "pd" || topology.includes("disagg") || topology.includes("colocat");
+}
+
+export function recipeUnitCards(recipe: Pick<Recipe, "gpusPerNode" | "nodes" | "pd">): number {
+  if (recipe.pd && recipe.pd.totalGpus > 0) return recipe.pd.totalGpus;
+  return recipe.gpusPerNode * recipe.nodes;
+}
+
+export function recipeUnitNodes(recipe: Pick<Recipe, "nodes" | "pd">): number {
+  if (recipe.pd && recipe.pd.totalNodes > 0) return recipe.pd.totalNodes;
+  return recipe.nodes;
+}
+
+export function recipeResourceLabel(recipe: Pick<Recipe, "gpusPerNode" | "nodes" | "topology" | "pd">): string {
+  if (recipe.pd) {
+    const ratio = `${recipe.pd.prefillReplicas}P+${recipe.pd.decodeReplicas}D`;
+    const kind = recipe.pd.colocate ? "同机 PD" : "PD 分离";
+    return `${kind} (${ratio}) · ${recipe.pd.totalNodes} 节点 · ${recipe.pd.totalGpus} 卡`;
+  }
+  if (isPdRecipe(recipe)) return "PD 分离 · 按角色配置";
+  return `${recipe.nodes} 节点 · ${recipe.nodes * recipe.gpusPerNode} 卡`;
+}
+
+function canPackRequirements(cardsByNode: number[], requirements: number[]): boolean {
+  const remaining = [...cardsByNode];
+  const sorted = [...requirements].sort((a, b) => b - a);
+  for (const needed of sorted) {
+    let bestIndex = -1;
+    let bestLeftover = Infinity;
+    for (let i = 0; i < remaining.length; i++) {
+      if (remaining[i] >= needed && remaining[i] - needed < bestLeftover) {
+        bestLeftover = remaining[i] - needed;
+        bestIndex = i;
+      }
+    }
+    if (bestIndex === -1) return false;
+    remaining[bestIndex] -= needed;
+  }
+  return true;
+}
+
 function maximumReplicas(recipe: Recipe, cardsByNode: number[]) {
+  if (recipe.pd) {
+    const pd = recipe.pd;
+    if (pd.totalGpus < 1 || pd.totalNodes < 1) return 0;
+    if (pd.colocate) {
+      return cardsByNode.reduce((total, cards) => total + Math.floor(cards / pd.totalGpus), 0);
+    }
+    const perReplica: number[] = [];
+    for (let i = 0; i < pd.prefillReplicas * pd.prefillSize; i++) perReplica.push(pd.prefillGpus);
+    for (let i = 0; i < pd.decodeReplicas * pd.decodeSize; i++) perReplica.push(pd.decodeGpus);
+    if (!perReplica.length) return 0;
+    const totalCards = cardsByNode.reduce((sum, cards) => sum + cards, 0);
+    let low = 0;
+    let high = Math.floor(totalCards / pd.totalGpus);
+    while (low < high) {
+      const target = Math.ceil((low + high) / 2);
+      const needed: number[] = [];
+      for (let i = 0; i < target; i++) needed.push(...perReplica);
+      if (canPackRequirements(cardsByNode, needed)) low = target;
+      else high = target - 1;
+    }
+    return low;
+  }
   if (recipe.gpusPerNode < 1 || recipe.nodes < 1) return 0;
   const slots = cardsByNode.map((cards) => Math.floor(cards / recipe.gpusPerNode));
   let low = 0;
@@ -210,7 +289,10 @@ export function matchingRecipes(model: WizardModel, group: GpuGroup): Recipe[] {
 }
 
 export function recipeCapacityError(recipe: Recipe, group: GpuGroup, replicas = 1): string | undefined {
-  const needed = recipe.gpusPerNode * recipe.nodes * replicas;
+  if (isPdRecipe(recipe) && !recipe.pd) {
+    return "正在读取 PD 分离配方的角色卡数配置。";
+  }
+  const needed = recipeUnitCards(recipe) * replicas;
   if (group.freeCards === undefined) return `需要 ${needed} 张 GPU，当前空闲卡数未知。`;
   const counts = `需要 ${needed} 张 GPU，当前空闲 ${group.freeCards} 张`;
   if (group.freeCards < needed) return `${counts}。`;
@@ -229,11 +311,17 @@ export function sortedGpuGroups(model: WizardModel, groups: GpuGroup[]): GpuGrou
 }
 
 export function resourceRange(selection: GroupSelection, recipe: Recipe, group: GpuGroup) {
-  const unit = recipe.gpusPerNode * recipe.nodes;
+  if (isPdRecipe(recipe) && !recipe.pd) {
+    return { minReplicas: 0, maxReplicas: 0, error: "正在读取 PD 分离配方的角色卡数配置，请稍候。" };
+  }
+  const unit = recipeUnitCards(recipe);
   const limit = maximumReplicas(recipe, group.cardsByNode) * unit;
   const { minCards, maxCards } = selection;
   const invalid = (error: string) => ({ minReplicas: 0, maxReplicas: 0, error });
   if (!unit || !limit) return invalid("当前硬件无法部署该配方。");
+  if (isPdRecipe(recipe) && (minCards !== unit || maxCards !== unit)) {
+    return invalid(`PD 分离配方按配方内角色拓扑固定为 ${unit} 卡，如需调整 xPyD 副本请编辑部署 YAML。`);
+  }
   if (!Number.isSafeInteger(minCards) || !Number.isSafeInteger(maxCards) || minCards < unit || maxCards < minCards) {
     return invalid(`最少卡数需从 ${unit} 卡起，最多卡数需大于或等于最少卡数。`);
   }
@@ -246,14 +334,41 @@ export function resourceRange(selection: GroupSelection, recipe: Recipe, group: 
 
 const serviceLabel = /^[a-z](?:[a-z0-9-]*[a-z0-9])?$/;
 
+export function defaultServiceName(modelName: string, reservedNamespaces: string[] = []): string {
+  let name = modelName.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "") || "model-service";
+  if (!/^[a-z]/.test(name)) name = `m-${name}`;
+  name = name.slice(0, 50).replace(/-+$/g, "");
+  if (validateServiceName(name) || reservedNamespaces.includes(name)) {
+    // A suffix alone cannot escape the reserved kube-* prefix.
+    if (name.startsWith("kube-")) name = `m-${name}`;
+    name = `${name.slice(0, 46).replace(/-+$/g, "")}-svc`;
+    const base = name;
+    for (let serial = 2; reservedNamespaces.includes(name); serial++) {
+      const suffix = `-${serial}-svc`;
+      name = `${base.slice(0, 50 - suffix.length).replace(/-+$/g, "")}${suffix}`;
+    }
+  }
+  return name;
+}
+
+export function validateServiceName(raw: string, fleetNamespace?: string): string | undefined {
+  const name = raw.trim();
+  if (!serviceLabel.test(name) || name.length > 50) {
+    return "服务名称须以小写字母开头，使用小写字母、数字或连字符，以字母或数字结尾，最多 50 个字符。";
+  }
+  if (["default", "llm-route", fleetNamespace].includes(name) || name.startsWith("kube-")) {
+    return "该服务名称为保留命名空间，请使用其他名称。";
+  }
+}
+
 export async function previewCreation(api: FleetApi, data: WizardData, draft: Omit<CreateInput, "namespace">): Promise<Preview> {
   const fleetName = draft.fleetName.trim();
   const input = { ...draft, fleetName, namespace: fleetName, localPath: draft.localPath.trim() };
   if (api.targetId !== data.targetId) throw new Error("部署预览与所选目标集群不一致。");
   if (!data.allowDeploy) throw new Error("当前站点未开放推理部署。");
   if (!data.gateway) throw new Error("站点配置缺少对外网关地址，请先设置路由的网关地址。");
-  if (!serviceLabel.test(input.fleetName) || input.fleetName.length > 50) throw new Error("服务名称须以小写字母开头，使用小写字母、数字或连字符，以字母或数字结尾，最多 50 个字符。");
-  if (["default", "llm-route", data.fleetNamespace].includes(input.fleetName) || input.fleetName.startsWith("kube-")) throw new Error("该服务名称为保留命名空间，请使用其他名称。");
+  const serviceNameError = validateServiceName(input.fleetName, data.fleetNamespace);
+  if (serviceNameError) throw new Error(serviceNameError);
   if (!input.modelName.trim() || Array.from(input.modelName).length > 200) throw new Error("请输入不超过 200 个字符的名称。");
   if (input.localPath && !input.localPath.startsWith("/")) throw new Error("权重目录必须填写绝对路径。");
   if (!input.members.length || input.members.length > 32) throw new Error("请选择 1 至 32 个 GPU 资源组。");

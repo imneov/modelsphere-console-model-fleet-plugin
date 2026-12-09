@@ -93,6 +93,14 @@ func (s *Server) mountInferenceFleets(mux *http.ServeMux) {
 		mux.HandleFunc("POST "+path, s.handlePrepareFleetNamespace)
 	}
 	for _, path := range []string{
+		fleetOAPIPrefix + "/model-fleet-namespace-cleanups",
+		fleetOAPIPrefix + "/modelfleet-namespace-cleanups",
+		fleetOAPIPrefix + "/modelfleetnamespacecleanups",
+		"/api/inference-fleets/cleanup-creation",
+	} {
+		mux.HandleFunc("POST "+path, s.handleCleanupFailedCreation)
+	}
+	for _, path := range []string{
 		fleetOAPIPrefix + "/namespaces/{namespace}/model-fleets/{name}",
 		fleetOAPIPrefix + "/namespaces/{namespace}/modelfleets/{name}",
 		"/api/inference-fleets/{namespace}/{name}",

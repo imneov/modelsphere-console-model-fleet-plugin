@@ -16,12 +16,13 @@ interface FleetBrowserProps {
   canDelete?: boolean;
   onCreate: () => void;
   memberServicePath?: (member: ReleaseReference) => string;
+  playgroundPath?: (modelName: string) => string;
   selectedFleet?: { namespace: string; name: string };
   fleetDetailPath: (fleet: import("./api").Fleet) => string;
   onBack?: () => void;
 }
 
-export function FleetBrowser({ api, permissionsLoading, canView, canCreate, canShutdown, canDelete, onCreate, memberServicePath, selectedFleet, fleetDetailPath, onBack }: FleetBrowserProps) {
+export function FleetBrowser({ api, permissionsLoading, canView, canCreate, canShutdown, canDelete, onCreate, memberServicePath, playgroundPath, selectedFleet, fleetDetailPath, onBack }: FleetBrowserProps) {
   const location = useLocation();
   const navigate = useNavigate();
   const [params, setParams] = useSearchParams();
@@ -46,10 +47,15 @@ export function FleetBrowser({ api, permissionsLoading, canView, canCreate, canS
   if (selectedFleet) {
     const fleet = canView && !permissionsLoading ? list?.items.find(({ metadata }) => metadata.namespace === selectedFleet.namespace && metadata.name === selectedFleet.name) : undefined;
     if (fleet) return <FleetDetail key={fleet.metadata.uid} fleet={fleet} memberApi={target?.swissPrefix && !accessDenied ? api : undefined} memberServicePath={memberServicePath}
-      error={error || backend?.error} onBack={back} onRefresh={refresh} />;
+      playgroundPath={playgroundPath} error={error || backend?.error} onBack={back} onRefresh={refresh} />;
     const pending = permissionsLoading || (canView && loading);
     const denied = !canView || accessDenied;
-    const tabs = [{ value: "overview", label: "概览" }, { value: "members", label: "成员服务" }, { value: "status", label: "运行状态" }];
+    const tabs = [
+      { value: "overview", label: "概览" },
+      { value: "members", label: "推理服务" },
+      { value: "resources", label: "资源状态" },
+      { value: "status", label: "运行状态" },
+    ];
     const tab = tabs.find((item) => item.value === params.get("tab"))?.value ?? "overview";
     return <DetailLoadState title={selectedFleet.name} backLabel="模型服务" onBack={back}
       tabs={tabs} tab={tab} onTabChange={(value) => setParams((prev) => {
@@ -67,6 +73,7 @@ export function FleetBrowser({ api, permissionsLoading, canView, canCreate, canS
     error={permissionsLoading ? "" : !canView ? viewDenied : error || backend?.error || ""}
     memberApi={target?.swissPrefix && !accessDenied ? api : undefined}
     memberServicePath={memberServicePath}
+    playgroundPath={playgroundPath}
     canCreate={!!target?.canDeploy && canCreate && !accessDenied} onCreate={onCreate}
     shutdownApi={canView && !accessDenied ? api : undefined}
     canDelete={!!target?.canDelete && !!canDelete && !accessDenied}
