@@ -14,7 +14,7 @@ registerHooks({
 });
 
 const { ApiError, createApi, createConsoleApi, formatApiError, planValues, planWeightPath } = await import("../src/api.ts");
-const { executeCreation, namespaceRestartWarning, previewCreation, resourceRange, startExecution } = await import("../src/creation.ts");
+const { defaultServiceName, validateServiceName, executeCreation, namespaceRestartWarning, previewCreation, resourceRange, startExecution } = await import("../src/creation.ts");
 const { saveDeploymentYaml } = await import("../src/deploymentYaml.ts");
 const { fleetNamespace, mockTargetsTransport, mockTransport, newMockState, secondSite } = await import("../preview/data.ts");
 
@@ -992,9 +992,9 @@ test("service names remain unchanged and invalid or reserved names stop before r
     assert.equal(preview.input.namespace, name);
     assert.ok(preview.members.every((member) => member.namespace === name));
   }
-  for (const name of ["", "Qwen", "模型", "qwen/chat", "qwen_chat", "qwen.chat", "1qwen", "-qwen", "qwen-", "a".repeat(51), "default", "llm-route", "kube-custom"]) {
+  for (const name of ["", "Qwen", "模型", "qwen/chat", "qwen_chat", "qwen.chat", "1qwen", "-qwen", "qwen-", "a".repeat(51), "default", "llm-route", "kube-custom", data.fleetNamespace]) {
     const before = calls.length;
-    await assert.rejects(previewCreation(api, data, { ...draft, fleetName: name, modelName: name }), /服务名称|保留命名空间/);
+    await assert.rejects(previewCreation(api, data, { ...draft, fleetName: name, modelName: name }), { message: validateServiceName(name, data.fleetNamespace) });
     assert.equal(calls.length, before, name);
   }
 });
@@ -1017,4 +1017,46 @@ test("a namespace occupied after preview blocks creation before install", async 
   assert.notEqual(result.phase, "complete");
   assert.deepEqual(writes(install), []);
   assert.deepEqual(writes(fleetPath), []);
+});
+
+test("catalog model names generate valid service defaults", () => {
+  const cases = [
+    ["Qwen3.8-27B-FP8", "qwen3-8-27b-fp8"],
+    ["org/DeepSeek_V3.1", "org-deepseek-v3-1"],
+    ["360-zhinao", "m-360-zhinao"],
+    ["A".repeat(60), "a".repeat(50)],
+    ["a".repeat(49) + ".tail", "a".repeat(49)],
+    ["default", "default-svc"],
+    ["llm-route", "llm-route-svc"],
+    ["kube-system", "m-kube-system-svc"],
+    ["--Hello...__World!!", "hello-world"],
+    ["模型!@", "model-service"],
+    ["", "model-service"],
+  ];
+  for (const [raw, expected] of cases) {
+    const name = defaultServiceName(raw);
+    assert.equal(name, expected);
+    assert.equal(validateServiceName(name), undefined);
+  }
+  const reservedNames = ["default-svc", "default-svc-2-svc"];
+  const collisionName = defaultServiceName("default", reservedNames);
+  assert.ok(!reservedNames.includes(collisionName));
+  assert.equal(validateServiceName(collisionName), undefined);
+  for (const reserved of ["fleet-system", "a".repeat(50), "kube-system"]) {
+    const name = defaultServiceName(reserved, [reserved]);
+    assert.ok(name.endsWith("-svc"));
+    assert.equal(validateServiceName(name, reserved), undefined);
+  }
+});
+
+test("service name validation shares preview trimming, format and namespace rules", () => {
+  for (const name of ["a", "qwen3-8-27b-fp8", "a".repeat(50), "  qwen-chat  "]) {
+    assert.equal(validateServiceName(name), undefined);
+  }
+  for (const name of ["", "  ", "Qwen", "qwen.chat", "a_b", "模型", "360-zhinao", "-a", "a-", "a".repeat(51)]) {
+    assert.match(validateServiceName(name), /服务名称/);
+  }
+  for (const name of ["default", "llm-route", "kube-system", "kube-custom", "fleet-system"]) {
+    assert.match(validateServiceName(name, "fleet-system"), /保留命名空间/);
+  }
 });

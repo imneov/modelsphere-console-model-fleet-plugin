@@ -15,7 +15,7 @@ import { recipeVersions } from "./recipeVersions";
 import { YamlEditor } from "./YamlEditor";
 import { countRange, DeploymentReview, modelTagLabels, ReviewProperties, ReviewRecipeBadges, type SelectionRow } from "./DeploymentReview";
 import {
-  defaultAvailableRecipe, executeCreation, matchingRecipes, namespaceRestartWarning, previewCreation, recipeCapacityError, recipeInfo, recipeLabel, resourceRange, sortedGpuGroups, startExecution,
+  defaultAvailableRecipe, defaultServiceName, validateServiceName, executeCreation, matchingRecipes, namespaceRestartWarning, previewCreation, recipeCapacityError, recipeInfo, recipeLabel, resourceRange, sortedGpuGroups, startExecution,
   type Execution, type GpuGroup, type MemberPreview,
   type OperationActor, type Preview, type Recipe, type WizardData, type WizardModel, type WizardSiteData,
 } from "./creation";
@@ -1209,6 +1209,8 @@ function QuickCreateWizard({ api, actor, canCreate, onBack, onComplete, recovery
     onComplete(execution.preview.targetId);
   }, [execution, onComplete, recoveryKey]);
 
+  const serviceNameError = validateServiceName(fields.modelName, site?.fleetNamespace);
+
   useEffect(() => {
     if (step !== 2 || execution || !canCreate || !actor.username || !data?.allowDeploy || !selectedApi || !targetModel || resolvingVersion) {
       previewActive.current = false;
@@ -1223,9 +1225,13 @@ function QuickCreateWizard({ api, actor, canCreate, onBack, onComplete, recovery
     setPreviewError("");
     const modelName = fields.modelName.trim();
     const invalid = rows.find(({ range }) => range.error);
-    if (!modelName || !rows.length || invalid) {
+    if (serviceNameError) {
       setPreviewing(false);
-      setPreviewError(!modelName ? "请填写服务名称。" : invalid ? `${invalid.group.product} · ${invalid.range.error}` : "请为至少一个 GPU 资源组选择配方。");
+      return;
+    }
+    if (!rows.length || invalid) {
+      setPreviewing(false);
+      setPreviewError(invalid ? `${invalid.group.product} · ${invalid.range.error}` : "请为至少一个 GPU 资源组选择配方。");
       return;
     }
     setPreviewing(true);
@@ -1251,7 +1257,7 @@ function QuickCreateWizard({ api, actor, canCreate, onBack, onComplete, recovery
       clearTimeout(timer);
       ++previewRequest.current;
     };
-  }, [step, execution, canCreate, actor.username, data, selectedApi, targetModel, resolvingVersion, rows, fields.modelName, fields.localPath, previewReload]);
+  }, [step, execution, canCreate, actor.username, data, selectedApi, targetModel, resolvingVersion, rows, fields.modelName, fields.localPath, previewReload, serviceNameError]);
 
   function goTo(next: Step) {
     setProblem("");
@@ -1268,7 +1274,7 @@ function QuickCreateWizard({ api, actor, canCreate, onBack, onComplete, recovery
     setSelected(model);
     setWeightDefaults(undefined);
     setGroups({});
-    setFields({ modelName: model.name, localPath: "" });
+    setFields({ modelName: defaultServiceName(model.name, site ? [site.fleetNamespace] : undefined), localPath: "" });
     setShowMoreConfig(false);
     setPreview(undefined);
     setProblem("");
@@ -1441,7 +1447,7 @@ function QuickCreateWizard({ api, actor, canCreate, onBack, onComplete, recovery
     if (step === 1) {
       const servedNames = [...new Set(rows.map(({ recipe }) => recipe.servedName).filter(Boolean))];
       if (!modelNameEdited.current && servedNames.length === 1 && servedNames[0]) {
-        const modelName = servedNames[0];
+        const modelName = defaultServiceName(servedNames[0], site ? [site.fleetNamespace] : undefined);
         setFields((value) => ({ ...value, modelName }));
       }
       goTo(2);
@@ -1511,10 +1517,10 @@ function QuickCreateWizard({ api, actor, canCreate, onBack, onComplete, recovery
                 {step === 2 && (
                   <DeploymentReview model={targetModel} site={site} rows={rows} fields={fields} onFieldChange={setField}
                     showMoreConfig={showMoreConfig} onMoreConfigChange={setShowMoreConfig} defaultPaths={defaultPaths}
-                    previewReady={!!preview} previewLoading={previewing} previewError={previewError}
+                    previewReady={!!preview} previewLoading={previewing} previewError={previewError} serviceNameError={serviceNameError}
                     onEditModel={() => goTo(0)}>
-                    <DeploymentPreview preview={preview} rows={rows} model={targetModel} loading={previewing} error={previewError}
-                      onRetry={() => setPreviewReload((value) => value + 1)} onEditResources={() => goTo(1)} onSave={saveMemberYaml} />
+                    {serviceNameError ? <SectionCard title="推理实例预览"><p className="fleet:text-sm fleet:text-muted-foreground">请先修正服务名称后自动生成预览</p></SectionCard> : <DeploymentPreview preview={preview} rows={rows} model={targetModel} loading={previewing} error={previewError}
+                      onRetry={() => setPreviewReload((value) => value + 1)} onEditResources={() => goTo(1)} onSave={saveMemberYaml} />}
                   </DeploymentReview>
                 )}
               </fieldset>
@@ -1540,7 +1546,7 @@ function QuickCreateWizard({ api, actor, canCreate, onBack, onComplete, recovery
               )}
               {step === 2 && (
                 <p role="status" className="fleet:min-w-0 fleet:truncate fleet:text-xs fleet:text-muted-foreground">
-                  {preview ? `已生成 ${preview.members.length} 个成员的部署预览，可确认创建。` : previewError ? "请处理预览中的问题后继续。" : "预览就绪后即可确认创建。"}
+                  {serviceNameError ? "请先修正服务名称后自动生成预览。" : preview ? `已生成 ${preview.members.length} 个成员的部署预览，可确认创建。` : previewError ? "请处理预览中的问题后继续。" : "预览就绪后即可确认创建。"}
                 </p>
               )}
             </div>
@@ -1551,7 +1557,7 @@ function QuickCreateWizard({ api, actor, canCreate, onBack, onComplete, recovery
                   上一步
                 </Button>
               )}
-              <Button type="submit" disabled={working || resolvingVersion || (step === 0 && !selected) || (step === 1 && (!rows.length || rows.some(({ range }) => range.error))) || (step === 2 && (previewing || !preview))}>
+              <Button type="submit" disabled={working || resolvingVersion || (step === 0 && !selected) || (step === 1 && (!rows.length || rows.some(({ range }) => range.error))) || (step === 2 && (!!serviceNameError || previewing || !preview))}>
                 {working ? <><Spinner className="fleet:size-4" />正在处理…</> : step < 2 ? <>下一步<ChevronRight aria-hidden className="fleet:size-4" /></> : "创建模型服务"}
               </Button>
             </div>

@@ -36,7 +36,7 @@ export function ReviewRecipeBadges({ model, recipe }: { model?: WizardModel; rec
   </>;
 }
 
-export function DeploymentReview({ model, site, rows, fields, onFieldChange, showMoreConfig, onMoreConfigChange, defaultPaths, previewReady, previewLoading, previewError, onEditModel, children }: {
+export function DeploymentReview({ model, site, rows, fields, onFieldChange, showMoreConfig, onMoreConfigChange, defaultPaths, previewReady, previewLoading, previewError, serviceNameError, onEditModel, children }: {
   model?: WizardModel;
   site: WizardSiteData;
   rows: SelectionRow[];
@@ -48,6 +48,7 @@ export function DeploymentReview({ model, site, rows, fields, onFieldChange, sho
   previewReady: boolean;
   previewLoading: boolean;
   previewError: string;
+  serviceNameError?: string;
   onEditModel: () => void;
   children: ReactNode;
 }) {
@@ -62,7 +63,7 @@ export function DeploymentReview({ model, site, rows, fields, onFieldChange, sho
     { key: "catalog", label: "模型目录", value: model?.catalog ?? "—" },
     { key: "members", label: "部署成员", value: `${rows.length} 个 · ${cardSummary}` },
     { key: "weights", label: "权重目录", value: effectiveWeightPath },
-    { key: "status", label: "预览状态", value: previewLoading ? "正在生成…" : previewError ? "存在待处理项" : previewReady ? "已就绪" : "等待预览" },
+    { key: "status", label: "预览状态", value: serviceNameError || previewError ? "存在待处理项" : previewLoading ? "正在生成…" : previewReady ? "已就绪" : "等待预览" },
   ];
 
   return <div className="fleet-deployment-review fleet-wizard-grid">
@@ -78,8 +79,8 @@ export function DeploymentReview({ model, site, rows, fields, onFieldChange, sho
         className="fleet-review-settings"
       >
         <div className="fleet-review-settings-body fleet:space-y-4">
-          <div className="fleet-review-service-name">
-            <FloatingField label="服务名称" required className="fleet:h-12" hint="直接用作资源名称和命名空间；以小写字母开头，仅含小写字母、数字或连字符，以字母或数字结尾，最多 50 个字符。">
+          <div className={serviceNameError ? "fleet-review-service-name fleet:pb-4" : "fleet-review-service-name"}>
+            <FloatingField label="服务名称" error={serviceNameError} required hint="直接用作资源名称和命名空间；以小写字母开头，仅含小写字母、数字或连字符，以字母或数字结尾，最多 50 个字符。">
               <FieldInput value={fields.modelName} onChange={(event) => onFieldChange("modelName", event.target.value)} />
             </FloatingField>
           </div>
@@ -102,7 +103,7 @@ export function DeploymentReview({ model, site, rows, fields, onFieldChange, sho
     <aside className="fleet-wizard-aside">
       <SectionCard
         title="部署摘要"
-        actions={<Badge variant={previewError ? "warning" : previewReady ? "info" : "outline"}>{previewLoading ? "生成中" : previewError ? "需处理" : previewReady ? "已就绪" : "待生成"}</Badge>}
+        actions={<Badge variant={serviceNameError || previewError ? "warning" : previewReady ? "info" : "outline"}>{serviceNameError || previewError ? "需处理" : previewLoading ? "生成中" : previewReady ? "已就绪" : "待生成"}</Badge>}
       >
         <dl className="fleet:flex fleet:flex-col fleet:gap-2.5 fleet:text-xs">
           {summaryRows.map((row) => (

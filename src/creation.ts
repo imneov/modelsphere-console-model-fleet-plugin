@@ -246,14 +246,41 @@ export function resourceRange(selection: GroupSelection, recipe: Recipe, group: 
 
 const serviceLabel = /^[a-z](?:[a-z0-9-]*[a-z0-9])?$/;
 
+export function defaultServiceName(modelName: string, reservedNamespaces: string[] = []): string {
+  let name = modelName.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "") || "model-service";
+  if (!/^[a-z]/.test(name)) name = `m-${name}`;
+  name = name.slice(0, 50).replace(/-+$/g, "");
+  if (validateServiceName(name) || reservedNamespaces.includes(name)) {
+    // A suffix alone cannot escape the reserved kube-* prefix.
+    if (name.startsWith("kube-")) name = `m-${name}`;
+    name = `${name.slice(0, 46).replace(/-+$/g, "")}-svc`;
+    const base = name;
+    for (let serial = 2; reservedNamespaces.includes(name); serial++) {
+      const suffix = `-${serial}-svc`;
+      name = `${base.slice(0, 50 - suffix.length).replace(/-+$/g, "")}${suffix}`;
+    }
+  }
+  return name;
+}
+
+export function validateServiceName(raw: string, fleetNamespace?: string): string | undefined {
+  const name = raw.trim();
+  if (!serviceLabel.test(name) || name.length > 50) {
+    return "服务名称须以小写字母开头，使用小写字母、数字或连字符，以字母或数字结尾，最多 50 个字符。";
+  }
+  if (["default", "llm-route", fleetNamespace].includes(name) || name.startsWith("kube-")) {
+    return "该服务名称为保留命名空间，请使用其他名称。";
+  }
+}
+
 export async function previewCreation(api: FleetApi, data: WizardData, draft: Omit<CreateInput, "namespace">): Promise<Preview> {
   const fleetName = draft.fleetName.trim();
   const input = { ...draft, fleetName, namespace: fleetName, localPath: draft.localPath.trim() };
   if (api.targetId !== data.targetId) throw new Error("部署预览与所选目标集群不一致。");
   if (!data.allowDeploy) throw new Error("当前站点未开放推理部署。");
   if (!data.gateway) throw new Error("站点配置缺少对外网关地址，请先设置路由的网关地址。");
-  if (!serviceLabel.test(input.fleetName) || input.fleetName.length > 50) throw new Error("服务名称须以小写字母开头，使用小写字母、数字或连字符，以字母或数字结尾，最多 50 个字符。");
-  if (["default", "llm-route", data.fleetNamespace].includes(input.fleetName) || input.fleetName.startsWith("kube-")) throw new Error("该服务名称为保留命名空间，请使用其他名称。");
+  const serviceNameError = validateServiceName(input.fleetName, data.fleetNamespace);
+  if (serviceNameError) throw new Error(serviceNameError);
   if (!input.modelName.trim() || Array.from(input.modelName).length > 200) throw new Error("请输入不超过 200 个字符的名称。");
   if (input.localPath && !input.localPath.startsWith("/")) throw new Error("权重目录必须填写绝对路径。");
   if (!input.members.length || input.members.length > 32) throw new Error("请选择 1 至 32 个 GPU 资源组。");
