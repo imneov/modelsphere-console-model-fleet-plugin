@@ -16,12 +16,13 @@ interface FleetBrowserProps {
   canDelete?: boolean;
   onCreate: () => void;
   memberServicePath?: (member: ReleaseReference) => string;
+  playgroundPath?: (modelName: string) => string;
   selectedFleet?: { namespace: string; name: string };
   fleetDetailPath: (fleet: import("./api").Fleet) => string;
   onBack?: () => void;
 }
 
-export function FleetBrowser({ api, permissionsLoading, canView, canCreate, canShutdown, canDelete, onCreate, memberServicePath, selectedFleet, fleetDetailPath, onBack }: FleetBrowserProps) {
+export function FleetBrowser({ api, permissionsLoading, canView, canCreate, canShutdown, canDelete, onCreate, memberServicePath, playgroundPath, selectedFleet, fleetDetailPath, onBack }: FleetBrowserProps) {
   const location = useLocation();
   const navigate = useNavigate();
   const [params, setParams] = useSearchParams();
@@ -67,6 +68,7 @@ export function FleetBrowser({ api, permissionsLoading, canView, canCreate, canS
     error={permissionsLoading ? "" : !canView ? viewDenied : error || backend?.error || ""}
     memberApi={target?.swissPrefix && !accessDenied ? api : undefined}
     memberServicePath={memberServicePath}
+    playgroundPath={playgroundPath}
     canCreate={!!target?.canDeploy && canCreate && !accessDenied} onCreate={onCreate}
     shutdownApi={canView && !accessDenied ? api : undefined}
     canDelete={!!target?.canDelete && !!canDelete && !accessDenied}

@@ -64,6 +64,7 @@ function ListPage() {
           }
           return `${servicePath}/${encodeURIComponent(release)}?${query}`;
         }}
+        playgroundPath={hasPermission("playground.use") ? (modelName) => `/playground?${new URLSearchParams({ model: modelName })}` : undefined}
         onCreate={() => navigate(createPath)} />
       {creating && !permissionsLoading && (
         <QuickCreate
