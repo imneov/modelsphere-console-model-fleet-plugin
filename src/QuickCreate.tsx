@@ -15,9 +15,9 @@ import { recipeVersions } from "./recipeVersions";
 import { YamlEditor } from "./YamlEditor";
 import { countRange, DeploymentReview, modelTagLabels, ReviewProperties, ReviewRecipeBadges, type SelectionRow } from "./DeploymentReview";
 import {
-  defaultAvailableRecipe, defaultServiceName, validateServiceName, executeCreation, matchingRecipes, namespaceRestartWarning, previewCreation, recipeCapacityError, recipeInfo, recipeLabel, resourceRange, sortedGpuGroups, startExecution,
+  defaultAvailableRecipe, defaultServiceName, validateServiceName, executeCreation, isPdRecipe, matchingRecipes, namespaceRestartWarning, previewCreation, recipeCapacityError, recipeInfo, recipeLabel, recipeResourceLabel, recipeUnitCards, resourceRange, sortedGpuGroups, startExecution,
   type Execution, type GpuGroup, type MemberPreview,
-  type OperationActor, type Preview, type Recipe, type WizardData, type WizardModel, type WizardSiteData,
+  type OperationActor, type PdSpec, type Preview, type Recipe, type WizardData, type WizardModel, type WizardSiteData,
 } from "./creation";
 
 type Step = 0 | 1 | 2;
@@ -322,7 +322,7 @@ function ModelPicker({ catalogs, catalog, models, error, selected, onCatalogChan
                     <li key={recipe.id} className="fleet:flex fleet:flex-col fleet:gap-1 fleet:rounded-lg fleet:border fleet:border-border fleet:bg-card fleet:p-3 fleet:text-xs">
                       <div className="fleet:flex fleet:flex-wrap fleet:items-center fleet:justify-between fleet:gap-1.5">
                         <span className="fleet:font-medium fleet:text-foreground">
-                          {recipe.engine || "引擎未标注"} · {recipe.nodes} 节点 · {recipe.nodes * recipe.gpusPerNode} 卡
+                          {recipe.engine || "引擎未标注"} · {recipeResourceLabel(recipe)}
                         </span>
                         <ReviewRecipeBadges model={selected} recipe={recipe} />
                       </div>
@@ -360,7 +360,7 @@ function selectedRows(data: WizardData, model: WizardModel, groups: Record<strin
 }
 
 function recipeDefaults(recipe: Recipe): GroupDraft {
-  const cards = recipe.gpusPerNode * recipe.nodes;
+  const cards = recipeUnitCards(recipe);
   return { recipe, minCards: cards, maxCards: cards };
 }
 
@@ -379,7 +379,7 @@ function RecipeSummary({ model, recipe, showName = true, capacityError }: {
   return <span className="fleet:flex fleet:min-w-0 fleet:flex-1 fleet:flex-col fleet:gap-1 fleet:text-left">
     <span className="fleet:flex fleet:flex-wrap fleet:items-center fleet:gap-x-2 fleet:gap-y-1 fleet:text-sm fleet:font-medium">
       <span>{recipe.engine || "引擎未标注"}</span>
-      <span className="fleet:font-normal">{recipe.nodes} 节点 · {recipe.nodes * recipe.gpusPerNode} 卡</span>
+      <span className="fleet:font-normal">{recipeResourceLabel(recipe)}</span>
       <RecipeBadges model={model} recipe={recipe} />
     </span>
     {showName && <span className="fleet:break-all fleet:text-xs fleet:font-normal fleet:text-muted-foreground">{recipe.id}</span>}
@@ -643,7 +643,7 @@ function ResourcePicker({ api, data, model, groups, rows, onChange, onVersion, o
               const groupRecipes = matchingRecipes(model, group);
               const availableRecipe = groupRecipes.find((recipe) => !recipeCapacityError(recipe, group));
               const smallestRecipe = groupRecipes.reduce<Recipe | undefined>((smallest, recipe) =>
-                !smallest || recipe.gpusPerNode * recipe.nodes < smallest.gpusPerNode * smallest.nodes ? recipe : smallest, undefined);
+                !smallest || recipeUnitCards(recipe) < recipeUnitCards(smallest) ? recipe : smallest, undefined);
               const isActive = activeGroup.id === group.id;
               const problem = rows.find((item) => item.group.id === group.id)?.range.error;
               const selected = groups[group.id];
@@ -674,7 +674,7 @@ function ResourcePicker({ api, data, model, groups, rows, onChange, onVersion, o
                   </span>
                   <span className="fleet-resource-subtitle fleet:mt-1 fleet:flex fleet:flex-wrap fleet:items-center fleet:gap-x-1.5 fleet:gap-y-1 fleet:text-muted-foreground">
                     {selected ? <>
-                      <span>已选配方：{selected.recipe.engine || "引擎未标注"} · {selected.recipe.nodes} 节点 · {selected.recipe.nodes * selected.recipe.gpusPerNode} 卡</span>
+                      <span>已选配方：{selected.recipe.engine || "引擎未标注"} · {recipeResourceLabel(selected.recipe)}</span>
                       <RecipeBadges model={model} recipe={selected.recipe} />
                     </> : <span>{groupRecipes.length ? `${groupRecipes.length} 个兼容配方` : "无兼容配方"}</span>}
                   </span>
@@ -721,22 +721,34 @@ function ResourcePicker({ api, data, model, groups, rows, onChange, onVersion, o
                     })}
                   </SelectContent>
                 </Select>
-                {choice && <>
+                {choice && (() => {
+                  const unitCards = recipeUnitCards(choice.recipe);
+                  const pdMode = isPdRecipe(choice.recipe);
+                  return <>
                   <div className="fleet:grid fleet:gap-4">
-                    <RecipeSetting title="GPU卡数" label="自动扩缩容" checked={!!choice.autoscale} disabled={choice.resolvingVersion}
-                      hint="默认按配方推荐卡数部署。开启自动扩缩容后，可设置最少和最多 GPU 卡数。"
+                    <RecipeSetting title="GPU卡数" label="自动扩缩容" checked={!pdMode && !!choice.autoscale} disabled={choice.resolvingVersion || pdMode}
+                      hint={pdMode
+                        ? "PD 分离配方按配方内的 Prefill / Decode 角色拓扑分配 GPU 卡数，暂不支持单角色自动扩缩容；如需调整 xPyD 副本数，可在下一步编辑部署 YAML。"
+                        : "默认按配方推荐卡数部署。开启自动扩缩容后，可设置最少和最多 GPU 卡数。"}
                       onChange={(autoscale) => {
-                        const cards = choice.recipe.nodes * choice.recipe.gpusPerNode;
-                        onChange(activeGroup.id, { ...choice, autoscale, minCards: autoscale ? choice.minCards : cards,
-                          maxCards: autoscale ? Math.max(choice.maxCards, choice.minCards + cards) : cards });
+                        if (pdMode) return;
+                        onChange(activeGroup.id, { ...choice, autoscale, minCards: autoscale ? choice.minCards : unitCards,
+                          maxCards: autoscale ? Math.max(choice.maxCards, choice.minCards + unitCards) : unitCards });
                       }}>
                       <div className="fleet:grid fleet:transition-[grid-template-columns] fleet:duration-300 fleet:ease-in-out fleet:motion-reduce:transition-none"
-                        style={{ gridTemplateColumns: choice.autoscale ? "minmax(0, 1fr) minmax(0, 1fr)" : "minmax(0, 1fr) minmax(0, 0fr)" }}>
-                        <GpuCardInput label={choice.autoscale ? "最少 GPU 卡数" : "GPU 卡数"} rangeLabel={choice.autoscale ? "最少" : undefined} min={choice.recipe.gpusPerNode * choice.recipe.nodes} max={choice.autoscale ? choice.maxCards - choice.recipe.gpusPerNode * choice.recipe.nodes : undefined} step={choice.recipe.gpusPerNode * choice.recipe.nodes} value={choice.minCards} disabled={choice.resolvingVersion} onChange={(minCards) => onChange(activeGroup.id, { ...choice, minCards, maxCards: choice.autoscale ? choice.maxCards : minCards })} />
-                        <div className="fleet:min-w-0 fleet:overflow-hidden fleet:transition-opacity fleet:duration-300 fleet:motion-reduce:transition-none" style={{ opacity: choice.autoscale ? 1 : 0 }} inert={!choice.autoscale} aria-hidden={!choice.autoscale}>
-                          <div className="fleet:border-l fleet:border-border fleet:pl-3"><GpuCardInput label="最多 GPU 卡数" rangeLabel="最多" min={choice.minCards + choice.recipe.gpusPerNode * choice.recipe.nodes} step={choice.recipe.gpusPerNode * choice.recipe.nodes} value={choice.maxCards} disabled={choice.resolvingVersion || !choice.autoscale} onChange={(maxCards) => onChange(activeGroup.id, { ...choice, maxCards })} /></div>
+                        style={{ gridTemplateColumns: !pdMode && choice.autoscale ? "minmax(0, 1fr) minmax(0, 1fr)" : "minmax(0, 1fr) minmax(0, 0fr)" }}>
+                        <GpuCardInput label={!pdMode && choice.autoscale ? "最少 GPU 卡数" : "GPU 卡数"} rangeLabel={!pdMode && choice.autoscale ? "最少" : undefined} min={unitCards} max={!pdMode && choice.autoscale ? choice.maxCards - unitCards : undefined} step={unitCards} value={pdMode ? unitCards : choice.minCards} disabled={choice.resolvingVersion || pdMode} onChange={(minCards) => onChange(activeGroup.id, { ...choice, minCards, maxCards: choice.autoscale ? choice.maxCards : minCards })} />
+                        <div className="fleet:min-w-0 fleet:overflow-hidden fleet:transition-opacity fleet:duration-300 fleet:motion-reduce:transition-none" style={{ opacity: !pdMode && choice.autoscale ? 1 : 0 }} inert={pdMode || !choice.autoscale} aria-hidden={pdMode || !choice.autoscale}>
+                          <div className="fleet:border-l fleet:border-border fleet:pl-3"><GpuCardInput label="最多 GPU 卡数" rangeLabel="最多" min={choice.minCards + unitCards} step={unitCards} value={choice.maxCards} disabled={choice.resolvingVersion || pdMode || !choice.autoscale} onChange={(maxCards) => onChange(activeGroup.id, { ...choice, maxCards })} /></div>
                         </div>
                       </div>
+                      {pdMode && choice.recipe.pd && (
+                        <p className="fleet:mt-2 fleet:text-xs fleet:text-muted-foreground">
+                          {choice.recipe.pd.colocate
+                            ? `同机 PD：Prefill ${choice.recipe.pd.prefillReplicas}×${choice.recipe.pd.prefillGpus} 卡 + Decode ${choice.recipe.pd.decodeReplicas}×${choice.recipe.pd.decodeGpus} 卡（单节点共 ${choice.recipe.pd.totalGpus} 卡）`
+                            : `PD 分离：Prefill ${choice.recipe.pd.prefillReplicas} 副本×${choice.recipe.pd.prefillSize * choice.recipe.pd.prefillGpus} 卡 + Decode ${choice.recipe.pd.decodeReplicas} 副本×${choice.recipe.pd.decodeSize * choice.recipe.pd.decodeGpus} 卡（共 ${choice.recipe.pd.totalNodes} 节点 · ${choice.recipe.pd.totalGpus} 卡）`}
+                        </p>
+                      )}
                     </RecipeSetting>
                     <RecipeVersionField key={`${activeGroup.id}:${choice.recipe.id}`} api={api} model={model} recipe={choice.recipe} latestVersion={recipes.find(({ id }) => id === choice.recipe.id)?.version} resolving={!!choice.resolvingVersion}
                       latest={!choice.manualVersion} onChange={(version) => onVersion(activeGroup, choice, version)}
@@ -750,7 +762,8 @@ function ResourcePicker({ api, data, model, groups, rows, onChange, onVersion, o
                       }} />
                   </div>
                   {row?.range.error && <p role="alert" className="fleet:text-xs fleet:text-destructive">{row.range.error}</p>}
-                </>}
+                </>;
+                })()}
               </div>}
             </div>
           </SectionCard>
@@ -960,11 +973,13 @@ function DeploymentPreview({ preview, rows, model, loading, error, onRetry, onEd
   </Sheet>;
 }
 
-function ExecutionProgress({ execution, running, onRetry, onRestart, onBack, persistenceError, canRun, reading }: {
+function ExecutionProgress({ execution, running, cleaning, onRetry, onRestart, onAbortAndCleanup, onBack, persistenceError, canRun, reading }: {
   execution: Execution;
   running: boolean;
+  cleaning: boolean;
   onRetry: () => void;
   onRestart: () => void;
+  onAbortAndCleanup?: () => void;
   onBack: () => void;
   persistenceError: string;
   canRun: boolean;
@@ -972,6 +987,13 @@ function ExecutionProgress({ execution, running, onRetry, onRestart, onBack, per
 }) {
   const completed = execution.phase === "complete";
   const publishing = execution.phase === "publishing";
+  const hasAllocatedResources = Boolean(
+    execution.request.managedNamespaceUID
+    || execution.namespacePreparation === "preparing"
+    || execution.namespacePreparation === "ready"
+    || execution.members.some((member) => member.submitted || member.phase === "ready" || member.phase === "installing" || member.phase === "waiting-route"),
+  );
+  const busy = running || cleaning;
   return <div className="fleet:mx-auto fleet:w-full fleet:max-w-5xl fleet:space-y-4 fleet:p-4 fleet:md:p-6">
     <section className="fleet:rounded-lg fleet:border fleet:border-border fleet:bg-card fleet:p-5" aria-live="polite">
       <div className="fleet:flex fleet:flex-wrap fleet:items-center fleet:justify-between fleet:gap-2">
@@ -1006,17 +1028,22 @@ function ExecutionProgress({ execution, running, onRetry, onRestart, onBack, per
     </FormSection>}
     <div className="fleet:flex fleet:flex-wrap fleet:justify-end fleet:gap-2">
       {completed ? <p role="status" className="fleet:text-sm fleet:text-muted-foreground">正在返回聚合列表…</p> : <>
-        <Button type="button" variant="outline" disabled={running} onClick={onRestart}>
-          重新开始新建
+        {hasAllocatedResources && onAbortAndCleanup ? (
+          <Button type="button" variant="destructive" disabled={busy || !canRun} onClick={onAbortAndCleanup}>
+            {cleaning ? <><Spinner className="fleet:size-4" />正在清理资源…</> : "放弃并清理已建资源"}
+          </Button>
+        ) : null}
+        <Button type="button" variant="outline" disabled={busy} onClick={onRestart}>
+          {hasAllocatedResources ? "仅放弃本地记录" : "重新开始新建"}
           <Tooltip>
             <TooltipTrigger render={<span className="fleet:inline-flex" aria-label="重新开始说明" />}>
               <CircleHelp className="fleet:size-3.5" />
             </TooltipTrigger>
-            <TooltipContent>重新开始会清除本地创建进度，已部署的成员服务会保留。</TooltipContent>
+            <TooltipContent>{hasAllocatedResources ? "仅清除浏览器中的本地创建进度，不删除集群内已创建的推理服务和命名空间。" : "重新开始会清除本地创建进度，已部署的成员服务会保留。"}</TooltipContent>
           </Tooltip>
         </Button>
-        <Button type="button" variant="outline" disabled={running} onClick={onBack}>返回聚合列表</Button>
-        <Button type="button" disabled={reading || running || !canRun} onClick={onRetry}>{reading ? "正在核对站点…" : running ? "正在核对创建状态…" : execution.recovery
+        <Button type="button" variant="outline" disabled={busy} onClick={onBack}>返回聚合列表</Button>
+        <Button type="button" disabled={reading || busy || !canRun} onClick={onRetry}>{reading ? "正在核对站点…" : running ? "正在核对创建状态…" : execution.recovery
           ? execution.recovery.action === "apply" ? "确认差异并恢复成员" : "确认差异并安装成员"
           : execution.members.every((member) => member.phase === "ready") ? "重试 Fleet 发布" : "检查状态并继续"}</Button>
       </>}
@@ -1055,6 +1082,7 @@ function QuickCreateWizard({ api, actor, canCreate, onBack, onComplete, recovery
   const [reload, setReload] = useState(0);
   const [step, setStep] = useState<Step>(0);
   const [selected, setSelected] = useState<WizardModel>();
+  const [pdSpecs, setPdSpecs] = useState<Record<string, PdSpec>>({});
   const [groups, setGroups] = useState<Record<string, GroupDraft>>({});
   const [fields, setFields] = useState({ modelName: "", localPath: "" });
   const [showMoreConfig, setShowMoreConfig] = useState(false);
@@ -1067,6 +1095,7 @@ function QuickCreateWizard({ api, actor, canCreate, onBack, onComplete, recovery
   const [saved] = useState(() => recoverExecution(recoveryKey, actor));
   const [execution, setExecution] = useState(saved.execution);
   const [working, setWorking] = useState(false);
+  const [cleaning, setCleaning] = useState(false);
   const [touched, setTouched] = useState(false);
   const [problem, setProblem] = useState("");
   const [persistenceError, setPersistenceError] = useState("");
@@ -1081,7 +1110,19 @@ function QuickCreateWizard({ api, actor, canCreate, onBack, onComplete, recovery
   const previousStep = useRef(step);
   const initializedResources = useRef<string>(undefined);
   const selectedApi = site ? api : undefined;
-  const targetModel = site?.allowDeploy ? selected : undefined;
+  const resolvedSelected = useMemo(() => {
+    if (!selected) return undefined;
+    let changed = false;
+    const variants = selected.variants.map((variant) => {
+      if (variant.pd || !isPdRecipe(variant)) return variant;
+      const hydrated = pdSpecs[`${selected.id}:${variant.id}:${variant.version ?? ""}`];
+      if (!hydrated) return variant;
+      changed = true;
+      return { ...variant, pd: hydrated };
+    });
+    return changed ? { ...selected, variants } : selected;
+  }, [selected, pdSpecs]);
+  const targetModel = site?.allowDeploy ? resolvedSelected : undefined;
   const models = catalog === undefined ? undefined : catalogsLoaded.get(catalog);
   const data = useMemo(() => site && inventory && targetModel ? { ...site, model: targetModel, gpuGroups: inventory } : undefined, [site, inventory, targetModel]);
   const rows = useMemo(() => data && targetModel ? selectedRows(data, targetModel, groups) : [], [data, targetModel, groups]);
@@ -1174,6 +1215,48 @@ function QuickCreateWizard({ api, actor, canCreate, onBack, onComplete, recovery
     });
     return () => controller.abort();
   }, [step, execution, selectedApi, targetModel, weightRecipes]);
+
+  useEffect(() => {
+    if (!selectedApi || !selected || execution) return;
+    const pending = selected.variants.filter((variant) =>
+      isPdRecipe(variant) && !variant.pd && !pdSpecs[`${selected.id}:${variant.id}:${variant.version ?? ""}`],
+    );
+    if (!pending.length) return;
+    const controller = new AbortController();
+    void Promise.allSettled(pending.map(async (variant) => {
+      const resolved = await selectedApi.recipeVersion(selected.catalog, selected.name, variant.id, variant.version, controller.signal);
+      return { key: `${selected.id}:${variant.id}:${variant.version ?? ""}`, pd: resolved.pd };
+    })).then((results) => {
+      if (controller.signal.aborted) return;
+      const updates: Record<string, PdSpec> = {};
+      for (const result of results) {
+        if (result.status === "fulfilled" && result.value.pd) {
+          updates[result.value.key] = result.value.pd;
+        }
+      }
+      if (Object.keys(updates).length) {
+        setPdSpecs((current) => ({ ...current, ...updates }));
+      }
+    });
+    return () => controller.abort();
+  }, [selectedApi, selected, execution, pdSpecs]);
+
+  useEffect(() => {
+    if (!targetModel) return;
+    setGroups((current) => {
+      let changed = false;
+      const next: Record<string, GroupDraft> = { ...current };
+      for (const [groupId, draft] of Object.entries(current)) {
+        const fresh = targetModel.variants.find((variant) => variant.id === draft.recipe.id && variant.version === draft.recipe.version);
+        if (fresh?.pd && !draft.recipe.pd) {
+          const cards = recipeUnitCards(fresh);
+          next[groupId] = { ...draft, recipe: fresh, minCards: cards, maxCards: cards, autoscale: false };
+          changed = true;
+        }
+      }
+      return changed ? next : current;
+    });
+  }, [targetModel]);
 
   useEffect(() => {
     if (step !== 1 || !data || !targetModel || initializedResources.current === targetModel.id) return;
@@ -1307,7 +1390,7 @@ function QuickCreateWizard({ api, actor, canCreate, onBack, onComplete, recovery
         setProblem(`${group.product} · ${capacityError ?? "该配方版本与当前 GPU 资源组不兼容。"}`);
         return;
       }
-      const changedUnits = recipe.gpusPerNode !== choice.recipe.gpusPerNode || recipe.nodes !== choice.recipe.nodes;
+      const changedUnits = recipeUnitCards(recipe) !== recipeUnitCards(choice.recipe) || isPdRecipe(recipe) !== isPdRecipe(choice.recipe);
       editGroup(group.id, changedUnits ? { ...recipeDefaults(recipe), manualVersion: choice.manualVersion } : { ...choice, recipe, resolvingVersion: false });
     }, (error: unknown) => {
       if (versionRequests.current.get(group.id) !== request) return;
@@ -1403,6 +1486,58 @@ function QuickCreateWizard({ api, actor, canCreate, onBack, onComplete, recovery
     }
   }
 
+  async function abortAndCleanup() {
+    if (inFlight.current || !execution || !executionApi?.cleanupFailedCreation) return;
+    const targetName = execution.request.name;
+    const confirmed = window.confirm(
+      `将卸载本次创建在命名空间 ${targetName} 中已安装的推理服务并回收该专用命名空间。确认放弃并清理？`,
+    );
+    if (!confirmed) return;
+    inFlight.current = true;
+    setWorking(true);
+    setCleaning(true);
+    setPersistenceError("");
+    const performCleanup = async () => {
+      const stored = executionRecord(recoveryKey);
+      if (stored && stored.id !== execution.id) {
+        throw new Error("本地创建记录已被其他操作更新，请重新打开向导。");
+      }
+      const current = stored ?? execution;
+      const opId = current.request.operationId;
+      if (!opId) {
+        throw new Error("当前创建记录缺少 operationId，无法自动校验命名空间归属。");
+      }
+      const result = await executionApi.cleanupFailedCreation!(
+        current.request.name,
+        opId,
+        current.request.members,
+      );
+      if (result.namespaceStatus === "blocked") {
+        const failedMembers = result.members.filter((m) => m.status === "error" && m.error);
+        const detail = failedMembers.map((m) => `${m.release}: ${m.error}`).join("；");
+        throw new Error(detail ? `部分推理服务未能卸载：${detail}` : result.message || "清理受阻，请稍后重试。");
+      }
+      localStorage.removeItem(recoveryKey);
+      onRestart();
+    };
+    try {
+      if (navigator.locks) {
+        await navigator.locks.request(recoveryKey, { ifAvailable: true }, (lock) => {
+          if (!lock) throw new Error("另一个页面正在处理创建操作，待该页面结束后再清理。");
+          return performCleanup();
+        });
+      } else await performCleanup();
+    } catch (error) {
+      if (mounted.current) setPersistenceError(errorMessage(error));
+    } finally {
+      if (mounted.current) {
+        setCleaning(false);
+        setWorking(false);
+      }
+      inFlight.current = false;
+    }
+  }
+
   async function restart() {
     if (inFlight.current || !execution) return;
     inFlight.current = true;
@@ -1486,7 +1621,7 @@ function QuickCreateWizard({ api, actor, canCreate, onBack, onComplete, recovery
         : saved.error ? <div className="fleet-wizard-body"><ErrorNotice>{saved.error}</ErrorNotice></div>
         : execution ? <div className="fleet-wizard-body">
           {(loadError || contextError || context && !context.allowDeploy) && <div className="fleet:mx-auto fleet:w-full fleet:max-w-5xl fleet:pb-4"><ErrorNotice onRetry={loadError ? () => setReload((value) => value + 1) : undefined}>{loadError || contextError || "当前站点已禁用部署。"}</ErrorNotice></div>}
-          <ExecutionProgress execution={execution} running={working} reading={reading} canRun={canRun} persistenceError={persistenceError} onBack={() => onBack(execution.preview.targetId)} onRetry={() => void run(execution, !!execution.recovery)} onRestart={() => void restart()} />
+          <ExecutionProgress execution={execution} running={working && !cleaning} cleaning={cleaning} reading={reading} canRun={canRun} persistenceError={persistenceError} onBack={() => onBack(execution.preview.targetId)} onRetry={() => void run(execution, !!execution.recovery)} onRestart={() => void restart()} onAbortAndCleanup={executionApi?.cleanupFailedCreation ? () => void abortAndCleanup() : undefined} />
         </div>
         : reading ? <div className="fleet-wizard-body" data-fill="true"><Spinner size="lg" className="fleet:size-12 fleet:shrink-0" wrapperClassName="fleet:min-h-0 fleet:flex-1 fleet:gap-4 fleet:p-5 fleet:text-center" text="正在读取站点配置…" /></div>
         : loadError || !site?.allowDeploy ? <div className="fleet-wizard-body"><ErrorNotice onRetry={() => setReload((value) => value + 1)}>
@@ -1498,7 +1633,7 @@ function QuickCreateWizard({ api, actor, canCreate, onBack, onComplete, recovery
             <section className={`fleet:mx-auto fleet:w-full fleet:max-w-[1440px] fleet:min-w-0 ${fillStep ? "fleet:flex fleet:min-h-0 fleet:flex-1 fleet:flex-col fleet:gap-4" : "fleet:space-y-4"}`}>
               <h2 ref={heading} tabIndex={-1} className="fleet:sr-only">{steps[step]}</h2>
               <fieldset disabled={working} className={`fleet:min-w-0 ${fillStep || loadingStep ? "fleet:flex fleet:min-h-0 fleet:flex-1 fleet:flex-col" : "fleet:space-y-4"}`}>
-                {step === 0 && <ModelPicker catalogs={site.catalogs} catalog={catalog} models={models} error={catalogMessage} selected={selected}
+                {step === 0 && <ModelPicker catalogs={site.catalogs} catalog={catalog} models={models} error={catalogMessage} selected={resolvedSelected}
                   onCatalogChange={(name) => { setCatalog(name); setCatalogError(undefined); }}
                   onRetry={() => { setCatalogError(undefined); setCatalogReload((value) => value + 1); }}
                   onSelect={(model) => chooseModel(model, true)} navigationRef={modelPicker} />}
@@ -1532,10 +1667,10 @@ function QuickCreateWizard({ api, actor, canCreate, onBack, onComplete, recovery
               <SheetCancelButton disabled={working}>取消</SheetCancelButton>
               {step === 0 && (
                 <div className="fleet:flex fleet:min-w-0 fleet:items-center fleet:gap-1 fleet:text-xs fleet:text-muted-foreground">
-                  <span aria-live="polite" className="fleet:truncate" title={selected?.label}>
-                    已选模型：<strong className="fleet:font-medium fleet:text-foreground">{selected?.label ?? "未选择"}</strong>
+                  <span aria-live="polite" className="fleet:truncate" title={resolvedSelected?.label}>
+                    已选模型：<strong className="fleet:font-medium fleet:text-foreground">{resolvedSelected?.label ?? "未选择"}</strong>
                   </span>
-                  <Button type="button" variant="ghost" size="icon-sm" title="定位已选模型" aria-label="定位已选模型" disabled={!selected || working}
+                  <Button type="button" variant="ghost" size="icon-sm" title="定位已选模型" aria-label="定位已选模型" disabled={!resolvedSelected || working}
                     onClick={() => modelPicker.current?.locateSelected()}><Pin aria-hidden className="fleet:size-3.5" /></Button>
                 </div>
               )}

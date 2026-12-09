@@ -44,7 +44,10 @@ import { fleetModelKey, fleetServiceName, loadFleetModels, loadMemberServices, m
 import { FleetInvocationSheet } from "./FleetInvocationSheet";
 import { useMemberTableLayout } from "./useMemberTableLayout";
 import { FleetHardwareProvider, HardwareTag, hardwareFleetKey, useFleetHardware } from "./FleetHardware";
-import { FleetStatusIndicator, FleetStatusText } from "./FleetStatus";
+import { FleetStatusIndicator, FleetStatusLocale, FleetStatusText } from "./FleetStatus";
+import { buildStatusFilterOptions, matchesStatusFilter, normalizeStatusFilters, statusFiltersAfterCreate } from "./fleetStatusFilter";
+import { localizeStatus } from "./statusLabels";
+import { useContext } from "react";
 
 interface FleetListProps {
   fleets: Fleet[];
@@ -187,7 +190,7 @@ function MemberTable({ fleet, memberApi, memberServicePath }:
               const live = byName.get(member.name);
               const service = services?.get(member.name);
               const recipe = service?.recipe;
-              const cards = recipe?.gpusPerNode && recipe.nodes ? recipe.gpusPerNode * recipe.nodes : undefined;
+              const cards = recipe?.totalGpus ?? (recipe?.gpusPerNode && recipe.nodes ? recipe.gpusPerNode * recipe.nodes : undefined);
               const highlighted = active?.fleet === fleetKey && active.model === member.hardware.model && (!active.member || active.member === member.name);
               const highlightMember = () => setActive((current) => current?.fleet === fleetKey && current.member === member.name ? current : { fleet: fleetKey, model: member.hardware.model, member: member.name });
               return (
@@ -235,7 +238,9 @@ function MemberTable({ fleet, memberApi, memberServicePath }:
                           )}
                         </div>
                         <div className="fleet:text-xs fleet:text-muted-foreground">
-                          {cards ? <><strong className="fleet:font-semibold fleet:tabular-nums fleet:text-foreground">{recipe.nodes}</strong> 节点 × <strong className="fleet:font-semibold fleet:tabular-nums fleet:text-foreground">{recipe.gpusPerNode}</strong> 卡</> : "节点信息未知"}
+                          {recipe.pd
+                            ? <>{recipe.pd.colocate ? "同机 PD" : "PD 分离"} ({recipe.pd.prefillReplicas}P+{recipe.pd.decodeReplicas}D) · <strong className="fleet:font-semibold fleet:tabular-nums fleet:text-foreground">{recipe.pd.totalNodes}</strong> 节点 · <strong className="fleet:font-semibold fleet:tabular-nums fleet:text-foreground">{recipe.pd.totalGpus}</strong> 卡</>
+                            : cards ? <><strong className="fleet:font-semibold fleet:tabular-nums fleet:text-foreground">{recipe.nodes}</strong> 节点 × <strong className="fleet:font-semibold fleet:tabular-nums fleet:text-foreground">{recipe.gpusPerNode}</strong> 卡</> : "节点信息未知"}
                         </div>
                       </div>
                     ) : <span className="fleet:text-xs fleet:text-muted-foreground">{memberApi && !services ? "读取配方中…" : "暂无配方信息"}</span>
@@ -270,13 +275,6 @@ function FleetActions({ fleet, actions, playgroundUrl }: { fleet: FleetRow; acti
       </DropdownMenuContent>
     </DropdownMenu>
   </div>;
-}
-
-function statusCategory(status: DisplayStatus): "ready" | "progress" | "stopped" | "error" {
-  if (status.variant === "success") return "ready";
-  if (status.variant === "error" || status.variant === "warning") return "error";
-  if (status.variant === "default") return "stopped";
-  return "progress";
 }
 
 function FleetCard({ fleet, actions, playgroundUrl }: { fleet: FleetRow; actions: RowAction<FleetRow>[]; playgroundUrl?: string }) {
@@ -485,9 +483,12 @@ export function FleetList({
   fleets, loading, error, canCreate, onCreate, shutdownApi, canShutdown = false, canDelete = false, shutdownUnavailable, onRefresh, memberApi, memberServicePath, playgroundPath, fleetDetailPath,
 }: FleetListProps) {
   const location = useLocation();
+  const navigate = useNavigate();
+  const locale = useContext(FleetStatusLocale);
+  const afterCreate = Boolean((location.state as { afterCreate?: boolean } | null)?.afterCreate);
   const [view, setView] = useListState("inference-fleets.list", location.key, {
     search: "",
-    statusFilter: "ready",
+    statusFilters: [] as string[],
     hardwareFilter: "",
     viewMode: "grid" as "grid" | "table",
     page: 1,
@@ -497,14 +498,39 @@ export function FleetList({
     sort: null as { key: string; order: "asc" | "desc" } | null,
   });
   const { search, hardwareFilter, viewMode } = view;
-  const statusFilter = view.statusFilter || "ready";
+  const statusFilters = normalizeStatusFilters(
+    "statusFilters" in view ? view.statusFilters : (view as { statusFilter?: unknown }).statusFilter,
+  );
   const setSearch = (search: string) => setView((current) => ({ ...current, search, page: 1 }));
-  const setStatusFilter = (next: string) => {
-    if (!next) return;
-    setView((current) => ({ ...current, statusFilter: next, page: 1 }));
-  };
+  const setStatusFilters = (next: string[]) => setView((current) => ({
+    ...current,
+    statusFilters: normalizeStatusFilters(next),
+    page: 1,
+  }));
   const setHardwareFilter = (hardwareFilter: string) => setView((current) => ({ ...current, hardwareFilter, page: 1 }));
   const setViewMode = (viewMode: "grid" | "table") => setView((current) => ({ ...current, viewMode }));
+
+  useEffect(() => {
+    if (!afterCreate) return;
+    setView((current) => {
+      const currentStatuses = normalizeStatusFilters(
+        "statusFilters" in current ? current.statusFilters : (current as { statusFilter?: unknown }).statusFilter,
+      );
+      return {
+        ...current,
+        search: "",
+        hardwareFilter: "",
+        statusFilters: statusFiltersAfterCreate(currentStatuses),
+        page: 1,
+      };
+    });
+    const nextState = { ...(location.state as Record<string, unknown> | null) };
+    delete nextState.afterCreate;
+    navigate(`${location.pathname}${location.search}`, {
+      replace: true,
+      state: Object.keys(nextState).length ? nextState : null,
+    });
+  }, [afterCreate, location.pathname, location.search, location.state, navigate, setView]);
   const [modelReload, setModelReload] = useState(0);
   const [modelInfo, setModelInfo] = useState<{ api: FleetApi; entries: Map<string, FleetModels> }>();
   const modelLookupKey = JSON.stringify(fleets.map(fleetModelKey));
@@ -539,8 +565,13 @@ export function FleetList({
     const models = modelInfo?.api === memberApi ? modelInfo?.entries.get(fleetModelKey(fleet)) : undefined;
     return { ...fleet, key: `${fleet.metadata.namespace}/${fleet.metadata.name}`, detailPath: fleetDetailPath(fleet), models, modelsLoading: !!memberApi && !models };
   });
+  const liveStatuses = useMemo(() => allRows.map((fleet) => publishedStatus(fleet)), [allRows]);
+  const statusFilterOptions = useMemo(
+    () => buildStatusFilterOptions(liveStatuses, statusFilters, (label) => localizeStatus(label, locale)),
+    [liveStatuses, statusFilters, locale],
+  );
   const rows: FleetRow[] = allRows.filter((fleet) => {
-    const statusOk = statusCategory(publishedStatus(fleet)) === statusFilter;
+    const statusOk = matchesStatusFilter(publishedStatus(fleet).label, statusFilters);
     const hardwareOk = !hardwareFilter || fleet.spec.members.some((member) => member.hardware.model === hardwareFilter);
     const searchOk = !needle || [
       fleet.key,
@@ -550,8 +581,8 @@ export function FleetList({
     ].some((value) => value.toLowerCase().includes(needle));
     return statusOk && hardwareOk && searchOk;
   });
-  const hasFilters = Boolean(needle || hardwareFilter);
-  const clearFilters = () => setView((current) => ({ ...current, search: "", hardwareFilter: "", page: 1 }));
+  const hasFilters = Boolean(needle || hardwareFilter || statusFilters.length > 0);
+  const clearFilters = () => setView((current) => ({ ...current, search: "", hardwareFilter: "", statusFilters: [], page: 1 }));
   const handleRefresh = onRefresh ? () => { setModelReload((value) => value + 1); onRefresh(); } : undefined;
   const playgroundUrlFor = (fleet: FleetRow) => {
     if (!playgroundPath) return undefined;
@@ -619,12 +650,10 @@ export function FleetList({
     </span>,
   }));
 
-  const statusFilterOptions = [
-    { value: "ready", label: "已就绪" },
-    { value: "progress", label: "处理中" },
-    { value: "stopped", label: "服务已关闭" },
-    { value: "error", label: "异常" },
-  ];
+  const statusOptionByValue = useMemo(
+    () => new Map(statusFilterOptions.map((option) => [option.value, option])),
+    [statusFilterOptions],
+  );
 
   const filterControls = (
     <>
@@ -641,10 +670,27 @@ export function FleetList({
       </div>
       <FilterSelect
         title="状态"
-        clearable={false}
+        multiple
+        maxDisplay={2}
         options={statusFilterOptions}
-        value={statusFilter}
-        onValueChange={setStatusFilter}
+        values={statusFilters}
+        onValuesChange={setStatusFilters}
+        renderOption={(option) => {
+          const meta = statusOptionByValue.get(option.value);
+          return (
+            <span className="fleet:flex fleet:w-full fleet:items-center fleet:justify-between fleet:gap-3">
+              <FleetStatusIndicator
+                label={option.value}
+                variant={meta?.variant ?? "default"}
+                animated={meta?.animated}
+                size="sm"
+              />
+              {option.description && (
+                <span className="fleet:text-xs fleet:tabular-nums fleet:text-muted-foreground">{option.description}</span>
+              )}
+            </span>
+          );
+        }}
       />
       {hardwareOptions.length > 1 && (
         <FilterSelect

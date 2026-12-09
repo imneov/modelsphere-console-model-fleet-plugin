@@ -213,9 +213,10 @@ export function FleetDetail({ fleet, memberApi, memberServicePath, playgroundPat
     const live = fleet.status?.members?.find(({ name }) => name === member.name);
     const service = services?.get(member.name);
     const pods = service?.status?.pods ?? [];
-    const recipeCardsPerReplica = service?.recipe?.nodes && service?.recipe?.gpusPerNode
-      ? service.recipe.nodes * service.recipe.gpusPerNode
-      : undefined;
+    const recipeCardsPerReplica = service?.recipe?.totalGpus
+      ?? (service?.recipe?.nodes && service?.recipe?.gpusPerNode
+        ? service.recipe.nodes * service.recipe.gpusPerNode
+        : undefined);
     const podGpuSum = pods.reduce((sum, pod) => {
       const exact = service ? gpuByPod.get(`${service.namespace}/${pod.name}`)?.gpus : undefined;
       return sum + (exact ?? recipeCardsPerReplica ?? 0);

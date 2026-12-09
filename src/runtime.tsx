@@ -76,7 +76,7 @@ function ListPage() {
           onBack={() => navigate(listPath)}
           onComplete={() => {
             setListVersion((value) => value + 1);
-            navigate(listPath, { replace: true });
+            navigate(listPath, { replace: true, state: { afterCreate: true } });
           }}
         />
       )}
