@@ -14,7 +14,7 @@ registerHooks({
 });
 
 const { ApiError, createApi, createConsoleApi, formatApiError, planValues, planWeightPath } = await import("../src/api.ts");
-const { defaultServiceName, validateServiceName, executeCreation, namespaceRestartWarning, previewCreation, resourceRange, startExecution } = await import("../src/creation.ts");
+const { candidateServiceNames, isServiceNameConflictError, defaultServiceName, validateServiceName, executeCreation, namespaceRestartWarning, previewCreation, resourceRange, startExecution } = await import("../src/creation.ts");
 const { saveDeploymentYaml } = await import("../src/deploymentYaml.ts");
 const { fleetNamespace, mockTargetsTransport, mockTransport, newMockState, secondSite } = await import("../preview/data.ts");
 
@@ -462,12 +462,16 @@ test("resumes preparation with the same ownership after a lost response; fails c
   assert.equal(writes(fleetPath).length, 0);
 });
 
-test("an existing namespace blocks preview without installing or claiming resources", async (t) => {
+test("an existing namespace is reused without claiming ownership", async (t) => {
   const { api, state, writes } = harness(t);
   state().namespaces = { [draft.fleetName]: { uid: "external-namespace" } };
-  await assert.rejects(begin(api), { status: 409, code: "NamespaceConflict" });
+  const operation = await begin(api);
   assert.deepEqual(writes(prepareNamespace), []);
-  assert.deepEqual(writes(install), []);
+  const done = await continueOperation(api, operation);
+  assert.equal(done.phase, "complete");
+  assert.equal(done.request.managedNamespaceUID, undefined);
+  assert.equal(writes(fleetPath)[0].managedNamespaceUID, undefined);
+  assert.equal(writes(install).length, 2);
   assert.deepEqual(state().namespaces[draft.fleetName], { uid: "external-namespace" });
 });
 
@@ -999,24 +1003,23 @@ test("service names remain unchanged and invalid or reserved names stop before r
   }
 });
 
-test("duplicate Fleet names and legacy aliases block preview before plans", async (t) => {
+test("a different Fleet's legacy alias blocks preview before plans", async (t) => {
   const { api, state, calls } = harness(t, { seed: true });
   const fleet = state().fleets[0];
-  for (const name of [fleet.metadata.name, fleet.spec.modelName]) {
-    const before = calls.length;
-    await assert.rejects(begin(api, { ...draft, fleetName: name, modelName: name }), /已存在/);
-    assert.equal(calls.slice(before).some((call) => call.path.endsWith("/plan")), false);
-  }
+  const before = calls.length;
+  await assert.rejects(begin(api, { ...draft, fleetName: fleet.spec.modelName, modelName: fleet.spec.modelName }), /已被模型服务.*使用/);
+  assert.equal(calls.slice(before).some((call) => call.path.endsWith("/plan")), false);
 });
 
-test("a namespace occupied after preview blocks creation before install", async (t) => {
+test("a namespace appearing after preview is reused without managed ownership", async (t) => {
   const { api, state, writes } = harness(t);
   const operation = await begin(api);
   state().namespaces = { [draft.fleetName]: { uid: "another-namespace" } };
   const result = await continueOperation(api, operation);
-  assert.notEqual(result.phase, "complete");
-  assert.deepEqual(writes(install), []);
-  assert.deepEqual(writes(fleetPath), []);
+  assert.equal(result.phase, "complete");
+  assert.equal(result.request.managedNamespaceUID, undefined);
+  assert.equal(writes(install).length, 2);
+  assert.equal(writes(fleetPath)[0].managedNamespaceUID, undefined);
 });
 
 test("catalog model names generate valid service defaults", () => {
@@ -1058,5 +1061,385 @@ test("service name validation shares preview trimming, format and namespace rule
   }
   for (const name of ["default", "llm-route", "kube-system", "kube-custom", "fleet-system"]) {
     assert.match(validateServiceName(name, "fleet-system"), /保留命名空间/);
+  }
+});
+
+test("namespace conflicts are translated while API formatting is preserved", () => {
+  const translated = "该名称的命名空间已被其他创建操作占用，请更换名称。";
+  assert.equal(formatApiError(new ApiError("unmanaged", 409, "NamespaceUnmanaged"), "fallback"), "同名命名空间已存在，但不受模型服务插件管理（可能是之前删除后保留的），请更换名称或联系管理员清理。");
+  assert.equal(formatApiError(new ApiError("conflict", 409, "NamespaceConflict"), "fallback"), translated);
+  assert.equal(formatApiError(new ApiError("service namespace already exists", 409), "fallback"), translated);
+  assert.equal(formatApiError(new Error("service namespace already exists"), "fallback"), translated);
+  assert.equal(formatApiError(new ApiError("conflict", 409, "NamespaceConflict", "member-01"), "fallback"), `成员 member-01 · ${translated}`);
+  assert.equal(formatApiError(new ApiError("other", 500, "Other", "member-01"), "fallback"), "成员 member-01 · other");
+  assert.equal(formatApiError(new ApiError("service namespace already exists", 401), "fallback"), "Console 登录会话已过期。请重新登录后继续。");
+});
+
+test("automatic service names are ordered, unique, valid and bounded", () => {
+  assert.deepEqual(candidateServiceNames("qwen", "qwen3.6-35b-a3b"), [
+    "qwen", "qwen3-6-35b-a3b", "qwen-2", "qwen-3", "qwen-4", "qwen-5", "qwen-6", "qwen-7",
+  ]);
+  assert.deepEqual(candidateServiceNames("Qwen", "qwen", [], 3), ["qwen", "qwen-2", "qwen-3"]);
+  assert.deepEqual(candidateServiceNames("qwen", "qwen-2", ["qwen-3"], 4), ["qwen", "qwen-2", "qwen-4", "qwen-5"]);
+  assert.deepEqual(candidateServiceNames("qwen", undefined, [], 1), ["qwen"]);
+  assert.deepEqual(candidateServiceNames("qwen", undefined, [], 0), []);
+  for (const primary of ["a".repeat(60), "kube-system", "default", "qwen"]) {
+    const reserved = ["qwen", "qwen-svc-2", "a".repeat(48) + "-2"];
+    const names = candidateServiceNames(primary, primary, reserved);
+    assert.equal(names.length, 8);
+    assert.equal(new Set(names).size, 8);
+    assert.equal(names[0], defaultServiceName(primary, reserved));
+    for (const name of names) {
+      assert.ok(name.length <= 50);
+      assert.equal(validateServiceName(name), undefined);
+      assert.ok(!reserved.includes(name));
+    }
+  }
+});
+
+test("service name conflicts recognize only explicit API codes", () => {
+  for (const code of ["NamespaceConflict", "NamespaceTerminating", "NamespaceUnmanaged", "FleetAlreadyExists"]) {
+    assert.equal(isServiceNameConflictError(new ApiError("conflict", 409, code)), true);
+  }
+  for (const error of [
+    undefined, null, {}, { code: "NamespaceConflict" },
+    new Error("service namespace already exists"),
+    new Error("该服务名称对应的命名空间已存在，请更换其他名称。"),
+    new Error("模型服务 qwen 已存在。"),
+    new ApiError("service namespace already exists", 409),
+    new ApiError("unavailable", 503, "FleetUnavailable"),
+  ]) assert.equal(isServiceNameConflictError(error), false);
+});
+
+test("name checks parse legacy, create and append contracts and reject malformed responses", async () => {
+  const existingFleet = {
+    name: "qwen-dual", namespace: "llm-route", uid: "existing-uid", modelName: draft.modelName,
+    memberCount: 2, memberNames: ["member-01", "member-02"], releaseNames: ["qwen-dual-01", "qwen-dual-02"],
+  };
+  const defaults = { name: "qwen-dual", mode: "create", namespaceExists: false, nextMemberIndex: 1 };
+  for (const [payload, expected] of [
+    [{ name: "qwen-dual" }, defaults],
+    [{ ...defaults, namespaceExists: true }, { ...defaults, namespaceExists: true }],
+    [{ ...defaults, mode: "append", namespaceExists: true, nextMemberIndex: 3, existingFleet },
+      { ...defaults, mode: "append", namespaceExists: true, nextMemberIndex: 3, existingFleet }],
+  ]) {
+    const api = createApi(async (path, init) => {
+      assert.equal(path, `${fleetOAPIPrefix}/model-fleet-name-checks`);
+      assert.deepEqual(JSON.parse(init.body), { name: "qwen-dual" });
+      return Response.json(payload);
+    });
+    assert.deepEqual(await api.validateName("qwen-dual"), expected);
+  }
+  for (const payload of [
+    null, {}, { name: "different" }, { ...defaults, mode: "other" },
+    { ...defaults, namespaceExists: "true" }, { ...defaults, nextMemberIndex: 0 },
+    { ...defaults, nextMemberIndex: 1.5 }, { ...defaults, mode: "append" },
+    ...[
+      { uid: "" }, { memberCount: -1 }, { memberNames: [1] }, { releaseNames: null },
+    ].map((patch) => ({ ...defaults, mode: "append", existingFleet: { ...existingFleet, ...patch } })),
+  ]) await assert.rejects(createApi(async () => Response.json(payload)).validateName("qwen-dual"), ApiError);
+});
+
+test("namespace preparation sends append intent explicitly and accepts reuse without a UID", async () => {
+  const calls = [];
+  const api = createApi(async (path, init) => {
+    calls.push({ path, body: JSON.parse(init.body) });
+    return Response.json({ namespace: "qwen-dual", reused: true });
+  });
+  assert.equal(await api.prepareNamespace("qwen-dual", "op", undefined, { appendToFleet: true }), undefined);
+  assert.equal(await api.prepareNamespace("qwen-dual", "op", undefined, { appendToFleet: false }), undefined);
+  assert.deepEqual(calls, [
+    { path: prepareNamespace, body: { name: "qwen-dual", operationId: "op", appendToFleet: true } },
+    { path: prepareNamespace, body: { name: "qwen-dual", operationId: "op" } },
+  ]);
+  for (const patch of [{ namespace: "other" }, { reused: "true" }, { managedNamespaceUID: "" }]) {
+    const invalid = createApi(async () => Response.json({ namespace: "qwen-dual", ...patch }));
+    await assert.rejects(invalid.prepareNamespace("qwen-dual", "op"), ApiError);
+  }
+});
+
+test("append members uses the scoped Fleet resource and validates the returned identity", async () => {
+  const target = { id: "west", label: "West", swissPrefix: "/api/west", canDeploy: true };
+  const fleet = newMockState().fleets[0];
+  const request = { modelName: fleet.spec.modelName, operationId: "append-op", members: [{ name: "member-03", namespace: "qwen", release: "qwen-03", ignored: true }], ignored: true };
+  let returned = fleet;
+  const api = createApi(async (path, init) => {
+    assert.equal(path, `${fleetDetail(fleet.metadata.namespace, fleet.metadata.name)}/members?target=west`);
+    assert.equal(init.method, "POST");
+    assert.deepEqual(JSON.parse(init.body), { modelName: request.modelName, operationId: request.operationId, members: [{ name: "member-03", namespace: "qwen", release: "qwen-03" }] });
+    return Response.json(returned);
+  }, target);
+  assert.deepEqual(await api.appendFleetMembers(fleet.metadata.namespace, fleet.metadata.name, request), fleet);
+  returned = { ...fleet, metadata: { ...fleet.metadata, name: "another" } };
+  await assert.rejects(api.appendFleetMembers(fleet.metadata.namespace, fleet.metadata.name, request), ApiError);
+});
+
+test("same-name preview appends serial members while skipping occupied names and releases", async (t) => {
+  const { api, state, fault } = harness(t);
+  const created = await continueOperation(api, await begin(api));
+  const fleet = created.fleet;
+  fault(async (call, next) => {
+    const response = await next();
+    if (call.path !== `${fleetOAPIPrefix}/model-fleet-name-checks`) return response;
+    const result = await response.json();
+    result.nextMemberIndex = 2;
+    result.existingFleet.memberNames.push("member-03");
+    result.existingFleet.releaseNames.push("qwen-dual-04");
+    return Response.json(result);
+  });
+  const operation = await begin(api);
+  assert.equal(operation.mode, "append");
+  assert.equal(operation.preview.mode, "append");
+  assert.deepEqual(operation.preview.appendTarget, {
+    name: fleet.metadata.name, namespace: fleet.metadata.namespace, uid: fleet.metadata.uid,
+    modelName: fleet.spec.modelName, memberCount: 2,
+    memberNames: ["member-01", "member-02", "member-03"],
+    releaseNames: ["qwen-dual-01", "qwen-dual-02", "qwen-dual-04"],
+  });
+  assert.deepEqual(operation.preview.members.map(({ id, release }) => [id, release]), [
+    ["member-05", "qwen-dual-05"], ["member-06", "qwen-dual-06"],
+  ]);
+  state().fleets[0].spec.members = Array.from({ length: 31 }, (_, i) => ({ ...fleet.spec.members[0], name: `taken-${i}` }));
+  fault(undefined);
+  await assert.rejects(begin(api), /32/);
+});
+
+for (const recovery of [false, true]) {
+  test(`append execution installs only new members and ${recovery ? "recovers its committed operation after a lost response" : "publishes through the members resource"}`, async (t) => {
+    const { api, state, calls, fault, writes } = harness(t);
+    const created = await continueOperation(api, await begin(api));
+    const operation = await begin(api);
+    const membersPath = `${fleetDetail(created.fleet.metadata.namespace, created.fleet.metadata.name)}/members`;
+    if (recovery) fault(async (call, next) => {
+      const response = await next();
+      if (call.path === membersPath && call.method === "POST") throw new TypeError("append response lost");
+      return response;
+    });
+    let done = await continueOperation(api, operation);
+    if (done.phase !== "complete" && recovery) {
+      fault(undefined);
+      done = await continueOperation(api, done);
+    }
+    assert.equal(done.phase, "complete");
+    assert.equal(done.fleetUID, created.fleetUID);
+    assert.equal(done.request.managedNamespaceUID, undefined);
+    assert.deepEqual(writes(prepareNamespace).at(-1), { name: draft.fleetName, operationId: operation.id, appendToFleet: true });
+    assert.equal(writes(fleetPath).length, 1);
+    assert.deepEqual(writes(membersPath), [{ modelName: draft.modelName, operationId: operation.id, members: operation.request.members }]);
+    assert.equal(writes(install).length, 4);
+    assert.deepEqual(done.fleet.spec.members.map(({ name }) => name), ["member-01", "member-02", "member-03", "member-04"]);
+    assert.ok(done.fleet.creation.appends.some(({ operationId }) => operationId === operation.id));
+    assert.equal(calls.filter(({ path }) => path === membersPath).length, 1);
+    assert.equal(state().fleets.length, 1);
+  });
+}
+
+for (const changed of ["uid", "route", "operationId"]) {
+  test(`append recovery rejects a changed ${changed} without reinstalling members`, async (t) => {
+    const { api, state, writes } = harness(t);
+    await continueOperation(api, await begin(api));
+    const operation = await begin(api);
+    const done = await continueOperation(api, operation);
+    assert.equal(done.phase, "complete");
+    const fleet = state().fleets[0];
+    if (changed === "uid") fleet.metadata.uid = "replaced-fleet";
+    if (changed === "route") fleet.spec.members.find(({ name }) => name === operation.members[0].id).backend.modelRouteRef = "qwen-dual/other-route";
+    if (changed === "operationId") fleet.creation.appends[0].operationId = "unrelated-operation";
+    const resumed = await continueOperation(api, { ...done, phase: "publishing" });
+    assert.equal(resumed.phase, "failed");
+    assert.equal(writes(install).length, 4);
+    assert.equal(writes(`${fleetDetail(fleet.metadata.namespace, fleet.metadata.name)}/members`).length, changed === "operationId" ? 2 : 1);
+  });
+}
+
+test("an already published append resumes from its operation receipt without Swiss writes", async (t) => {
+  const { api, calls, writes, fault } = harness(t);
+  await continueOperation(api, await begin(api));
+  const done = await continueOperation(api, await begin(api));
+  assert.equal(done.phase, "complete");
+  const before = calls.length;
+  fault((call, next) => {
+    if (call.path.startsWith(deployPath)) throw new Error("Swiss must not be needed for a published append");
+    return next();
+  });
+  const resumed = await continueOperation(api, { ...done, phase: "publishing" });
+  assert.equal(resumed.phase, "complete");
+  assert.equal(resumed.fleetUID, done.fleetUID);
+  assert.equal(writes(install).length, 4);
+  assert.ok(calls.slice(before).every(({ method }) => method === "GET"));
+});
+
+for (const committed of [false, true]) {
+  test(`FleetChanged append publication rereads the Fleet and ${committed ? "recovers a committed receipt" : "preserves an uncommitted conflict"}`, async (t) => {
+    const { api, state, calls, writes, fault } = harness(t);
+    const created = await continueOperation(api, await begin(api));
+    const operation = await begin(api);
+    const membersPath = `${fleetDetail(created.fleet.metadata.namespace, created.fleet.metadata.name)}/members`;
+    fault(async (call, next) => {
+      if (call.path !== membersPath || call.method !== "POST") return next();
+      if (committed) await next();
+      return responseError(409, "Fleet changed during append", "FleetChanged");
+    });
+    const result = await continueOperation(api, operation);
+    assert.equal(result.phase, committed ? "complete" : "failed");
+    if (!committed) assert.match(result.error, /模型服务在添加期间发生变化/);
+    assert.equal(writes(install).length, 4);
+    assert.equal(writes(membersPath).length, 1);
+    const publication = calls.findIndex(({ path }) => path === membersPath);
+    assert.ok(calls.slice(publication + 1).some(({ method, path }) => method === "GET" && path === fleetDetail(created.fleet.metadata.namespace, created.fleet.metadata.name)));
+    assert.equal(state().fleets[0].spec.members.length, committed ? 4 : 2);
+  });
+}
+
+test("create recovery rejects a renamed Fleet member even when its route is unchanged", async (t) => {
+  const { api, state, writes } = harness(t);
+  const done = await continueOperation(api, await begin(api));
+  assert.equal(done.phase, "complete");
+  const route = state().fleets[0].spec.members[0].backend.modelRouteRef;
+  state().fleets[0].spec.members[0].name = "renamed-member";
+  const resumed = await continueOperation(api, { ...done, phase: "publishing" });
+  assert.equal(resumed.phase, "failed");
+  assert.match(resumed.error, /成员路由与本次操作不一致/);
+  assert.equal(state().fleets[0].spec.members[0].backend.modelRouteRef, route);
+  assert.equal(writes(install).length, 2);
+  assert.equal(writes(fleetPath).length, 1);
+});
+
+test("member editor context, recipe versions, composition and Diff use only the selected transport and preserve full payloads", async () => {
+  const state = newMockState([]);
+  const backend = mockTransport(() => state, () => {});
+  const target = { id: "selected", label: "Selected", swissPrefix: "/api/plugins/inference-fleets/targets/selected/deploy", canDeploy: true, canShutdown: true };
+  const calls = [];
+  let optionalFails = false;
+  const transport = async (path, init) => {
+    calls.push({ path, signal: init?.signal });
+    assert.ok(path.startsWith(`${target.swissPrefix}/`) || path.startsWith(fleetOAPIPrefix), `unexpected unscoped transport: ${path}`);
+    if (path === `${target.swissPrefix}/route-options`) {
+      if (optionalFails) throw new TypeError("optional network failure");
+      return Response.json({ route: "served", directives: [], advanced: [] });
+    }
+    const rewritten = path.startsWith(target.swissPrefix) ? `/api/deploy${path.slice(target.swissPrefix.length)}` : path;
+    const response = await backend(rewritten, init);
+    if (rewritten.startsWith("/api/deploy/catalog/") && !rewritten.includes("/history")) {
+      const payload = await response.json();
+      payload.variant.values = { model: { gpus: 2 }, extraArgs: ["--context=8192"] };
+      payload.variant.inputs = [{ key: "model.localPath", title: "Weights", example: "/weights" }];
+      payload.model.tuning = [{ baseline: { id: payload.variant.id }, optimized: { id: "optimized" }, uplift: 12 }];
+      return Response.json(payload);
+    }
+    if (rewritten === "/api/deploy/profile") {
+      const payload = await response.json();
+      payload.profile.inputs = [{ key: "cache.enabled", value: true }];
+      return Response.json(payload);
+    }
+    return response;
+  };
+  const api = createApi(transport).forTarget(target);
+  const controller = new AbortController();
+  const member = { planRequest: { catalog: "models", model: draft.model }, variant: "sglang-tp2-h800", version: "1.2.0" };
+  const context = await api.memberConfigContext(member, controller.signal);
+  assert.deepEqual(context.model.variant.values.extraArgs, ["--context=8192"]);
+  assert.equal(context.model.variant.inputs[0].key, "model.localPath");
+  assert.equal(context.model.model.tuning[0].uplift, 12);
+  assert.equal(context.defaultLocalPath, `/models/${draft.model}`);
+  assert.deepEqual(context.siteInputs, [{ key: "cache.enabled", value: true }]);
+  assert.ok(calls.some(({ path }) => path === `${target.swissPrefix}/cluster?catalogRefs=false`));
+  assert.ok(calls.every(({ signal }) => signal === controller.signal));
+  optionalFails = true;
+  assert.equal((await api.memberConfigContext(member, controller.signal)).routeOptions, null);
+  const raw = await api.rawRecipeVersion("models", draft.model, member.variant, "1.2.0", controller.signal);
+  assert.deepEqual(raw.variant.values, context.model.variant.values);
+  const history = await api.recipeHistory("models", draft.model, member.variant, controller.signal);
+  assert.ok(history.revisions.some(({ version }) => version === "1.2.0"));
+  const plan = await api.compose({ model: draft.model, variant: member.variant, version: member.version, catalog: "models", release: "editor-01", namespace: "editor", serviceId: "editor-01", gpuProducts: ["H800"], overrides: { model: { name: "served" }, modelRoute: { enabled: true }, scaler: { enabled: false }, replicaCount: 1 } }, controller.signal);
+  assert.equal((await api.diff(plan.hash, controller.signal)).planHash, plan.hash);
+  assert.equal(calls.at(-2).signal, controller.signal);
+  assert.equal(calls.at(-1).signal, controller.signal);
+  assert.ok(calls.at(-2).path.endsWith("/plans"));
+  assert.ok(calls.at(-1).path.endsWith("/diff"));
+});
+
+test("group drafts rebind fresh plans and Diffs across create, append and renamed creation without losing independent configuration", async (t) => {
+  const { api, state, writes } = harness(t);
+  const initial = await begin(api);
+  const configDrafts = {};
+  for (const [index, member] of initial.preview.members.entries()) {
+    const values = planValues(member.plan);
+    values.env = [{ name: "GROUP_CONFIG", value: String(index) }];
+    values.extraArgs = [`--group=${index}`];
+    values.resources = { limits: { memory: `${32 + index}Gi` } };
+    const saved = await saveDeploymentYaml(api, member, stringifyYAML(values));
+    configDrafts[member.groupId] = {
+      groupId: member.groupId, selection: saved.selection,
+      planRequest: saved.planRequest, applyWith: saved.applyWith, changedCount: 3,
+    };
+  }
+  const before = structuredClone(configDrafts);
+  const site = await api.loadWizard();
+  const model = (await api.loadCatalog(draft.catalog)).find(({ name }) => name === draft.model);
+  const data = { ...site, model, gpuGroups: await api.loadGpuGroups(site.clusterName) };
+  let previousHashes = initial.preview.members.map(member => member.planHash);
+  for (const [name, mode, ids] of [
+    ["configured", "create", ["member-01", "member-02"]],
+    ["configured", "append", ["member-03", "member-04"]],
+    ["renamed-configured", "create", ["member-01", "member-02"]],
+  ]) {
+    const preview = await previewCreation(api, data, { ...draft, fleetName: name, modelName: name, localPath: `/weights/${name}` }, configDrafts);
+    assert.equal(preview.mode, mode);
+    assert.deepEqual(preview.members.map(member => member.id), ids);
+    for (const [index, member] of preview.members.entries()) {
+      assert.notEqual(member.planHash, previousHashes[index]);
+      assert.equal(member.diff.planHash, member.planHash);
+      assert.equal(member.plan.release.namespace, name);
+      assert.equal(member.plan.release.name, `${name}-${ids[index].slice(-2)}`);
+      assert.equal(member.planRequest.namespace, name);
+      assert.equal(member.planRequest.release, member.release);
+      assert.equal(member.planRequest.serviceId, member.release);
+      const values = planValues(member.plan);
+      assert.equal(values.model.name, name);
+      assert.equal(values.serviceId, member.release);
+      assert.deepEqual(values.env, [{ name: "GROUP_CONFIG", value: String(index) }]);
+      assert.deepEqual(values.extraArgs, [`--group=${index}`]);
+      assert.equal(values.resources.limits.memory, `${32 + index}Gi`);
+    }
+    const done = await continueOperation(api, startExecution(preview, actor));
+    assert.equal(done.phase, "complete");
+    for (const [index, member] of preview.members.entries()) {
+      const installed = state().releases[`${member.namespace}/${member.release}`];
+      assert.deepEqual(planValues(installed.plan).env, [{ name: "GROUP_CONFIG", value: String(index) }]);
+    }
+    previousHashes = preview.members.map(member => member.planHash);
+  }
+  assert.equal(writes(install).length, 6);
+  assert.equal(writes(fleetPath).length, 2);
+  assert.equal(writes(`${fleetDetail(fleetNamespace, "configured")}/members`).length, 1);
+  assert.deepEqual(configDrafts, before, "recomposition must not mutate the reusable editor drafts");
+});
+
+test("draft recomposition locks the current site's route bindings and lets final review paths override member edits", async (t) => {
+  const { api } = harness(t);
+  const initial = await begin(api);
+  const member = initial.preview.members[0];
+  const values = planValues(member.plan);
+  values.model.localPath = "/weights/member-edited";
+  values.modelRoute = { enabled: true, nginx: { service: "other/service", outputConfigMap: "other/config" }, monitor: { outputConfigMap: "other/monitor" } };
+  const config = {
+    groupId: member.groupId, selection: member.selection,
+    planRequest: { ...member.planRequest, localPath: "/weights/member-edited", editsYAML: stringifyYAML(values) },
+    initialLocalPath: draft.localPath, applyWith: member.applyWith, changedCount: 2,
+  };
+  const site = await api.loadWizard();
+  const model = (await api.loadCatalog(draft.catalog)).find(({ name }) => name === draft.model);
+  const routeOverrides = { nginx: { service: "site/gateway", outputConfigMap: "site/routes" }, monitor: { outputConfigMap: "site/monitor" } };
+  const data = { ...site, model, gpuGroups: await api.loadGpuGroups(site.clusterName), routeOverrides };
+  const input = { ...draft, members: [draft.members[0]] };
+  for (const [localPath, expectedPath] of [[draft.localPath, "/weights/member-edited"], ["/weights/review-final", "/weights/review-final"]]) {
+    const preview = await previewCreation(api, data, { ...input, localPath }, { [member.groupId]: config });
+    const current = preview.members[0];
+    assert.deepEqual(JSON.parse(JSON.stringify(planValues(current.plan).modelRoute)), { enabled: true, ...routeOverrides });
+    assert.equal(planValues(current.plan).model.localPath, expectedPath);
+    assert.equal(current.planRequest.localPath, expectedPath);
+    assert.equal(current.planRequest.serviceId, current.release);
+    assert.equal(current.diff.planHash, current.planHash);
   }
 });

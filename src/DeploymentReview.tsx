@@ -2,7 +2,7 @@ import { TuningBadge } from "./TuningBadge";
 import { useId, type ReactNode } from "react";
 import { Badge, Button, FieldInput, FloatingField, SectionCard } from "@modelsphere/ui";
 import { Box, Check, ExternalLink, Pencil, Settings2 } from "lucide-react";
-import { recipeInfo, type GpuGroup, type GroupSelection, type Recipe, type WizardModel, type WizardSiteData, type resourceRange } from "./creation";
+import { recipeInfo, type Preview, type GpuGroup, type GroupSelection, type Recipe, type WizardModel, type WizardSiteData, type resourceRange } from "./creation";
 
 export type SelectionRow = { selection: GroupSelection; group: GpuGroup; recipe: Recipe; range: ReturnType<typeof resourceRange> };
 type ReviewFields = { modelName: string; localPath: string };
@@ -36,7 +36,7 @@ export function ReviewRecipeBadges({ model, recipe }: { model?: WizardModel; rec
   </>;
 }
 
-export function DeploymentReview({ model, site, rows, fields, onFieldChange, showMoreConfig, onMoreConfigChange, defaultPaths, previewReady, previewLoading, previewError, serviceNameError, onEditModel, children }: {
+export function DeploymentReview({ model, site, rows, fields, onFieldChange, showMoreConfig, onMoreConfigChange, defaultPaths, preview, previewReady, previewLoading, previewError, serviceNameError, onEditModel, appendName, appendHardware, newServiceName, onChooseName, children }: {
   model?: WizardModel;
   site: WizardSiteData;
   rows: SelectionRow[];
@@ -45,25 +45,29 @@ export function DeploymentReview({ model, site, rows, fields, onFieldChange, sho
   showMoreConfig: boolean;
   onMoreConfigChange: (open: boolean) => void;
   defaultPaths: string[];
+  preview?: Preview;
   previewReady: boolean;
   previewLoading: boolean;
   previewError: string;
   serviceNameError?: string;
   onEditModel: () => void;
+  appendName?: string;
+  appendHardware?: string;
+  newServiceName?: string;
+  onChooseName: (name: string) => void;
   children: ReactNode;
 }) {
   const id = useId();
-  const minCards = rows.reduce((total, { selection }) => total + selection.minCards, 0);
-  const maxCards = rows.reduce((total, { selection }) => total + selection.maxCards, 0);
+  const minCards = preview ? preview.members.reduce((total, member) => total + (member.selection?.minCards ?? 0), 0) : rows.reduce((total, { selection }) => total + selection.minCards, 0);
+  const maxCards = preview ? preview.members.reduce((total, member) => total + (member.selection?.maxCards ?? 0), 0) : rows.reduce((total, { selection }) => total + selection.maxCards, 0);
   const cardSummary = minCards === maxCards ? `${minCards} 卡` : `${minCards}–${maxCards} 卡`;
   const effectiveWeightPath = fields.localPath.trim() || (defaultPaths.length === 1 ? defaultPaths[0] : "站点默认权重目录");
   const summaryRows = [
-    { key: "service", label: "服务名称", value: fields.modelName.trim() || "—" },
+    { key: "service", label: "服务名称", value: `${fields.modelName.trim() || "—"}${preview?.mode === "append" ? "（合入已有）" : "（新建）"}` },
     { key: "cluster", label: "目标集群", value: site.clusterName },
     { key: "catalog", label: "模型目录", value: model?.catalog ?? "—" },
-    { key: "members", label: "部署成员", value: `${rows.length} 个 · ${cardSummary}` },
+    { key: "members", label: preview?.mode === "append" ? "新增推理服务" : "推理服务数量", value: preview?.mode === "append" ? `新增 ${preview?.members.length ?? rows.length} 个 · ${cardSummary}（现有 ${preview.appendTarget?.memberCount} 个）` : `${preview?.members.length ?? rows.length} 个 · ${cardSummary}` },
     { key: "weights", label: "权重目录", value: effectiveWeightPath },
-    { key: "status", label: "预览状态", value: serviceNameError || previewError ? "存在待处理项" : previewLoading ? "正在生成…" : previewReady ? "已就绪" : "等待预览" },
   ];
 
   return <div className="fleet-deployment-review fleet-wizard-grid">
@@ -81,8 +85,15 @@ export function DeploymentReview({ model, site, rows, fields, onFieldChange, sho
         <div className="fleet-review-settings-body fleet:space-y-4">
           <div className={serviceNameError ? "fleet-review-service-name fleet:pb-4" : "fleet-review-service-name"}>
             <FloatingField label="服务名称" error={serviceNameError} required hint="直接用作资源名称和命名空间；以小写字母开头，仅含小写字母、数字或连字符，以字母或数字结尾，最多 50 个字符。">
-              <FieldInput value={fields.modelName} onChange={(event) => onFieldChange("modelName", event.target.value)} />
+              <FieldInput aria-label="服务名称" value={fields.modelName} onChange={(event) => onFieldChange("modelName", event.target.value)} />
             </FloatingField>
+            {preview && <div role="status" className="fleet-review-mode">
+              <Badge variant={preview.mode === "append" ? "info" : "outline"}>{preview.mode === "append" ? "合入已有服务" : "新建模型服务"}</Badge>
+              <span>{preview.mode === "append" ? `将向现有 ${preview.appendTarget?.name}（${preview.appendTarget?.memberCount} 个推理服务${appendHardware ? ` · ${appendHardware}` : ""}）追加本次算力` : "将独立创建新的模型服务与路由入口"}</span>
+              {preview.mode === "append" && newServiceName && <Button type="button" variant="link" size="sm" onClick={() => onChooseName(newServiceName)}>改名新建 ({newServiceName})</Button>}
+              {preview.mode !== "append" && appendName && <Button type="button" variant="link" size="sm" onClick={() => onChooseName(appendName)}>改为合入已有 ({appendName})</Button>}
+            </div>}
+
           </div>
           <div id={`${id}-config`} className="fleet-review-config fleet:border-t fleet:border-border fleet:pt-3">
             {showMoreConfig ? (

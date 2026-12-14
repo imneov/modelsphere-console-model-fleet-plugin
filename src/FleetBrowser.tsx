@@ -4,13 +4,15 @@ import { FleetList } from "./FleetList";
 import { loadSingleBackend } from "./singleBackend";
 import { useFleetList, viewDenied } from "./useFleetList";
 import { useLocation, useNavigate, useSearchParams } from "react-router";
-import { DetailLoadState } from "@modelsphere/ui";
+import { Alert, AlertDescription, DetailLoadState, LoadingBlock, PageBanner, PanelTabs, Tabs } from "@modelsphere/ui";
 import { FleetDetail } from "./FleetDetail";
+import { EmbeddedInferenceList } from "./inferences";
 
 interface FleetBrowserProps {
   api: FleetApi;
   permissionsLoading?: boolean;
   canView: boolean;
+  canViewInstances?: boolean;
   canCreate: boolean;
   canShutdown: boolean;
   canDelete?: boolean;
@@ -22,7 +24,7 @@ interface FleetBrowserProps {
   onBack?: () => void;
 }
 
-export function FleetBrowser({ api, permissionsLoading, canView, canCreate, canShutdown, canDelete, onCreate, memberServicePath, playgroundPath, selectedFleet, fleetDetailPath, onBack }: FleetBrowserProps) {
+export function FleetBrowser({ api, permissionsLoading, canView, canViewInstances = false, canCreate, canShutdown, canDelete, onCreate, memberServicePath, playgroundPath, selectedFleet, fleetDetailPath, onBack }: FleetBrowserProps) {
   const location = useLocation();
   const navigate = useNavigate();
   const [params, setParams] = useSearchParams();
@@ -67,7 +69,30 @@ export function FleetBrowser({ api, permissionsLoading, canView, canCreate, canS
       message={denied ? viewDenied : error ? "无法加载模型服务。" : "未找到该模型服务，可能已被删除。"}
       onRetry={error && !denied ? refresh : undefined} />;
   }
-  return <FleetList fleets={canView ? list?.items ?? [] : []}
+  const requestedTab = params.get("tab");
+  const tab = requestedTab === "instances" || requestedTab === "fleets"
+    ? requestedTab : canView || !canViewInstances ? "fleets" : "instances";
+  const allowed = tab === "fleets" ? canView : canViewInstances;
+  return <div className="fleet:flex fleet:h-full fleet:min-h-0 fleet:flex-col fleet:bg-surface-page">
+    <PageBanner title="模型服务" description="统一管理模型服务与底层推理实例，支持追加异构算力、独立参数调优与一键进入实验场。" />
+    <Tabs value={tab} onValueChange={(value) => setParams((prev) => {
+      const next = new URLSearchParams(prev);
+      if (value === "fleets") next.delete("tab"); else next.set("tab", "instances");
+      return next;
+    }, { replace: true, state: { ...location.state, listEntry: location.state?.listEntry ?? location.key } })} className="fleet:shrink-0 fleet:border-b fleet:border-border fleet:bg-card fleet:px-6 fleet:[&_[data-slot=panel-tabs-sticky]]:bg-card">
+      <PanelTabs shell="flush" variant="underline" items={[
+        { value: "fleets", label: "模型服务", count: canView && !error ? list?.items.length : undefined },
+        { value: "instances", label: "推理实例" },
+      ]} />
+    </Tabs>
+    <div className="fleet:min-h-0 fleet:flex-1">
+      {permissionsLoading ? <LoadingBlock /> : !allowed ? (
+        <Alert variant="destructive" className="fleet:m-4"><AlertDescription>{tab === "fleets" ? viewDenied : "当前账号没有查看推理实例的权限。"}</AlertDescription></Alert>
+      ) : tab === "instances" ? (
+        <EmbeddedInferenceList fleets={canView && !error && !accessDenied ? list?.items : undefined}
+          membershipApi={target?.swissPrefix && !accessDenied ? api : undefined}
+          onRefreshMembership={canView ? refresh : undefined} />
+      ) : <FleetList embedded fleets={canView ? list?.items ?? [] : []}
     fleetDetailPath={fleetDetailPath}
     loading={!!permissionsLoading || (canView && loading)}
     error={permissionsLoading ? "" : !canView ? viewDenied : error || backend?.error || ""}
@@ -79,5 +104,7 @@ export function FleetBrowser({ api, permissionsLoading, canView, canCreate, canS
     canDelete={!!target?.canDelete && !!canDelete && !accessDenied}
     canShutdown={!!target?.canShutdown && canShutdown && !accessDenied}
     shutdownUnavailable={target?.shutdownAvailable === false}
-    onRefresh={canView ? () => { refresh(); setReload((value) => value + 1); } : undefined} />;
+    onRefresh={canView ? () => { refresh(); setReload((value) => value + 1); } : undefined} />}
+    </div>
+  </div>;
 }

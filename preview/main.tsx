@@ -1,5 +1,7 @@
+import "./host";
 import { useState } from "react";
 import { createRoot } from "react-dom/client";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { Hexagon, Layers } from "lucide-react";
 import { Alert, AlertDescription } from "@modelsphere/ui";
 import { BrowserRouter, matchPath, useLocation, useNavigate, useSearchParams } from "react-router";
@@ -78,4 +80,5 @@ function Preview() {
   );
 }
 
-createRoot(document.getElementById("root")!).render(<BrowserRouter><Preview /></BrowserRouter>);
+const queryClient = new QueryClient();
+createRoot(document.getElementById("root")!).render(<QueryClientProvider client={queryClient}><BrowserRouter><Preview /></BrowserRouter></QueryClientProvider>);

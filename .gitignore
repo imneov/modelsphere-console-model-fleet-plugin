@@ -7,3 +7,4 @@ preview/dist/
 __pycache__/
 *.pyc
 /fleetd
+.npm-cache/

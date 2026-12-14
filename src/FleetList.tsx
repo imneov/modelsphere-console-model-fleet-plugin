@@ -50,6 +50,7 @@ import { localizeStatus } from "./statusLabels";
 import { useContext } from "react";
 
 interface FleetListProps {
+  embedded?: boolean;
   fleets: Fleet[];
   loading: boolean;
   error: string;
@@ -480,13 +481,13 @@ const columns: FleetColumn[] = [
 ];
 
 export function FleetList({
-  fleets, loading, error, canCreate, onCreate, shutdownApi, canShutdown = false, canDelete = false, shutdownUnavailable, onRefresh, memberApi, memberServicePath, playgroundPath, fleetDetailPath,
+  embedded = false, fleets, loading, error, canCreate, onCreate, shutdownApi, canShutdown = false, canDelete = false, shutdownUnavailable, onRefresh, memberApi, memberServicePath, playgroundPath, fleetDetailPath,
 }: FleetListProps) {
   const location = useLocation();
   const navigate = useNavigate();
   const locale = useContext(FleetStatusLocale);
   const afterCreate = Boolean((location.state as { afterCreate?: boolean } | null)?.afterCreate);
-  const [view, setView] = useListState("inference-fleets.list", location.key, {
+  const [view, setView] = useListState("inference-fleets.list", location.state?.listEntry ?? location.key, {
     search: "",
     statusFilters: [] as string[],
     hardwareFilter: "",
@@ -730,7 +731,7 @@ export function FleetList({
 
   return (
     <FleetHardwareProvider><div className="fleet:flex fleet:h-full fleet:min-h-0 fleet:flex-col fleet:bg-surface-page">
-      <PageBanner title="模型服务" icon={<Layers className="fleet:size-5" />} />
+      {!embedded && <PageBanner title="模型服务" icon={<Layers className="fleet:size-5" />} />}
       <div className="fleet:flex fleet:min-h-0 fleet:flex-1 fleet:flex-col fleet:overflow-hidden fleet:p-4">
         {error && fleets.length > 0 && (
           <Alert variant="warning" className="fleet:mb-3">
@@ -746,7 +747,7 @@ export function FleetList({
                   {`共 ${rows.length} 个服务`}
                 </span>
                 {viewModeSwitch}
-                {canCreate && <Button onClick={onCreate}><Plus className="fleet:size-4" />快速创建</Button>}
+                {canCreate && <Button onClick={onCreate}><Plus className="fleet:size-4" />创建模型服务</Button>}
                 {handleRefresh && (
                   <Button type="button" variant="outline" size="icon-sm" aria-label="刷新" title="刷新" onClick={handleRefresh}>
                     <RefreshCw className={`fleet:size-4 ${loading ? "fleet:animate-spin" : ""}`} aria-hidden />
@@ -771,7 +772,7 @@ export function FleetList({
                   {hasFilters ? (
                     <Button variant="outline" onClick={clearFilters}>清除筛选</Button>
                   ) : canCreate ? (
-                    <Button onClick={onCreate}><Plus className="fleet:size-4" />快速创建</Button>
+                    <Button onClick={onCreate}><Plus className="fleet:size-4" />创建模型服务</Button>
                   ) : null}
                 </Empty>
               ) : (
@@ -828,14 +829,15 @@ export function FleetList({
             filters={filterControls}
             toolbarLeft={
               <div className="fleet:flex fleet:items-center fleet:gap-2">
+                <span className="fleet:text-xs fleet:text-muted-foreground">{`共 ${rows.length} 个服务`}</span>
                 {viewModeSwitch}
-                {canCreate && <Button onClick={onCreate}><Plus className="fleet:size-4" />快速创建</Button>}
+                {canCreate && <Button onClick={onCreate}><Plus className="fleet:size-4" />创建模型服务</Button>}
               </div>
             }
             emptyTitle={hasFilters ? "未找到匹配的模型服务" : allRows.length > 0 ? "当前状态下暂无模型服务" : "暂无模型服务"}
             emptyAction={hasFilters ? (
               <Button variant="outline" onClick={clearFilters}>清除筛选</Button>
-            ) : undefined}
+            ) : canCreate ? <Button onClick={onCreate}><Plus className="fleet:size-4" />创建模型服务</Button> : undefined}
           />
         )}
       </div>

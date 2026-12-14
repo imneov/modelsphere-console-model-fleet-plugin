@@ -1,3 +1,4 @@
+import type { InferenceMemberConfigContext, InferenceModelResponse } from "./memberConfigTypes";
 import { isPdRecipe, recipeInfo, recipeUnitCards, recipeUnitNodes, resourceRange } from "./creation";
 import type { CreateInput, GpuGroup, GroupSelection, MemberPreview, PdSpec, Recipe, WizardData, WizardModel, WizardSiteData } from "./creation";
 
@@ -13,6 +14,22 @@ export interface FleetCreateRequest {
   operationId?: string;
   managedNamespaceUID?: string;
   members: FleetMemberInput[];
+}
+
+export interface NameCheckResult {
+  name: string;
+  mode: "create" | "append";
+  namespaceExists: boolean;
+  nextMemberIndex: number;
+  existingFleet?: {
+    name: string;
+    namespace: string;
+    uid: string;
+    modelName: string;
+    memberCount: number;
+    memberNames: string[];
+    releaseNames: string[];
+  };
 }
 
 export interface FleetCondition {
@@ -89,7 +106,7 @@ export interface Fleet {
     totalCapacity?: { readyReplicas?: number; maxConcurrency?: number };
     members?: { name: string; phase?: string; readyReplicas?: number; effectiveWeight?: number; maxConcurrency?: number; path?: string; tier?: number }[];
   };
-  creation?: { operationId?: string; managedNamespaceUID?: string; request: Omit<FleetCreateRequest, "operationId" | "managedNamespaceUID"> };
+  creation?: { operationId?: string; managedNamespaceUID?: string; request: Omit<FleetCreateRequest, "operationId" | "managedNamespaceUID">; appends?: { operationId: string; members: FleetMemberInput[] }[] };
   shutdown?: FleetShutdownOperation;
   deletion?: FleetDeletionOperation;
   startupAvailable?: boolean;
@@ -340,8 +357,8 @@ export interface FleetApi {
   forTarget(target: FleetTarget): FleetApi;
   listFleets(signal?: AbortSignal): Promise<FleetListResponse>;
   getFleet(namespace: string, name: string): Promise<Fleet | null>;
-  validateName(name: string, signal?: AbortSignal): Promise<void>;
-  prepareNamespace(name: string, operationId: string, signal?: AbortSignal): Promise<string | undefined>;
+  validateName(name: string, signal?: AbortSignal): Promise<NameCheckResult>;
+  prepareNamespace(name: string, operationId: string, signal?: AbortSignal, options?: { appendToFleet?: boolean }): Promise<string | undefined>;
   cleanupFailedCreation?(name: string, operationId: string, members: FleetMemberInput[], signal?: AbortSignal): Promise<FailedCreationCleanupResult>;
   loadRecoveryContext(signal?: AbortSignal): Promise<Pick<WizardData, "targetId" | "clusterName" | "fleetNamespace" | "allowDeploy">>;
   loadWizard(signal?: AbortSignal): Promise<WizardSiteData>;
@@ -350,10 +367,13 @@ export interface FleetApi {
   defaultWeightPath(catalog: string, model: string, variant: string, version?: string, signal?: AbortSignal): Promise<string | undefined>;
   recipeHistory(catalog: string, model: string, variant: string, signal?: AbortSignal): Promise<SwissRecipeHistory>;
   recipeVersion(catalog: string, model: string, variant: string, version?: string, signal?: AbortSignal): Promise<Recipe>;
+  loadDraftConfigContext?(catalog: string, model: string, recipeId: string, version?: string, signal?: AbortSignal): Promise<InferenceMemberConfigContext>;
+  memberConfigContext?(member: MemberPreview, signal?: AbortSignal): Promise<InferenceMemberConfigContext>;
+  rawRecipeVersion?(catalog: string, model: string, variant: string, version?: string, signal?: AbortSignal): Promise<InferenceModelResponse>;
   memberRecipe(source: SwissPlan["source"], signal?: AbortSignal): Promise<MemberRecipe>;
   previewMember(input: CreateInput, selection: GroupSelection, group: GpuGroup, recipe: Recipe, memberId: string, release: string, routeOverrides?: WizardData["routeOverrides"]): Promise<MemberPreview>;
-  compose(request: SwissPlanRequest | SwissUpgradeRequest): Promise<SwissPlan>;
-  diff(planHash: string): Promise<SwissDiff>;
+  compose(request: SwissPlanRequest | SwissUpgradeRequest, signal?: AbortSignal): Promise<SwissPlan>;
+  diff(planHash: string, signal?: AbortSignal): Promise<SwissDiff>;
   install(member: MemberWrite & { applyWith: ApplyWith }, note: string): Promise<SwissApplyResult>;
   apply(member: MemberWrite, note: string, expectRevision: number, applyWith: ApplyWith): Promise<SwissApplyResult>;
   listDeployments(page: number, signal?: AbortSignal): Promise<SwissDeployments>;
@@ -365,6 +385,7 @@ export interface FleetApi {
   releaseRevisions(member: ReleaseReference): Promise<SwissRevisions>;
   revisionPlan(member: ReleaseReference, revision: number): Promise<SwissPlan | null>;
   createFleet(request: FleetCreateRequest): Promise<Fleet>;
+  appendFleetMembers(namespace: string, name: string, request: { modelName: string; operationId: string; members: FleetMemberInput[] }): Promise<Fleet>;
   getFleetShutdown(fleet: Pick<Fleet["metadata"], "name" | "namespace" | "uid">, signal?: AbortSignal): Promise<FleetShutdownOperation | null>;
   startFleetShutdown(fleet: Fleet["metadata"]): Promise<FleetShutdownOperation>;
   getFleetStartup(fleet: Pick<Fleet["metadata"], "name" | "namespace" | "uid">, signal?: AbortSignal): Promise<FleetStartupOperation | null>;
@@ -388,7 +409,21 @@ export class ApiError extends Error {
 
 export function formatApiError(error: unknown, fallback: string): string {
   let message = error instanceof Error && error.message.trim() ? error.message : fallback;
+  if (message.includes("service namespace already exists")) {
+    message = "该名称的命名空间已被其他创建操作占用，请更换名称。";
+  }
   if (error instanceof ApiError) {
+    const translations: Record<string, string> = {
+      FleetDeleting: "该模型服务正在删除，暂不能添加资源。",
+      FleetMemberLimitReached: "该模型服务成员已达上限（32 个），无法继续添加。",
+      MemberAlreadyExists: "成员已存在于该模型服务中，请刷新后重试。",
+      FleetChanged: "模型服务在添加期间发生变化，请重试。",
+      OperationConflict: "本次添加操作记录与现有记录不一致，请重新开始。",
+      NamespaceTerminating: "同名命名空间正在删除，请稍后重试或更换名称。",
+      NamespaceUnmanaged: "同名命名空间已存在，但不受模型服务插件管理（可能是之前删除后保留的），请更换名称或联系管理员清理。",
+      NamespaceConflict: "该名称的命名空间已被其他创建操作占用，请更换名称。",
+    };
+    if (error.code && translations[error.code]) message = translations[error.code];
     if (error.status === 401) message = "Console 登录会话已过期。请重新登录后继续。";
     if (error.member && !message.includes(error.member)) message = `成员 ${error.member} · ${message}`;
   }
@@ -408,7 +443,7 @@ interface SwissProfile {
     name?: string;
     namespace?: string;
     route?: { gateway?: string; nginxConfigMap?: string; nginxService?: string; monitorConfigMap?: string };
-    nodes?: { gpus?: { vendor: string; resource: string }[] };
+    nodes?: { gpus?: { vendor: string; resource: string; labelKey?: string; products?: { product: string; values?: string[] }[] }[] };
   };
   error?: string;
 }
@@ -558,7 +593,9 @@ function isFleetStatus(value: unknown) {
 function isFleetCreation(value: unknown) {
   return isRecord(value) && optionalFields(value, ["operationId", "managedNamespaceUID"], isText)
     && isRecord(value.request) && isText(value.request.name) && isText(value.request.modelName)
-    && Array.isArray(value.request.members) && value.request.members.every(isFleetMemberInput);
+    && Array.isArray(value.request.members) && value.request.members.every(isFleetMemberInput)
+    && optionalFields(value, ["appends"], (appends) => Array.isArray(appends) && appends.every((append) =>
+      isRecord(append) && isText(append.operationId) && Array.isArray(append.members) && append.members.every(isFleetMemberInput)));
 }
 
 function isShutdownWorkload(value: unknown) {
@@ -739,7 +776,9 @@ function gpuGroups(nodes: SwissNode[], specs: NonNullable<SwissProfile["profile"
     const id = `${vendor}:${resource}:${node.GPUProduct}`;
     let group = groups.get(id);
     if (!group) {
-      group = { id, vendor, resource, product: node.GPUProduct, totalCards: 0, freeCards: 0, cardsByNode: [], freeByNode: [] };
+      const spec = specs?.gpus?.find((item) => item.resource === resource);
+      const aliases = spec?.products?.find((item) => item.product === node.GPUProduct)?.values;
+      group = { id, vendor, resource, product: node.GPUProduct, ...(spec?.labelKey && { labelKey: spec.labelKey }), ...(aliases?.length && { productValues: aliases }), totalCards: 0, freeCards: 0, cardsByNode: [], freeByNode: [] };
       groups.set(id, group);
     }
     group.totalCards += node.GPUs;
@@ -826,7 +865,7 @@ export function validateMemberPlan(
   const matches = isPdPlan
     ? fixed && scaler?.enabled === false
     : fixed
-      ? scaler?.enabled === false && values.replicaCount === member.minReplicas
+      ? scaler?.enabled === false && (isRecord(values.lws) && values.lws.enabled === true ? values.lws.replicas : values.replicaCount) === member.minReplicas
       : scaler?.enabled === true && scaler.minReplicas === member.minReplicas && scaler.maxReplicas === member.maxReplicas;
   if (!matches) throw new Error(`${request.release} 的部署计划与所选推理实例数范围不一致。`);
 }
@@ -958,12 +997,12 @@ export function createApi(transport: Transport, target: FleetTarget = legacyTarg
     return detail;
   }
 
-  async function compose(planRequest: SwissPlanRequest | SwissUpgradeRequest) {
-    return planObject(await request(`${deployPrefix}/plans`, { body: planRequest }));
+  async function compose(planRequest: SwissPlanRequest | SwissUpgradeRequest, signal?: AbortSignal) {
+    return planObject(await request(`${deployPrefix}/plans`, { body: planRequest, signal }));
   }
 
-  async function diff(planHash: string) {
-    const result = await request(`${deployPrefix}/diff`, { body: { planHash } });
+  async function diff(planHash: string, signal?: AbortSignal) {
+    const result = await request(`${deployPrefix}/diff`, { body: { planHash }, signal });
     return swissObject<SwissDiff>(result, "Diff", (data) => data.planHash === planHash
       && isBoolean(data.changed) && isString(data.output) && isCount(data.revision) && isBoolean(data.exists));
   }
@@ -1109,6 +1148,27 @@ export function createApi(transport: Transport, target: FleetTarget = legacyTarg
     async recipeVersion(catalog, model, variant, version, signal) {
       return recipeRow((await recipeDetail(catalog, model, variant, version, signal)).variant);
     },
+    async loadDraftConfigContext(catalog, modelName, recipeId, version, signal) {
+      const [site, profile, inventory, model, routeOptions] = await Promise.all([
+        cluster(signal), siteProfile(signal),
+        request<{ nodes: InferenceMemberConfigContext["nodes"] }>(`${deployPrefix}/nodes`, { signal }),
+        recipeDetail(catalog, modelName, recipeId, version, signal),
+        request<InferenceMemberConfigContext["routeOptions"]>(`${deployPrefix}/route-options`, { signal }).catch((error: unknown) => { signal?.throwIfAborted(); return null; }),
+      ]);
+      return {
+        cluster: site as InferenceMemberConfigContext["cluster"],
+        profile: profile as InferenceMemberConfigContext["profile"], nodes: inventory.nodes,
+        model: model as InferenceModelResponse, routeOptions,
+        defaultLocalPath: model.localPath,
+        siteInputs: (profile as InferenceMemberConfigContext["profile"])?.inputs,
+      };
+    },
+    async memberConfigContext(member, signal) {
+      return this.loadDraftConfigContext!(member.planRequest.catalog || "", member.planRequest.model, member.variant, member.version, signal);
+    },
+    async rawRecipeVersion(catalog, model, variant, version, signal) {
+      return await recipeDetail(catalog, model, variant, version, signal) as InferenceModelResponse;
+    },
     async memberRecipe(source, signal) {
       const catalog = source.catalogName || source.catalog || "";
       const detail = await recipeDetail(catalog, source.model, source.variant, source.version, signal);
@@ -1178,6 +1238,8 @@ export function createApi(transport: Transport, target: FleetTarget = legacyTarg
         && llmservice?.served && llmservice.available && llmservice.newInstalls === "llmsvc" ? "llmsvc" : "helm";
       return {
         id: memberId,
+        groupId: group.id,
+        selection: { ...selection },
         release: plan.release.name,
         namespace: plan.release.namespace,
         planRequest,
@@ -1266,10 +1328,21 @@ export function createApi(transport: Transport, target: FleetTarget = legacyTarg
     async validateName(name, signal) {
       const result = await request(scopedFleetPath(`${fleetOAPIPrefix}/model-fleet-name-checks`), { body: { name }, signal, expected: 200 });
       if (!isRecord(result) || result.name !== name) throw new ApiError("Console 返回的服务名称与校验请求不一致。", 200);
+      const { mode = "create", namespaceExists = false, nextMemberIndex = 1, existingFleet } = result;
+      if ((mode !== "create" && mode !== "append") || !isBoolean(namespaceExists) || !isCount(nextMemberIndex) || nextMemberIndex < 1
+          || (existingFleet !== undefined && (!isRecord(existingFleet)
+            || !["name", "namespace", "uid", "modelName"].every((field) => isText(existingFleet[field]))
+            || !isCount(existingFleet.memberCount)
+            || !Array.isArray(existingFleet.memberNames) || !existingFleet.memberNames.every(isText)
+            || !Array.isArray(existingFleet.releaseNames) || !existingFleet.releaseNames.every(isText)))
+          || (mode === "append" && existingFleet === undefined)) {
+        throw new ApiError("Console 返回的服务名称校验结果格式无效。", 200);
+      }
+      return { name, mode, namespaceExists, nextMemberIndex, ...(existingFleet !== undefined && { existingFleet }) } as NameCheckResult;
     },
-    async prepareNamespace(name, operationId, signal) {
-      const result = await request(scopedFleetPath(`${fleetOAPIPrefix}/model-fleet-namespace-preparations`), { body: { name, operationId }, signal, expected: 200 });
-      if (!isRecord(result) || result.namespace !== name || !optionalFields(result, ["managedNamespaceUID"], isText)) {
+    async prepareNamespace(name, operationId, signal, options) {
+      const result = await request(scopedFleetPath(`${fleetOAPIPrefix}/model-fleet-namespace-preparations`), { body: { name, operationId, ...(options?.appendToFleet === true && { appendToFleet: true }) }, signal, expected: 200 });
+      if (!isRecord(result) || result.namespace !== name || !optionalFields(result, ["managedNamespaceUID"], isText) || !optionalFields(result, ["reused"], isBoolean)) {
         throw new ApiError("Console 返回的成员命名空间与创建请求不一致。", 200);
       }
       return result.managedNamespaceUID as string | undefined;
@@ -1299,6 +1372,14 @@ export function createApi(transport: Transport, target: FleetTarget = legacyTarg
       };
       const result = fleetObject(await request(scopedFleetPath(fleetCollection), { body, expected: 201 }), 201);
       if (result.metadata.name !== body.name) throw new ApiError("Console 返回的 Fleet 与创建请求不一致。", 201);
+      return result;
+    },
+    async appendFleetMembers(namespace, name, { modelName, operationId, members }) {
+      const result = fleetObject(await request(scopedFleetPath(`${fleetPath(namespace, name)}/members`), {
+        body: { modelName, operationId, members: members.map(({ name, namespace, release }) => ({ name, namespace, release })) },
+        expected: 200,
+      }), 200);
+      if (result.metadata.name !== name || result.metadata.namespace !== namespace) throw new ApiError("Console 返回的 Fleet 与添加请求不一致。", 200);
       return result;
     },
     async getFleetDeletion({ name, namespace, uid }, signal) {

@@ -1,4 +1,8 @@
 .git/
+.git
+.npm-cache/
+frontend/metafile-*.json
+frontend/*.map
 .gitignore
 .dockerignore
 .helmignore
@@ -18,4 +22,4 @@ package.json
 package-lock.json
 tsconfig.json
 tsup.config.ts
-frontend/candidates.json
+vitest.config.ts
