@@ -45,10 +45,10 @@ func cleanupTestServer(t *testing.T, swissHandler http.HandlerFunc, objects ...r
 		Backends: []config.Backend{{Name: "swiss", Prefix: "/api/deploy", URL: upstream.URL + "/api"}},
 	})
 	listKinds := map[schema.GroupVersionResource]string{
-		cluster.ModelFleetsGVR:                         "ModelFleetList",
-		shutdownPodsGVR:                                "PodList",
-		{Version: "v1", Resource: "configmaps"}:        "ConfigMapList",
-		{Version: "v1", Resource: "serviceaccounts"}:   "ServiceAccountList",
+		cluster.ModelFleetsGVR:                       "ModelFleetList",
+		shutdownPodsGVR:                              "PodList",
+		{Version: "v1", Resource: "configmaps"}:      "ConfigMapList",
+		{Version: "v1", Resource: "serviceaccounts"}: "ServiceAccountList",
 	}
 	dyn := dynamicfake.NewSimpleDynamicClientWithCustomListKinds(runtime.NewScheme(), listKinds, objects...)
 	typed := kfake.NewClientset()

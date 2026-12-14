@@ -622,3 +622,33 @@ func TestInferenceFleetConcurrentCreateConflictsAtomically(t *testing.T) {
 		t.Fatalf("create race: successes=%d conflicts=%d objects=%v error=%v", successes, conflicts, objects, err)
 	}
 }
+
+func TestInferenceFleetCreateReusedNamespaceDoesNotCaptureOwnership(t *testing.T) {
+	srv, dyn := fleetCreateTestServer(t, nil)
+	ns := nsTestObject("Namespace", "qwen-dual")
+	ns.SetUID("external")
+	ns.SetAnnotations(map[string]string{"keep": "value"})
+	if _, err := dyn.Resource(fleetNamespacesGVR).Create(t.Context(), ns, metav1.CreateOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	dyn.ClearActions()
+	request := strings.Replace(fleetTestRequest(), `"modelName":`, `"managedNamespaceUID":"","modelName":`, 1)
+	res := do(srv.Handler(), "POST", "/api/inference-fleets", "admin", request)
+	if res.Code != http.StatusCreated {
+		t.Fatalf("reused namespace create: %d %s", res.Code, res.Body)
+	}
+	var result struct {
+		Creation fleetCreation `json:"creation"`
+	}
+	if err := json.Unmarshal(res.Body.Bytes(), &result); err != nil {
+		t.Fatal(err)
+	}
+	if result.Creation.ManagedNamespaceUID != "" || result.Creation.NamespaceClaim != "" {
+		t.Fatalf("reused namespace claimed: %+v", result.Creation)
+	}
+	for _, action := range dyn.Actions() {
+		if action.GetResource().Resource == "namespaces" {
+			t.Fatal("reused namespace was read or claimed by creation")
+		}
+	}
+}

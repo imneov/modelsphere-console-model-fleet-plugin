@@ -44,11 +44,17 @@ type fleetCreateRequest struct {
 	ManagedNamespaceUID string  `json:"managedNamespaceUID,omitempty"`
 }
 
+type fleetAppendRecord struct {
+	OperationID string             `json:"operationId"`
+	Members     []fleetMemberInput `json:"members"`
+}
+
 type fleetCreation struct {
-	ManagedNamespaceUID string       `json:"managedNamespaceUID,omitempty"`
-	NamespaceClaim      string       `json:"namespaceClaim,omitempty"`
-	OperationID         string       `json:"operationId,omitempty"`
-	Request             fleetRequest `json:"request"`
+	Appends             []fleetAppendRecord `json:"appends,omitempty"`
+	ManagedNamespaceUID string              `json:"managedNamespaceUID,omitempty"`
+	NamespaceClaim      string              `json:"namespaceClaim,omitempty"`
+	OperationID         string              `json:"operationId,omitempty"`
+	Request             fleetRequest        `json:"request"`
 }
 
 type fleetError struct {
@@ -106,6 +112,7 @@ func (s *Server) mountInferenceFleets(mux *http.ServeMux) {
 		"/api/inference-fleets/{namespace}/{name}",
 	} {
 		mux.HandleFunc("GET "+path, s.handleGetInferenceFleet)
+		mux.HandleFunc("POST "+path+"/members", s.handleAppendInferenceFleetMembers)
 		mux.HandleFunc("PATCH "+path+"/withdraw", s.handleWithdrawInferenceFleet)
 		mux.HandleFunc("GET "+path+"/shutdown", s.handleFleetShutdown)
 		mux.HandleFunc("PATCH "+path+"/shutdown", s.handleStartFleetShutdown)

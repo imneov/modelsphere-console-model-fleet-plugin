@@ -14,6 +14,7 @@ import (
 	"github.com/modelsphere/console-inference-fleets/internal/config"
 	"helm.sh/helm/v3/pkg/release"
 	"helm.sh/helm/v3/pkg/storage/driver"
+	authv1 "k8s.io/api/authorization/v1"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -359,13 +360,24 @@ func TestFleetDeletionCleansUpOnlyTheRecordedCARTLease(t *testing.T) {
 			}
 			f.step(t, deletionFleet)
 			f.step(t, shutdownCompleted)
-			want := http.StatusConflict
-			if scenario == "removed" {
-				want = http.StatusOK
-			}
+			// Retained namespaces with released ownership need member grants before reuse.
+			f.typed.PrependReactor("create", "selfsubjectaccessreviews", func(k8stesting.Action) (bool, runtime.Object, error) {
+				return true, &authv1.SelfSubjectAccessReview{Status: authv1.SubjectAccessReviewStatus{Allowed: false}}, nil
+			})
 			response := do(f.handler, "POST", "/api/inference-fleets/validate-name", f.token, `{"name":"qwen-dual"}`)
-			if response.Code != want {
-				t.Fatalf("same-name validation returned %d, want %d: %s", response.Code, want, response.Body)
+			if scenario != "removed" {
+				fleetTestError(t, response, http.StatusConflict, "NamespaceUnmanaged")
+				return
+			}
+			if response.Code != http.StatusOK {
+				t.Fatalf("same-name validation returned %d, want 200: %s", response.Code, response.Body)
+			}
+			var check struct {
+				Mode            string `json:"mode"`
+				NamespaceExists bool   `json:"namespaceExists"`
+			}
+			if err := json.Unmarshal(response.Body.Bytes(), &check); err != nil || check.Mode != "create" || check.NamespaceExists != (scenario != "removed") {
+				t.Fatalf("same-name validation = %+v, %v", check, err)
 			}
 			if scenario == "removed" {
 				f.dyn.PrependReactor("create", "namespaces", func(action k8stesting.Action) (bool, runtime.Object, error) {
@@ -373,7 +385,7 @@ func TestFleetDeletionCleansUpOnlyTheRecordedCARTLease(t *testing.T) {
 					obj.SetUID("uid-recreated-namespace")
 					return false, nil, nil
 				})
-				ns, err := prepareFleetNamespace(t.Context(), f.s.kube, namespace, "next-creation", nil)
+				ns, _, err := prepareFleetNamespace(t.Context(), f.s.kube, namespace, "next-creation", nil, false, "")
 				if err != nil || ns.ManagedNamespaceUID != "uid-recreated-namespace" {
 					t.Fatalf("could not allocate a new same-name Namespace: %+v, %v", ns, err)
 				}

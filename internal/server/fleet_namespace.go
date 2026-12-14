@@ -30,11 +30,13 @@ const managedByLabel = "app.kubernetes.io/managed-by"
 var fleetNamespacesGVR = schema.GroupVersionResource{Version: "v1", Resource: "namespaces"}
 
 type fleetNamespacePreparation struct {
-	Name        string `json:"name"`
-	OperationID string `json:"operationId"`
+	Name          string `json:"name"`
+	OperationID   string `json:"operationId"`
+	AppendToFleet bool   `json:"appendToFleet,omitempty"`
 }
 
 type fleetNamespaceResult struct {
+	Reused              bool   `json:"reused,omitempty"`
 	Namespace           string `json:"namespace"`
 	ManagedNamespaceUID string `json:"managedNamespaceUID,omitempty"`
 }
@@ -87,143 +89,111 @@ func (s *Server) handlePrepareFleetNamespace(w http.ResponseWriter, r *http.Requ
 		writeFleetError(w, fleetClusterError(err))
 		return
 	}
-	for _, fleet := range fleets {
+
+	var matched *unstructured.Unstructured
+	for i := range fleets {
+		fleet := &fleets[i]
 		model, _, _ := unstructured.NestedString(fleet.Object, "spec", "modelName")
-		if fleet.GetName() == input.Name || model == input.Name {
+		if fleet.GetName() == input.Name {
+			matched = fleet
+		} else if model == input.Name {
 			writeFleetError(w, fleetFailure(http.StatusConflict, "FleetAlreadyExists", "inference fleet already exists"))
 			return
 		}
 	}
-	result, err := prepareFleetNamespace(ctx, kube, input.Name, fleetNamespaceClaim(scope, identityFrom(ctx).Name, input.Name, input.OperationID), scope.config.MemberAccess)
+	existingFleetClaim := ""
+	if matched != nil {
+		if !input.AppendToFleet {
+			writeFleetError(w, fleetFailure(http.StatusConflict, "FleetAlreadyExists", "inference fleet already exists"))
+			return
+		}
+		if err := s.fleetAppendAvailable(ctx, scope, matched); err != nil {
+			writeFleetError(w, err)
+			return
+		}
+		if record := fleetCreationRecord(matched); record != nil {
+			existingFleetClaim = record.NamespaceClaim
+		}
+	} else if input.AppendToFleet {
+		writeFleetError(w, fleetFailure(http.StatusNotFound, "FleetNotFound", "inference fleet not found"))
+		return
+	}
+	result, created, err := prepareFleetNamespace(ctx, kube, input.Name, fleetNamespaceClaim(scope, identityFrom(ctx).Name, input.Name, input.OperationID), scope.config.MemberAccess, input.AppendToFleet, existingFleetClaim)
 	if err != nil {
 		writeFleetError(w, err)
 		return
 	}
-	if err := waitFleetMemberAccess(ctx, kube, input.Name, scope.config.MemberAccess); err != nil {
-		writeFleetError(w, err)
-		return
+	if created {
+		if err := waitFleetMemberAccess(ctx, kube, input.Name, scope.config.MemberAccess); err != nil {
+			writeFleetError(w, err)
+			return
+		}
 	}
 	w.Header().Set("Cache-Control", "no-store")
 	writeJSON(w, http.StatusOK, result)
 }
 
-func prepareFleetNamespace(ctx context.Context, kube *cluster.Kube, name, claim string, access *config.MemberAccess) (fleetNamespaceResult, error) {
+func prepareFleetNamespace(ctx context.Context, kube *cluster.Kube, name, claim string, access *config.MemberAccess, appendToFleet bool, existingFleetClaim string) (fleetNamespaceResult, bool, error) {
 	result := fleetNamespaceResult{Namespace: name}
 	nsClient := kube.Dynamic().Resource(fleetNamespacesGVR)
 	obj, err := nsClient.Get(ctx, name, metav1.GetOptions{})
+	created := false
 	if apierrors.IsNotFound(err) {
 		annotations := map[string]any{namespaceClaimAnnotation: claim}
 		if access != nil && access.Automatic {
 			annotations[memberaccess.OwnerAnnotation] = access.Owner()
 		}
-		obj, err = nsClient.Create(ctx, &unstructured.Unstructured{Object: map[string]any{
-			"apiVersion": "v1", "kind": "Namespace", "metadata": map[string]any{
-				"name": name, "labels": map[string]any{managedByLabel: namespaceManager}, "annotations": annotations,
-			},
-		}}, metav1.CreateOptions{FieldManager: namespaceManager})
+		obj, err = nsClient.Create(ctx, &unstructured.Unstructured{Object: map[string]any{"apiVersion": "v1", "kind": "Namespace", "metadata": map[string]any{"name": name, "labels": map[string]any{managedByLabel: namespaceManager}, "annotations": annotations}}}, metav1.CreateOptions{FieldManager: namespaceManager})
+		created = err == nil
 		if apierrors.IsAlreadyExists(err) {
 			obj, err = nsClient.Get(ctx, name, metav1.GetOptions{})
 		}
 	}
 	if err != nil {
-		return result, fleetNamespaceAPIError(err)
+		return result, false, fleetNamespaceAPIError(err)
 	}
 	if obj.GetDeletionTimestamp() != nil {
-		return result, fleetFailure(http.StatusConflict, "NamespaceTerminating", "service namespace is terminating")
+		return result, false, fleetFailure(http.StatusConflict, "NamespaceTerminating", "service namespace is terminating")
 	}
-	marked, hasClaim := obj.GetAnnotations()[namespaceClaimAnnotation]
-	if !hasClaim && obj.GetLabels()[managedByLabel] != namespaceManager {
-		return result, fleetFailure(http.StatusConflict, "NamespaceConflict", "service namespace already exists")
+	marked := obj.GetAnnotations()[namespaceClaimAnnotation]
+	managed := obj.GetLabels()[managedByLabel] == namespaceManager
+	if created {
+		if !appendToFleet {
+			result.ManagedNamespaceUID = string(obj.GetUID())
+		} else {
+			result.Reused = true
+		}
+		return result, true, nil
 	}
-	if marked != claim || obj.GetLabels()[managedByLabel] != namespaceManager || obj.GetUID() == "" {
-		return result, fleetFailure(http.StatusConflict, "NamespaceConflict", "service namespace is reserved by another creation operation")
+	if !appendToFleet && marked == claim && managed && obj.GetUID() != "" {
+		if access != nil && access.Automatic {
+			if owner := obj.GetAnnotations()[memberaccess.OwnerAnnotation]; owner != "" && owner != access.Owner() {
+				return result, false, fleetFailure(http.StatusConflict, "NamespaceConflict", "service namespace belongs to a different plugin installation")
+			}
+		}
+		result.ManagedNamespaceUID = string(obj.GetUID())
+		return result, false, nil
 	}
-	if access != nil && access.Automatic && obj.GetAnnotations()[memberaccess.OwnerAnnotation] != access.Owner() {
-		return result, fleetFailure(http.StatusConflict, "NamespaceConflict", "service namespace belongs to a different plugin installation")
+	if appendToFleet && (marked == "" || marked == existingFleetClaim) || !appendToFleet && marked == "" && !managed {
+		ready, err := fleetMemberAccessReady(ctx, kube, name, access, memberAccessOperate)
+		if err != nil {
+			return result, false, err
+		}
+		if !ready {
+			return result, false, fleetFailure(http.StatusConflict, "NamespaceUnmanaged", "service namespace exists but is not managed by the inference fleet plugin")
+		}
+		result.Reused = true
+		return result, false, nil
 	}
-	result.ManagedNamespaceUID = string(obj.GetUID())
-	return result, nil
+	return result, false, fleetFailure(http.StatusConflict, "NamespaceConflict", "service namespace is reserved by another creation operation")
 }
 
 func waitFleetMemberAccess(ctx context.Context, kube *cluster.Kube, namespace string, access *config.MemberAccess) error {
-	if kube.Typed() == nil {
-		return fleetFailure(http.StatusBadGateway, "NamespaceAuthorizationPending", "member namespace authorization is unavailable")
-	}
-	checks := []authv1.ResourceAttributes{{Namespace: namespace, Group: "routing.modelsphere.dev", Resource: "modelroutes", Verb: "get"}, {Namespace: namespace, Group: "apps", Resource: "deployments", Verb: "list"}, {Namespace: namespace, Group: "", Resource: "pods", Verb: "list"}}
-	if access != nil {
-		if access.ListAllNamespaceResources {
-			checks = append(checks, authv1.ResourceAttributes{Namespace: namespace, Group: "*", Resource: "*", Verb: "list"})
-		}
-		for _, rule := range access.Rules {
-			for _, group := range rule.APIGroups {
-				for _, resource := range rule.Resources {
-					for _, verb := range rule.Verbs {
-						if access.ListAllNamespaceResources && verb == "list" {
-							continue
-						}
-						checks = append(checks, authv1.ResourceAttributes{Namespace: namespace, Group: group, Resource: resource, Verb: verb})
-					}
-				}
-			}
-		}
-		for _, verb := range access.NamespaceVerbs {
-			checks = append(checks, authv1.ResourceAttributes{Resource: "namespaces", Name: namespace, Verb: verb})
-		}
-	}
-	// Check independent permissions concurrently so large CRD catalogs do not
-	// consume the request deadline one network round trip at a time.
 	for {
-		pending := checks
-		rules, err := kube.Typed().AuthorizationV1().SelfSubjectRulesReviews().Create(ctx, &authv1.SelfSubjectRulesReview{Spec: authv1.SelfSubjectRulesReviewSpec{Namespace: namespace}}, metav1.CreateOptions{})
-		if err == nil && !rules.Status.Incomplete && len(rules.Status.ResourceRules) != 0 {
-			pending = nil
-			complete := true
-			for _, attributes := range checks {
-				if attributes.Namespace == "" {
-					// Cluster-scoped namespace operations still require an exact review.
-					pending = append(pending, attributes)
-				} else if !memberRuleAllows(rules.Status.ResourceRules, attributes) {
-					complete = false
-				}
-			}
-			if !complete {
-				select {
-				case <-ctx.Done():
-					return fleetFailure(http.StatusBadGateway, "NamespaceAuthorizationPending", "member namespace authorization is pending; retry preparation")
-				case <-time.After(time.Second):
-					continue
-				}
-			}
+		ready, err := fleetMemberAccessReady(ctx, kube, namespace, access, memberAccessCleanup)
+		if err != nil {
+			return err
 		}
-		type reviewResult struct {
-			allowed bool
-			err     error
-		}
-		results := make([]reviewResult, len(pending))
-		jobs := make(chan int, len(pending))
-		for i := range pending {
-			jobs <- i
-		}
-		close(jobs)
-		var workers sync.WaitGroup
-		for range min(8, len(pending)) {
-			workers.Go(func() {
-				for i := range jobs {
-					review, err := kube.Typed().AuthorizationV1().SelfSubjectAccessReviews().Create(ctx, &authv1.SelfSubjectAccessReview{Spec: authv1.SelfSubjectAccessReviewSpec{ResourceAttributes: &pending[i]}}, metav1.CreateOptions{})
-					results[i].err = err
-					results[i].allowed = err == nil && review.Status.Allowed
-				}
-			})
-		}
-		workers.Wait()
-		ready := true
-		for _, result := range results {
-			if result.err != nil {
-				return fleetFailure(http.StatusBadGateway, "NamespaceAuthorizationPending", "could not verify member namespace authorization; retry preparation")
-			}
-			ready = ready && result.allowed
-		}
-
 		if ready {
 			return nil
 		}
@@ -233,6 +203,93 @@ func waitFleetMemberAccess(ctx context.Context, kube *cluster.Kube, namespace st
 		case <-time.After(time.Second):
 		}
 	}
+}
+
+type memberAccessMode int
+
+const (
+	memberAccessOperate memberAccessMode = iota
+	memberAccessCleanup
+)
+
+// Check member permissions once. Only namespaces created by this installation
+// require the additional cleanup grants.
+func fleetMemberAccessReady(ctx context.Context, kube *cluster.Kube, namespace string, access *config.MemberAccess, mode memberAccessMode) (bool, error) {
+	if kube.Typed() == nil {
+		return false, fleetFailure(http.StatusBadGateway, "NamespaceAuthorizationPending", "member namespace authorization is unavailable")
+	}
+	checks := []authv1.ResourceAttributes{{Namespace: namespace, Group: "routing.modelsphere.dev", Resource: "modelroutes", Verb: "get"}, {Namespace: namespace, Group: "apps", Resource: "deployments", Verb: "list"}, {Namespace: namespace, Group: "", Resource: "pods", Verb: "list"}}
+	if access != nil {
+		if mode == memberAccessCleanup && access.ListAllNamespaceResources {
+			checks = append(checks, authv1.ResourceAttributes{Namespace: namespace, Group: "*", Resource: "*", Verb: "list"})
+		}
+		for _, rule := range access.Rules {
+			for _, group := range rule.APIGroups {
+				for _, resource := range rule.Resources {
+					for _, verb := range rule.Verbs {
+						if mode == memberAccessCleanup && access.ListAllNamespaceResources && verb == "list" {
+							continue
+						}
+						checks = append(checks, authv1.ResourceAttributes{Namespace: namespace, Group: group, Resource: resource, Verb: verb})
+					}
+				}
+			}
+		}
+		if mode == memberAccessCleanup {
+			for _, verb := range access.NamespaceVerbs {
+				checks = append(checks, authv1.ResourceAttributes{Resource: "namespaces", Name: namespace, Verb: verb})
+			}
+		}
+	}
+	// Check independent permissions concurrently so large CRD catalogs do not
+	// consume the request deadline one network round trip at a time.
+	pending := checks
+	rules, err := kube.Typed().AuthorizationV1().SelfSubjectRulesReviews().Create(ctx, &authv1.SelfSubjectRulesReview{Spec: authv1.SelfSubjectRulesReviewSpec{Namespace: namespace}}, metav1.CreateOptions{})
+	if err == nil && !rules.Status.Incomplete && len(rules.Status.ResourceRules) != 0 {
+		pending = nil
+		complete := true
+		for _, attributes := range checks {
+			if attributes.Namespace == "" {
+				// Cluster-scoped namespace operations still require an exact review.
+				pending = append(pending, attributes)
+			} else if !memberRuleAllows(rules.Status.ResourceRules, attributes) {
+				complete = false
+			}
+		}
+		if !complete {
+			return false, nil
+		}
+	}
+	type reviewResult struct {
+		allowed bool
+		err     error
+	}
+	results := make([]reviewResult, len(pending))
+	jobs := make(chan int, len(pending))
+	for i := range pending {
+		jobs <- i
+	}
+	close(jobs)
+	var workers sync.WaitGroup
+	for range min(8, len(pending)) {
+		workers.Go(func() {
+			for i := range jobs {
+				review, err := kube.Typed().AuthorizationV1().SelfSubjectAccessReviews().Create(ctx, &authv1.SelfSubjectAccessReview{Spec: authv1.SelfSubjectAccessReviewSpec{ResourceAttributes: &pending[i]}}, metav1.CreateOptions{})
+				results[i].err = err
+				results[i].allowed = err == nil && review.Status.Allowed
+			}
+		})
+	}
+	workers.Wait()
+	ready := true
+	for _, result := range results {
+		if result.err != nil {
+			return false, fleetFailure(http.StatusBadGateway, "NamespaceAuthorizationPending", "could not verify member namespace authorization; retry preparation")
+		}
+		ready = ready && result.allowed
+	}
+
+	return ready, nil
 }
 
 // A wildcard request requires a matching wildcard rule. An unnamed request
