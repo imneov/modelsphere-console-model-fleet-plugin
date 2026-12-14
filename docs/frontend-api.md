@@ -37,6 +37,23 @@ OAPI 集合使用无尾斜杠的资源路径。原 Fleet API 路径继续兼容�
 
 `GET /oapis/inference-fleets.modelsphere.dev/v1alpha1/fleet-targets` 返回 `{defaultTarget, items}`。每项包含 `{id, label, swissPrefix, canDeploy, canShutdown, canDelete, shutdownAvailable}`。这些字段描述站点配置，前端同时使用 Console 的 UI 权限控制操作入口。多目标模式使用 `/api/inference-fleets/targets/{id}/deploy` 访问 Fleet 使用的 Swiss 接口。单目标使用该站点的 Console Swiss 代理。创建向导省略目标选择。恢复旧记录时校验账号、站点名、Fleet 命名空间及旧目标 ID 是否对应当前默认目标，匹配后移除旧目标 ID。
 
+### Console API Key 与删池清理
+
+用户在 Console 的「我的 API Key」选择 Fleet 并修改各把 Key 的范围。插件不写入消费者的授权映射。
+
+通过 Chart 将插件的 `inferenceFleets.consoleAccess.site` 关联到 Console 授权站点。可用 `target` 指定 Fleet 目标，省略时采用默认目标。启用删除时，另配置 `inferenceFleets.consoleAccess.url` 指向 Console 服务，`cleanupTokenSecret.name` 和可选的 `key` 指向 fleetd 所在命名空间的凭据。Console 通过 `router.fleetAccess.cleanupTokenEnv` 读取相同的清理专用凭据，Helm 的 `backendSecrets` 可将相应 Secret 键注入该环境变量。
+
+受管模型池通过删除预检后进入 `cleaning-access` 阶段。fleetd 向 Console 发出 `POST /access/close`，携带原 Fleet UID、目标集群 UID 和稳定的删池任务 ID。Console 确认清理完成并返回 204 后，任务继续关闭服务和删除。失败保留任务供重试。直接调用 Kubernetes 删除的流程独立于这项清理。
+
+### 本人调用示例
+
+默认目标的 `consoleAccessSite` 关联启用受管推理的宿主后，插件通过 `getInvocation` 使用当前会话读取
+`GET /oapis/router.modelsphere.dev/v1alpha1/me/model-access?site={site}&fleetUID={uid}`。
+返回 `defaultName`、Console 的公开 `baseURL`、本人对此 Fleet 已生效的 `keys: [{id, name, masked}]` 以及 Key 管理入口 `apiKeysPath`。
+示例中的 `model` 只取 Fleet 的默认调用名，凭据使用环境变量 `MODELSPHERE_API_KEY`。界面只展示 Key 名称和掩码。
+
+返回空 Key 列表时仍展示默认调用名与管理入口，方便用户创建或修改 Key。读取失败可重试。宿主未提供此能力或当前目标未关联站点时，插件保留部署、成员、状态及运维功能。
+
 ## 2. Fleet 数据类型
 
 以下是前端依赖的响应字段。允许服务端增加字段，前端忽略未知字段；可选字段缺省表示未知或尚未回填，不补成 `0`、空字符串或成功状态。
@@ -293,7 +310,7 @@ POST 仅接受上表字段，未知字段（包括自行指定 gateway、硬件�
 | 开机中 | 待开机 / Start queued；恢复实例中 / Restoring；服务恢复中 / Enabling |
 | 部分就绪 | 恢复实例中 / Restoring；入口已恢复 / Endpoint live |
 | 关机中 | 待关机 / Stop queued；服务关闭中 / Disabling；停止实例中 / Stop instances；核验关机中 / Checking stop |
-| 删除中 | 删除检查中 / Checking；服务关闭中 / Disabling；等待卸载 / Wait to remove；卸载中 / Uninstalling；清理服务中 / Cleaning up；回收空间中 / Reclaiming |
+| 删除中 | 删除检查中 / Checking；清理授权中 / Clearing grants；服务关闭中 / Disabling；等待卸载 / Wait to remove；卸载中 / Uninstalling；清理服务中 / Cleaning up；回收空间中 / Reclaiming |
 
 列表优先展示删除进度、未完成的开机进度、关机进度，再判断当前控制器状态。开机完成后，列表重新展示控制器状态；「已开机」用于开机进度窗口。删除完成后服务会从列表移除，「已删除」可在删除进度窗口查看。
 

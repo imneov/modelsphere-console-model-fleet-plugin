@@ -6,6 +6,7 @@ import type { Fleet, FleetApi, ReleaseReference } from "./api";
 import { FleetStatusIndicator, useStatusLabel } from "./FleetStatus";
 import { publishedStatus } from "./FleetList";
 import { FleetInvocationSheet } from "./FleetInvocationSheet";
+import type { InvocationScope } from "./modelAccess";
 import { fleetOperationMessage } from "./fleetOperationMessage";
 import { fleetModelKey, fleetServiceName, loadMemberServices, memberHealth, memberRecipePath, type MemberService } from "./memberServices";
 
@@ -16,17 +17,18 @@ interface FleetDetailProps {
   error?: string;
   onBack: () => void;
   onRefresh: () => void;
+  invocation?: InvocationScope;
 }
 
 const number = (value?: number) => value === undefined ? "—" : value.toLocaleString("zh-CN");
 const date = (value?: string) => value && !Number.isNaN(Date.parse(value)) ? new Date(value).toLocaleString("zh-CN", { hour12: false }) : "—";
 const conditionLabels: Record<string, string> = { Ready: "实例就绪", GatewaySynced: "服务配置", PolicyApplied: "流量策略" };
 
-export function FleetDetail({ fleet, memberApi, memberServicePath, error, onBack, onRefresh }: FleetDetailProps) {
+export function FleetDetail({ fleet, memberApi, memberServicePath, error, onBack, onRefresh, invocation }: FleetDetailProps) {
   const location = useLocation();
   const [search, setSearch] = useSearchParams();
   const tab = ["members", "status"].includes(search.get("tab") ?? "") ? search.get("tab")! : "overview";
-  const [invocation, setInvocation] = useState(false);
+  const [invocationOpen, setInvocationOpen] = useState(false);
   const [reload, setReload] = useState(0);
   const [services, setServices] = useState<Map<string, MemberService>>();
   const [memberError, setMemberError] = useState("");
@@ -85,7 +87,10 @@ export function FleetDetail({ fleet, memberApi, memberServicePath, error, onBack
         <DetailHeader title={fleetServiceName(fleet)} onBack={onBack} backLabel="模型服务"
           status={{ tone: status.variant, label: statusLabel, animated: status.animated }}
           notice={status.message || status.reason || status.stage ? { tone: status.variant, title: status.message || stageLabel || statusLabel, detail: status.reason } : undefined}
-          actions={[{ key: "invoke", label: "调用示例", onClick: () => setInvocation(true) }, { key: "refresh", label: "刷新", onClick: refresh }]}
+          actions={[
+            ...(invocation ? [{ key: "invoke", label: "调用示例", onClick: () => setInvocationOpen(true) }] : []),
+            { key: "refresh", label: "刷新", onClick: refresh },
+          ]}
           meta={[
             { label: "命名空间", value: fleet.metadata.namespace },
             { label: "成员服务", value: `${fleet.spec.members.length} 个 · ${hardware.length} 种硬件` },
@@ -103,10 +108,11 @@ export function FleetDetail({ fleet, memberApi, memberServicePath, error, onBack
                 { label: "命名空间", value: fleet.metadata.namespace },
                 { label: "创建时间", value: date(fleet.metadata.creationTimestamp) },
               ]} /></SectionCard>
-              <SectionCard title="模型服务调用" actions={<Button variant="outline" size="sm" onClick={() => setInvocation(true)}>调用示例</Button>}>
+              <SectionCard title="网关"
+                actions={invocation ? <Button variant="outline" size="sm" onClick={() => setInvocationOpen(true)}>调用示例</Button> : undefined}>
                 {endpoint ? <PropertyList columns={1} labelClassName="fleet:w-24" valueClassName="fleet:whitespace-normal fleet:break-all" items={[
-                  { label: "Base URL", value: <span className="fleet:inline-flex fleet:items-center fleet:gap-2"><code>{endpoint}</code><CopyButton text={endpoint} aria-label="复制访问地址" /></span> },
-                  { label: "调用模型名", value: <span className="fleet:inline-flex fleet:items-center fleet:gap-2"><code>{fleetServiceName(fleet)}</code><CopyButton text={fleetServiceName(fleet)} aria-label="复制模型名称" /></span> },
+                  { label: "网关地址", value: <span className="fleet:inline-flex fleet:items-center fleet:gap-2"><code>{endpoint}</code><CopyButton text={endpoint} aria-label="复制网关地址" /></span> },
+                  { label: "服务模型名", value: <span className="fleet:inline-flex fleet:items-center fleet:gap-2"><code>{fleetServiceName(fleet)}</code><CopyButton text={fleetServiceName(fleet)} aria-label="复制模型名称" /></span> },
                 ]} /> : <p className="fleet:text-sm fleet:text-muted-foreground">{withdrawn ? "模型服务已停止接收请求。" : "模型服务暂未提供访问地址。"}</p>}
               </SectionCard>
             </div>
@@ -145,6 +151,6 @@ export function FleetDetail({ fleet, memberApi, memberServicePath, error, onBack
         </TabsContent>
       </Tabs>
     </div>
-    {invocation && <FleetInvocationSheet fleet={fleet} withdrawn={withdrawn} onClose={() => setInvocation(false)} />}
+    {invocation && invocationOpen && <FleetInvocationSheet fleet={fleet.metadata} scope={invocation} onClose={() => setInvocationOpen(false)} />}
   </div>;
 }

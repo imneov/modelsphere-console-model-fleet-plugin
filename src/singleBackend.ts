@@ -12,6 +12,7 @@ export async function loadSingleBackend(api: FleetApi, signal?: AbortSignal): Pr
     canShutdown: current?.canShutdown ?? false,
     canDelete: current?.canDelete ?? false,
     shutdownAvailable: current?.shutdownAvailable,
+    ...(current?.consoleAccessSite && { consoleAccessSite: current.consoleAccessSite }),
   };
 }
 

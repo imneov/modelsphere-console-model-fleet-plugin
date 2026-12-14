@@ -6,7 +6,7 @@ import { BrowserRouter, matchPath, useLocation, useNavigate, useSearchParams } f
 import { FleetBrowser } from "../src/FleetBrowser";
 import { MemberServiceDetail } from "../src/MemberServiceDetail";
 import { QuickCreate } from "../src/QuickCreate";
-import { demoApi, demoCanCreate } from "./data";
+import { demoApi, demoCanCreate, demoInvocationHost } from "./data";
 import "./styles.css";
 
 const actor = { origin: window.location.origin, username: "preview" };
@@ -46,7 +46,7 @@ function Preview() {
   } else if (creating) {
     content = <QuickCreate api={demoApi} actor={actor} canCreate={demoCanCreate} recoveryKey="modelsphere.inference-fleets.preview.recovery" onBack={returnToList} onComplete={returnToList} />;
   } else {
-    content = <FleetBrowser api={demoApi} canView canCreate={demoCanCreate} canDelete={demoCanCreate} canShutdown={demoCanCreate}
+    content = <FleetBrowser api={demoApi} invocationHost={demoInvocationHost} canView canCreate={demoCanCreate} canDelete={demoCanCreate} canShutdown={demoCanCreate}
       selectedFleet={fleet ? { name: fleet, namespace: namespace ?? "" } : undefined}
       fleetDetailPath={({ metadata }) => { const query = new URLSearchParams(listQuery); query.set("namespace", metadata.namespace); return withQuery(`${fleetPath}/${encodeURIComponent(metadata.name)}/details`, query); }}
       onBack={() => navigate(backTo)}

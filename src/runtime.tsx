@@ -7,6 +7,7 @@ import { FleetBrowser } from "./FleetBrowser";
 import { MemberServiceDetail } from "./MemberServiceDetail";
 import { QuickCreate } from "./QuickCreate";
 import { FleetStatusLocale } from "./FleetStatus";
+import { createConsoleModelAccess } from "./modelAccess";
 
 declare const __PLUGIN_VERSION__: string;
 
@@ -20,14 +21,16 @@ const shutdownPermission = "inference-fleets.shutdown";
 interface ConsoleBusiness {
   console: {
     apiFetch: Transport;
-    useAuth: () => { me: { name: string } | null };
+    useAuth: () => { me: { name: string; managedInference?: boolean; uid?: string } | null };
   };
 }
 
-const api = createConsoleApi((path, init) => {
+const transport: Transport = (path, init) => {
   const { console } = getBusiness<ConsoleBusiness>();
   return console.apiFetch(path, init);
-});
+};
+const api = createConsoleApi(transport);
+const modelAccess = createConsoleModelAccess(transport);
 
 function FleetPage({ children }: { children: ReactNode }) {
   const locale = getHostSDK().useLocale();
@@ -41,10 +44,12 @@ function ListPage() {
   const { fleet = "" } = useParams();
   const [search] = useSearchParams();
   const { hasPermission, loading: permissionsLoading } = usePermissions();
+  const { me } = getBusiness<ConsoleBusiness>().console.useAuth();
 
   return (
     <FleetPage>
       <FleetBrowser api={api} permissionsLoading={permissionsLoading}
+        invocationHost={me?.managedInference && me.uid ? { api: modelAccess, account: me.uid } : undefined}
         selectedFleet={fleet ? { name: fleet, namespace: search.get("namespace") ?? "" } : undefined}
         fleetDetailPath={({ metadata }) => `${listPath}/${encodeURIComponent(metadata.name)}/details?${new URLSearchParams({ namespace: metadata.namespace })}`}
         onBack={() => navigate(listPath)}

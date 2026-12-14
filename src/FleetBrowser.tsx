@@ -6,6 +6,7 @@ import { useFleetList, viewDenied } from "./useFleetList";
 import { useLocation, useNavigate, useSearchParams } from "react-router";
 import { DetailLoadState } from "@modelsphere/ui";
 import { FleetDetail } from "./FleetDetail";
+import type { InvocationHost } from "./modelAccess";
 
 interface FleetBrowserProps {
   api: FleetApi;
@@ -19,9 +20,10 @@ interface FleetBrowserProps {
   selectedFleet?: { namespace: string; name: string };
   fleetDetailPath: (fleet: import("./api").Fleet) => string;
   onBack?: () => void;
+  invocationHost?: InvocationHost;
 }
 
-export function FleetBrowser({ api, permissionsLoading, canView, canCreate, canShutdown, canDelete, onCreate, memberServicePath, selectedFleet, fleetDetailPath, onBack }: FleetBrowserProps) {
+export function FleetBrowser({ api, permissionsLoading, canView, canCreate, canShutdown, canDelete, onCreate, memberServicePath, selectedFleet, fleetDetailPath, onBack, invocationHost }: FleetBrowserProps) {
   const location = useLocation();
   const navigate = useNavigate();
   const [params, setParams] = useSearchParams();
@@ -43,9 +45,12 @@ export function FleetBrowser({ api, permissionsLoading, canView, canCreate, canS
   }, [api, canView, reload]);
 
   const target = canView ? backend?.target : undefined;
+  const site = target?.consoleAccessSite;
+  const invocation = invocationHost && site && !accessDenied && !permissionsLoading ? { ...invocationHost, site } : undefined;
   if (selectedFleet) {
     const fleet = canView && !permissionsLoading ? list?.items.find(({ metadata }) => metadata.namespace === selectedFleet.namespace && metadata.name === selectedFleet.name) : undefined;
     if (fleet) return <FleetDetail key={fleet.metadata.uid} fleet={fleet} memberApi={target?.swissPrefix && !accessDenied ? api : undefined} memberServicePath={memberServicePath}
+      invocation={invocation}
       error={error || backend?.error} onBack={back} onRefresh={refresh} />;
     const pending = permissionsLoading || (canView && loading);
     const denied = !canView || accessDenied;
@@ -63,6 +68,7 @@ export function FleetBrowser({ api, permissionsLoading, canView, canCreate, canS
   }
   return <FleetList fleets={canView ? list?.items ?? [] : []}
     fleetDetailPath={fleetDetailPath}
+    invocation={invocation}
     loading={!!permissionsLoading || (canView && loading)}
     error={permissionsLoading ? "" : !canView ? viewDenied : error || backend?.error || ""}
     memberApi={target?.swissPrefix && !accessDenied ? api : undefined}

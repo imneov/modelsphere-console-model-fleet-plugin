@@ -33,6 +33,7 @@ import { FleetDeletionDialog, deletionStatus } from "./FleetDeletionDialog";
 import { FleetStartupDialog, startupStatus } from "./FleetStartupDialog";
 import { fleetModelKey, fleetServiceName, loadFleetModels, loadMemberServices, memberHealth, memberRecipePath, type FleetModels, type MemberService } from "./memberServices";
 import { FleetInvocationSheet } from "./FleetInvocationSheet";
+import type { InvocationScope } from "./modelAccess";
 import { useMemberTableLayout } from "./useMemberTableLayout";
 import { FleetHardwareProvider, HardwareTag, hardwareFleetKey, useFleetHardware } from "./FleetHardware";
 import { FleetStatusIndicator, FleetStatusText } from "./FleetStatus";
@@ -51,6 +52,7 @@ interface FleetListProps {
   memberApi?: FleetApi;
   memberServicePath?: (member: ReleaseReference) => string;
   fleetDetailPath: (fleet: Fleet) => string;
+  invocation?: InvocationScope;
 }
 
 type FleetRow = Fleet & { key: string; detailPath: string; models?: FleetModels; modelsLoading: boolean };
@@ -247,13 +249,13 @@ function FleetActions({ fleet, actions }: { fleet: FleetRow; actions: RowAction<
   const navigate = useNavigate();
   return <div className="fleet:flex fleet:items-center fleet:gap-0.5" onClick={(event) => event.stopPropagation()}>
     <Button variant="ghost" size="sm" className="fleet:h-7 fleet:px-1.5 fleet:text-xs" onClick={() => navigate(fleet.detailPath, { state: { fromList: true } })}>详情</Button>
-    <DropdownMenu>
+    {actions.length > 0 && <DropdownMenu>
       <DropdownMenuTrigger render={<Button variant="ghost" size="icon-sm" aria-label={`更多操作 ${fleetServiceName(fleet)}`}><ChevronDown className="fleet:size-3.5" aria-hidden /></Button>} />
       <DropdownMenuContent align="end">
         {actions.map((action) => <DropdownMenuItem key={action.key} variant={action.danger ? "destructive" : undefined}
           onClick={() => action.onClick(fleet)}>{action.icon}{action.label}</DropdownMenuItem>)}
       </DropdownMenuContent>
-    </DropdownMenu>
+    </DropdownMenu>}
   </div>;
 }
 
@@ -338,7 +340,7 @@ const columns: FleetColumn[] = [
 ];
 
 export function FleetList({
-  fleets, loading, error, canCreate, onCreate, shutdownApi, canShutdown = false, canDelete = false, shutdownUnavailable, onRefresh, memberApi, memberServicePath, fleetDetailPath,
+  fleets, loading, error, canCreate, onCreate, shutdownApi, canShutdown = false, canDelete = false, shutdownUnavailable, onRefresh, memberApi, memberServicePath, fleetDetailPath, invocation,
 }: FleetListProps) {
   const location = useLocation();
   const [view, setView] = useListState("inference-fleets.list", location.key, {
@@ -369,8 +371,8 @@ export function FleetList({
     });
     return () => request.abort();
   }, [memberApi, modelLookupKey, modelReload]);
-  const [invocationFleet, setInvocationFleet] = useState<FleetRow | null>(null);
-  const selectedFleet = invocationFleet && (fleets.find(({ metadata }) => metadata.uid === invocationFleet.metadata.uid) ?? invocationFleet);
+  const [invocationUID, setInvocationUID] = useState("");
+  const selectedFleet = fleets.find(({ metadata }) => metadata.uid === invocationUID);
   const [powerAction, setPowerAction] = useState<{ action: "shutdown" | "startup" | "deletion"; fleet: FleetRow } | null>(null);
   const powerFleet = powerAction && (fleets.find(({ metadata }) => metadata.uid === powerAction.fleet.metadata.uid) ?? powerAction.fleet);
   const needle = search.trim().toLowerCase();
@@ -387,18 +389,18 @@ export function FleetList({
     ].some((value) => value.toLowerCase().includes(needle)));
 
   const rowActions = (fleet: FleetRow): RowAction<FleetRow>[] => {
-    const invocation: RowAction<FleetRow>[] = [{
+    const invocationActions: RowAction<FleetRow>[] = invocation ? [{
       key: "invocation", label: "调用示例",
       icon: <Code2 className="fleet:size-3.5" aria-hidden />,
-      onClick: () => setInvocationFleet(fleet),
-    }];
-    if (!shutdownApi) return invocation;
+      onClick: () => setInvocationUID(fleet.metadata.uid),
+    }] : [];
+    if (!shutdownApi) return invocationActions;
     const deletion: RowAction<FleetRow>[] = fleet.deletion || canDelete && !!fleet.creation?.request.members.length ? [{
       key: "deletion", label: fleet.deletion ? (fleet.deletion.phase === "blocked" ? "删除受阻" : "查看删除进度") : "彻底删除…",
       icon: <Trash2 className="fleet:size-3.5" aria-hidden />, danger: true,
       onClick: () => setPowerAction({ action: "deletion", fleet }),
     }] : [];
-    if (fleet.deletion) return [...invocation, ...deletion];
+    if (fleet.deletion) return [...invocationActions, ...deletion];
     const powerActions = (): RowAction<FleetRow>[] => {
       const startupPhase = fleet.startup?.phase;
       const phase = startupPhase === "completed" ? undefined : fleet.shutdown?.phase;
@@ -424,7 +426,7 @@ export function FleetList({
         onClick: () => setPowerAction({ action: "shutdown", fleet }),
       }];
     };
-    return [...invocation, ...powerActions(), ...deletion];
+    return [...invocationActions, ...powerActions(), ...deletion];
 
   };
   const actionsColumn: FleetColumn = {
@@ -510,7 +512,7 @@ export function FleetList({
           ) : undefined}
         />
       </div>
-      {selectedFleet && <FleetInvocationSheet fleet={selectedFleet} withdrawn={gatewayWithdrawn(selectedFleet)} onClose={() => setInvocationFleet(null)} />}
+      {invocation && selectedFleet && <FleetInvocationSheet fleet={selectedFleet.metadata} scope={invocation} onClose={() => setInvocationUID("")} />}
       {shutdownApi && powerFleet && powerAction?.action === "deletion" && (
         <FleetDeletionDialog key={powerFleet.metadata.uid} fleet={powerFleet} api={shutdownApi}
           canDelete={canDelete} onClose={() => setPowerAction(null)} onRefresh={onRefresh} />
