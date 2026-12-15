@@ -4,7 +4,6 @@ export type FleetRef = Pick<Fleet["metadata"], "namespace" | "name" | "uid"> & {
 export type InvocationKey = { id: string; name: string; masked: string };
 export interface InvocationInfo {
   defaultName: string;
-  baseURL: string;
   keys: InvocationKey[];
   managementPath?: string;
 }
@@ -32,15 +31,9 @@ export function createConsoleModelAccess(transport: Transport): InvocationAccess
       if (typeof data?.defaultName !== "string" || !data.defaultName || !Array.isArray(data.keys) || !data.keys.every(isInvocationKey)) {
         throw new Error("Console 返回的调用信息格式不正确。");
       }
-      let baseURL: URL;
-      try { baseURL = new URL(data.baseURL); } catch { throw new Error("Console 调用地址无效。"); }
-      const path = baseURL.pathname.replace(/\/+$/, "");
-      if (!["https:", "http:"].includes(baseURL.protocol) || baseURL.username || baseURL.password || baseURL.search || baseURL.hash || !path.endsWith("/v1")) {
-        throw new Error("Console 调用地址必须是以 /v1 结尾的 HTTP(S) 地址。");
-      }
       const managementPath = typeof data.apiKeysPath === "string" && /^\/[A-Za-z0-9/_-]+$/.test(data.apiKeysPath) && !data.apiKeysPath.startsWith("//")
         ? data.apiKeysPath : undefined;
-      return { defaultName: data.defaultName, baseURL: baseURL.origin + path, managementPath,
+      return { defaultName: data.defaultName, managementPath,
         keys: data.keys.map(({ id, name, masked }: InvocationKey) => ({ id, name, masked })) };
     },
   };

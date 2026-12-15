@@ -12,8 +12,9 @@ registerHooks({
 });
 
 const { createConsoleModelAccess } = await import("../src/modelAccess.ts");
-const { invocationCurl } = await import("../src/invocationExample.ts");
+const { fleetGatewayEndpoint, invocationCurl } = await import("../src/invocationExample.ts");
 const fleet = { site: "pilot", namespace: "models", name: "qwen-prod", uid: "fleet-a" };
+const endpoint = "https://gateway.example/v1";
 const response = { defaultName: "qwen-chat", keys: [{ id: "id", name: "team", masked: "ms_1234***" }],
   apiKeysPath: "/router/api-keys", baseURL: "https://console.example/v1/" };
 
@@ -30,25 +31,35 @@ test("reads the default name and applicable keys for this Fleet", async () => {
   assert.deepEqual(info.keys, response.keys);
   assert.equal(info.defaultName, response.defaultName);
   assert.equal(info.managementPath, response.apiKeysPath);
-  assert.equal(info.baseURL, "https://console.example/v1");
-  assert.match(invocationCurl(info), /^curl 'https:\/\/console\.example\/v1\/chat\/completions'/);
-  assert.match(invocationCurl(info), /"model": "qwen-chat"/);
-  assert.match(invocationCurl(info), /MODELSPHERE_API_KEY/);
-  assert.doesNotMatch(invocationCurl(info), /ms_1234/);
+  assert.equal("baseURL" in info, false);
+  assert.match(invocationCurl(info, endpoint), /^curl 'https:\/\/gateway\.example\/v1\/chat\/completions'/);
+  assert.match(invocationCurl(info, endpoint), /"model": "qwen-chat"/);
+  assert.match(invocationCurl(info, endpoint), /MODELSPHERE_API_KEY/);
+  assert.doesNotMatch(invocationCurl(info, endpoint), /ms_1234/);
 });
 
 test("a user without a matching key sees the default name and the key management entry", async () => {
-  const info = await createConsoleModelAccess(async () => Response.json({ ...response, keys: [] })).getInvocation(fleet);
+  const info = await createConsoleModelAccess(async () => Response.json({ ...response, keys: [], baseURL: "" })).getInvocation(fleet);
   assert.equal(info.defaultName, "qwen-chat");
   assert.equal(info.managementPath, response.apiKeysPath);
-  assert.equal(invocationCurl(info), "");
+  assert.equal(invocationCurl(info, endpoint), "");
 });
 
 test("malformed or unavailable invocation information does not produce an example", async () => {
-  for (const changes of [{ keys: null }, { keys: [{ id: "id" }] }, { defaultName: "" }, { baseURL: "https://gateway.example/" }]) {
+  for (const changes of [{ keys: null }, { keys: [{ id: "id" }] }, { defaultName: "" }]) {
     await assert.rejects(createConsoleModelAccess(async () => Response.json({ ...response, ...changes })).getInvocation(fleet));
   }
   await assert.rejects(createConsoleModelAccess(async () => Response.json({ error: "暂不可用" }, { status: 503 })).getInvocation(fleet), /暂不可用/);
   const info = await createConsoleModelAccess(async () => Response.json({ ...response, apiKeysPath: "//wrong.example" })).getInvocation(fleet);
   assert.equal(info.managementPath, undefined);
+});
+
+test("accepts published HTTP(S) gateway paths and rejects unsafe or incomplete addresses", () => {
+  assert.equal(fleetGatewayEndpoint("  https://gateway.example/tenant/v1/// "), "https://gateway.example/tenant/v1");
+  assert.equal(fleetGatewayEndpoint("http://127.0.0.1:8080/v1"), "http://127.0.0.1:8080/v1");
+  for (const value of [undefined, "", "/v1", "//example/v1", "https://", "https://gateway.example",
+    "ftp://example/v1", "https://user:pw@example/v1", "https://gateway.example/v1?key=1",
+    "https://gateway.example/v1#section", "https://gateway.example/v1/chat/completions"]) {
+    assert.equal(fleetGatewayEndpoint(value), undefined, value);
+  }
 });

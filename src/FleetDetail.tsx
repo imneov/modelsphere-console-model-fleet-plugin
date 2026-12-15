@@ -5,7 +5,8 @@ import { Alert, AlertDescription, Badge, Button, CopyButton, DetailHeader, Panel
 import { planValues, planWeightPath, type Fleet, type FleetApi, type ReleaseReference, type SwissNode, type SwissObject, type SwissPod } from "./api";
 import { FleetStatusIndicator, useStatusLabel } from "./FleetStatus";
 import { publishedStatus } from "./FleetList";
-import { consoleOpenAIEndpoint, FleetInvocationSheet } from "./FleetInvocationSheet";
+import { FleetInvocationSheet } from "./FleetInvocationSheet";
+import { fleetGatewayEndpoint } from "./invocationExample";
 import type { InvocationScope } from "./modelAccess";
 import { fleetOperationMessage } from "./fleetOperationMessage";
 import { fleetModelKey, fleetServiceName, loadMemberServices, memberHealth, memberRecipePath, type MemberService } from "./memberServices";
@@ -285,8 +286,7 @@ export function FleetDetail({ fleet, memberApi, memberServicePath, playgroundPat
   const conditions = fleet.status?.conditions ?? [];
   const current = (condition: (typeof conditions)[number]) => (condition.observedGeneration ?? fleet.status?.observedGeneration) === fleet.metadata.generation;
   const withdrawn = conditions.some((condition) => current(condition) && condition.type === "GatewaySynced" && condition.status === "True" && condition.reason === "AllMembersDisabled");
-  const internalEndpoint = withdrawn ? undefined : fleet.status?.endpoint;
-  const endpoint = withdrawn ? undefined : consoleOpenAIEndpoint(internalEndpoint);
+  const endpoint = withdrawn ? undefined : fleetGatewayEndpoint(fleet.status?.endpoint);
   const isReady = status.variant === "success";
   const playgroundUrl = playgroundPath && isReady ? playgroundPath(fleetServiceName(fleet)) : undefined;
   const warningEvents = (events ?? []).filter((item) => item.type === "Warning");

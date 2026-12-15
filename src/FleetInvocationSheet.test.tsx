@@ -43,7 +43,7 @@ afterEach(async () => {
   vi.restoreAllMocks();
 });
 
-it("defaults to Console /v1 proxy endpoint, supports cURL/Python/Node.js tabs, and omits the internal gateway", async () => {
+it("uses the published gateway in the base URL and all three client examples", async () => {
   const onClose = vi.fn();
   await act(() =>
     root.render(
@@ -68,8 +68,8 @@ it("defaults to Console /v1 proxy endpoint, supports cURL/Python/Node.js tabs, a
     ),
   );
 
-  const expectedOrigin = `${window.location.origin}/v1`;
-  expect(document.body.textContent).toContain(expectedOrigin);
+  const endpoint = baseFleet.status!.endpoint!;
+  expect(document.body.textContent).not.toContain(`${window.location.origin}/v1`);
   expect(document.body.textContent).not.toContain("ms_...");
   expect(document.body.querySelector('[data-slot="sheet-footer"]')).toBeNull();
   const body = document.body.querySelector('[data-slot="sheet-body"]');
@@ -78,17 +78,18 @@ it("defaults to Console /v1 proxy endpoint, supports cURL/Python/Node.js tabs, a
   const actions = [...body!.lastElementChild!.querySelectorAll("button")];
   expect(actions.map((button) => button.textContent?.trim())).toEqual(["获取 API 密钥", "去 Playground 试跑"]);
   expect(document.body.textContent).not.toContain("集群内推理网关直连地址");
-  expect(document.body.textContent).not.toContain(baseFleet.status!.endpoint);
-  expect(document.body.textContent).toContain(`${expectedOrigin}/chat/completions`);
+  expect(body?.querySelector("code")?.textContent).toBe(endpoint);
+  expect(document.body.textContent).toContain(`${endpoint}/chat/completions`);
 
   const pythonTab = [...document.body.querySelectorAll('button[role="tab"]')].find((b) => b.textContent === "Python") as HTMLButtonElement;
   await act(() => pythonTab.click());
   expect(document.body.textContent).toContain("from openai import OpenAI");
-  expect(document.body.textContent).toContain(expectedOrigin);
+  expect(document.body.textContent).toContain(`base_url="${endpoint}"`);
 
   const nodeTab = [...document.body.querySelectorAll('button[role="tab"]')].find((b) => b.textContent === "Node.js") as HTMLButtonElement;
   await act(() => nodeTab.click());
   expect(document.body.textContent).toContain('import OpenAI from "openai"');
+  expect(document.body.textContent).toContain(`baseURL: "${endpoint}"`);
 
   await act(() => actions[0].click());
   expect(onClose).toHaveBeenCalledOnce();
@@ -120,7 +121,9 @@ it("warns when a fleet is not ready and provides a direct troubleshoot link with
   expect(lastLocation).toBe("/inference-fleets/deployments/qwen3-8b/details?namespace=llm-route");
 });
 
-it("uses managed Console Model Access scope when provided and supports cURL/Python/Node.js snippets", async () => {
+it("uses Console for key scope and Playground navigation, and the Fleet gateway for managed snippets", async () => {
+  const endpoint = "https://gateway.example/site/v1";
+  const fleet = { ...baseFleet, status: { ...baseFleet.status, endpoint: endpoint + "/" } };
   const getInvocation = vi.fn().mockResolvedValue({
     defaultName: "qwen3-chat",
     baseURL: "https://console.example/v1",
@@ -131,9 +134,11 @@ it("uses managed Console Model Access scope when provided and supports cURL/Pyth
   await act(async () => {
     root.render(
       <MemoryRouter initialEntries={["/inference-fleets/deployments"]}>
+        <LocationTracker />
         <FleetInvocationSheet
-          fleet={baseFleet}
+          fleet={fleet}
           scope={{ api: { getInvocation }, account: "uid-user", site: "pilot" }}
+          playgroundUrl="/playground?model=qwen3-chat"
           ready
           onClose={() => {}}
         />
@@ -148,7 +153,9 @@ it("uses managed Console Model Access scope when provided and supports cURL/Pyth
     { site: "pilot", namespace: "llm-route", name: "qwen3-8b", uid: "uid-1" },
     expect.any(AbortSignal),
   );
-  expect(document.body.textContent).toContain("https://console.example/v1");
+  expect(document.body.textContent).not.toContain("https://console.example/v1");
+  expect(document.body.textContent).toContain(`${endpoint}/chat/completions`);
+  expect(document.body.querySelector('[data-slot="sheet-body"] code')?.textContent).toBe(endpoint);
   expect(document.body.textContent).toContain("qwen3-chat");
   expect(document.body.textContent).toContain("MODELSPHERE_API_KEY");
   expect(document.body.querySelector('[data-slot="sheet-body"]')?.lastElementChild?.textContent).toContain("获取 API 密钥");
@@ -156,4 +163,36 @@ it("uses managed Console Model Access scope when provided and supports cURL/Pyth
   const pythonTab = [...document.body.querySelectorAll('button[role="tab"]')].find((b) => b.textContent === "Python") as HTMLButtonElement;
   await act(() => pythonTab.click());
   expect(document.body.textContent).toContain('os.environ["MODELSPHERE_API_KEY"]');
+  expect(document.body.textContent).toContain(`base_url="${endpoint}"`);
+  const nodeTab = [...document.body.querySelectorAll<HTMLButtonElement>('[role="tab"]')].find((b) => b.textContent === "Node.js")!;
+  await act(() => nodeTab.click());
+  expect(document.body.textContent).toContain(`baseURL: "${endpoint}"`);
+  expect(document.body.textContent).toContain("process.env.MODELSPHERE_API_KEY");
+  const trial = [...document.body.querySelectorAll("button")].find((b) => b.textContent?.includes("去 Playground"))!;
+  await act(() => trial.click());
+  expect(lastLocation).toBe("/playground?model=qwen3-chat");
+});
+
+it.each([
+  { endpoint: undefined, withdrawn: false, managed: false },
+  { endpoint: "https://example.org/not-an-api", withdrawn: false, managed: true },
+  { endpoint: baseFleet.status!.endpoint, withdrawn: true, managed: true },
+])("does not substitute Console when the gateway is unavailable (%o)", async ({ endpoint, withdrawn, managed }) => {
+  const getInvocation = vi.fn();
+  await act(() => root.render(
+    <MemoryRouter>
+      <FleetInvocationSheet
+        fleet={{ ...baseFleet, status: { ...baseFleet.status, endpoint } }}
+        scope={managed ? { api: { getInvocation }, account: "uid-user", site: "pilot" } : undefined}
+        withdrawn={withdrawn}
+        playgroundUrl="/playground?model=qwen3-8b"
+        onClose={() => {}}
+      />
+    </MemoryRouter>,
+  ));
+  expect(getInvocation).not.toHaveBeenCalled();
+  expect(document.body.textContent).toContain(withdrawn ? "模型服务已关闭" : "暂未获取到可用的网关地址");
+  expect(document.body.textContent).not.toContain("/v1");
+  expect(document.body.querySelector('[role="tablist"]')).toBeNull();
+  expect(document.body.textContent?.includes("去 Playground")).toBe(!withdrawn);
 });

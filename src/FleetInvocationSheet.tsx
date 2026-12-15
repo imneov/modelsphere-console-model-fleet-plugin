@@ -6,21 +6,13 @@ import {
   Sheet, SheetBody, SheetContent, SheetHeader, SheetTitle,
 } from "@modelsphere/ui";
 import { ApiError, formatApiError, type Fleet } from "./api";
-import { invocationCurl } from "./invocationExample";
+import { fleetGatewayEndpoint, invocationCurl } from "./invocationExample";
 import type { FleetRef, InvocationAccess, InvocationInfo, InvocationScope } from "./modelAccess";
 
 type CodeLang = "curl" | "python" | "node";
 
 function shellQuote(value: string) {
   return `'${value.replaceAll("'", "'\\''")}'`;
-}
-
-export function consoleOpenAIEndpoint(fallback?: string): string | undefined {
-  if (typeof window !== "undefined" && /^https?:\/\//i.test(window.location.origin)) {
-    return `${window.location.origin.replace(/\/+$/, "")}/v1`;
-  }
-  const clean = fallback?.trim().replace(/\/+$/, "");
-  return clean || undefined;
 }
 
 function buildSnippet(
@@ -114,7 +106,7 @@ export function FleetInvocationSheet({
 
   const banner = <StatusBanner withdrawn={withdrawn} ready={ready} detailPath={detailPath} onNavigate={go} />;
   const trialUrl = ready && !withdrawn ? playgroundUrl : undefined;
-  const endpoint = withdrawn || scope ? undefined : consoleOpenAIEndpoint(fleet.status?.endpoint);
+  const endpoint = withdrawn ? undefined : fleetGatewayEndpoint(fleet.status?.endpoint);
 
   return (
     <Sheet open onOpenChange={(open) => { if (!open) onClose(); }} dismissible>
@@ -122,12 +114,13 @@ export function FleetInvocationSheet({
         <SheetHeader className="fleet:border-b fleet:border-border">
           <SheetTitle>调用示例</SheetTitle>
         </SheetHeader>
-        {scope && ref ? (
+        {endpoint && scope && ref ? (
           // Discard the previous account's key list when the host or Fleet changes.
           <ScopedInvocationBody
             key={JSON.stringify([scope.account, ref])}
             api={scope.api}
             fleet={ref}
+            endpoint={endpoint}
             banner={banner}
             playgroundUrl={trialUrl}
             onNavigate={go}
@@ -138,9 +131,9 @@ export function FleetInvocationSheet({
             {endpoint ? (
               <FallbackInvocationBody fleet={fleet} endpoint={endpoint} />
             ) : !withdrawn && (
-              <Alert><AlertDescription>暂未获取到模型服务的访问地址。</AlertDescription></Alert>
+              <Alert><AlertDescription>暂未获取到可用的网关地址。</AlertDescription></Alert>
             )}
-            {endpoint && <InvocationActions showKeys playgroundUrl={trialUrl} onNavigate={go} />}
+            <InvocationActions showKeys={!!endpoint} playgroundUrl={trialUrl} onNavigate={go} />
           </SheetBody>
         )}
       </SheetContent>
@@ -195,12 +188,14 @@ function StatusBanner({
 function ScopedInvocationBody({
   api,
   fleet: { site, namespace, name, uid },
+  endpoint,
   banner,
   playgroundUrl,
   onNavigate,
 }: {
   api: InvocationAccess;
   fleet: FleetRef;
+  endpoint: string;
   banner: ReactNode;
   playgroundUrl?: string;
   onNavigate: (path: string) => void;
@@ -238,9 +233,9 @@ function ScopedInvocationBody({
     );
   }
 
-  const curl = invocationCurl(data);
+  const curl = invocationCurl(data, endpoint);
   const snippet = curl
-    ? buildSnippet(lang, data.baseURL, data.defaultName, {
+    ? buildSnippet(lang, endpoint, data.defaultName, {
         curlOverride: curl,
         apiKeyExpr: { python: 'os.environ["MODELSPHERE_API_KEY"]', node: "process.env.MODELSPHERE_API_KEY" },
       })
@@ -249,7 +244,7 @@ function ScopedInvocationBody({
   return (
     <SheetBody className="fleet:space-y-5 fleet:p-4">
       {banner}
-      <CopyField label="Console API 地址" value={data.baseURL} />
+      <CopyField label="API Base URL" value={endpoint} copyLabel="复制访问地址" />
       <CopyField label="默认调用名" value={data.defaultName} />
       {data.keys.length ? (
         <div className="fleet:space-y-2">
