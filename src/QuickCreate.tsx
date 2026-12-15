@@ -12,7 +12,7 @@ import {
 import { ArrowUpToLine, Check, GitCompare, CircleHelp, ChevronLeft, ChevronRight, Pencil, Pin, Search, X } from "lucide-react";
 import { buildExecutionSteps } from "./executionSteps";
 import { formatApiError, planValues, planWeightPath, type FleetApi, type SwissPlanRequest } from "./api";
-import { bindSingleBackend } from "./singleBackend";
+import { bindSingleBackend, resolveTargetApi } from "./singleBackend";
 import { countRange, DeploymentReview, modelTagLabels, ReviewProperties, ReviewRecipeBadges, type SelectionRow } from "./DeploymentReview";
 import {
   candidateServiceNames, isServiceNameConflictError, defaultAvailableRecipe, defaultServiceName, validateServiceName, executeCreation, isPdRecipe, matchingRecipes, namespaceRestartWarning, previewCreation, recipeCapacityError, recipeInfo, recipeUnitCards, resourceRange, startExecution,
@@ -634,7 +634,8 @@ function QuickCreateWizard({ api, actor, prefill, canCreate, onBack, onComplete,
   const modelPicker = useRef<ModelPickerNavigation>(null);
   const previousStep = useRef(step);
   const initializedResources = useRef<string>(undefined);
-  const selectedApi = site ? api : undefined;
+  const [activeApi, setActiveApi] = useState<FleetApi>(api);
+  const selectedApi = site ? activeApi : undefined;
   const resolvedSelected = useMemo(() => {
     if (!selected) return undefined;
     let changed = false;
@@ -670,20 +671,22 @@ function QuickCreateWizard({ api, actor, prefill, canCreate, onBack, onComplete,
     setReading(true);
     setLoadError("");
     const load = (async () => {
+      const resolved = await resolveTargetApi(api, controller.signal);
+      if (controller.signal.aborted) return;
+      const scopedApi = resolved.api;
       if (saved.execution) {
-        const result = await api.loadRecoveryContext(controller.signal);
+        const result = await scopedApi.loadRecoveryContext(controller.signal);
         if (controller.signal.aborted) return;
-        const defaultTargetId = saved.execution.preview.targetId === undefined ? undefined
-          : (await api.loadTargets(controller.signal)).defaultTarget;
-        if (controller.signal.aborted) return;
+        const defaultTargetId = saved.execution.preview.targetId === undefined ? undefined : resolved.defaultTarget;
         const migrated = bindSingleBackend(saved.execution, actor, result, defaultTargetId);
         setExecution(migrated);
-        setRecoveryApi(api);
+        setRecoveryApi(scopedApi);
         setRecoveryContext(result);
         return;
       }
-      const result = await api.loadWizard(controller.signal);
+      const result = await scopedApi.loadWizard(controller.signal);
       if (controller.signal.aborted) return;
+      setActiveApi(scopedApi);
       setSite(result);
       setCatalog(result.catalogs.find((entry) => entry.name === prefill?.catalog)?.name ?? (result.catalogs.find((entry) => entry.default) ?? result.catalogs[0])?.name);
       if (prefill?.catalog && !result.catalogs.some((entry) => entry.name === prefill.catalog)) setPrefillNotice(`指定目录 ${prefill.catalog} 不存在，请重新选择模型。`);

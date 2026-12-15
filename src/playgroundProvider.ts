@@ -46,12 +46,18 @@ export const playgroundProvider: PlaygroundTargetProvider = {
       get<{ routes?: RouteModels[] }>(ROUTES, signal),
       get<{ items?: FleetTargetSource[] }>(FLEETS, signal),
     ]);
-    // Only missing/unavailable backends can be omitted. Authentication,
-    // authorization, cancellation and other failures must remain visible.
-    for (const result of [deployments, fleets]) {
-      if (result.status === "rejected" && !(result.reason instanceof ApiError && [404, 503].includes(result.reason.status))) {
-        throw result.reason;
-      }
+    // Only missing/unavailable backends can be omitted. A 403 on the separately
+    // permissioned inference-fleets backend is also non-fatal when the swiss.view
+    // deployments request succeeded, so Swiss-only users keep their valid targets.
+    if (deployments.status === "rejected" && !(deployments.reason instanceof ApiError && [404, 503].includes(deployments.reason.status))) {
+      throw deployments.reason;
+    }
+    const fleetForbiddenWithSwiss = deployments.status === "fulfilled"
+      && fleets.status === "rejected"
+      && fleets.reason instanceof ApiError
+      && fleets.reason.status === 403;
+    if (fleets.status === "rejected" && !fleetForbiddenWithSwiss && !(fleets.reason instanceof ApiError && [404, 503].includes(fleets.reason.status))) {
+      throw fleets.reason;
     }
     if (deployments.status === "rejected" && fleets.status === "rejected") {
       if (routes.status === "rejected" && !(routes.reason instanceof ApiError && [404, 503].includes(routes.reason.status))) {
