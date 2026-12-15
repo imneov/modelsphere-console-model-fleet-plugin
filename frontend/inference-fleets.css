@@ -125,6 +125,10 @@
     width: calc(var(--spacing, 0.25rem) * 9);
     height: calc(var(--spacing, 0.25rem) * 9);
   }
+  .fleet\:size-10 {
+    width: calc(var(--spacing, 0.25rem) * 10);
+    height: calc(var(--spacing, 0.25rem) * 10);
+  }
   .fleet\:size-12 {
     width: calc(var(--spacing, 0.25rem) * 12);
     height: calc(var(--spacing, 0.25rem) * 12);
@@ -508,6 +512,9 @@
   .fleet\:py-16 {
     padding-block: calc(var(--spacing, 0.25rem) * 16);
   }
+  .fleet\:py-20 {
+    padding-block: calc(var(--spacing, 0.25rem) * 20);
+  }
   .fleet\:pt-0\.5 {
     padding-top: calc(var(--spacing, 0.25rem) * 0.5);
   }
@@ -631,6 +638,14 @@
   }
   .fleet\:text-muted-foreground {
     color: var(--muted-foreground);
+  }
+  .fleet\:text-muted-foreground\/60 {
+    color: var(--muted-foreground);
+  }
+  @supports (color: color-mix(in lab, red, red)) {
+    .fleet\:text-muted-foreground\/60 {
+      color: color-mix(in oklab, var(--muted-foreground) 60%, transparent);
+    }
   }
   .fleet\:text-primary {
     color: var(--primary);

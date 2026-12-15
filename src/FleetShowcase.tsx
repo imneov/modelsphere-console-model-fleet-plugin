@@ -1,5 +1,5 @@
 import { useContext, useEffect, useMemo, useState } from "react";
-import { Code2, FlaskConical, Layers, RefreshCw, Search } from "lucide-react";
+import { Box, Code2, FlaskConical, Layers, Plus, RefreshCw, Search } from "lucide-react";
 import { useLocation, useNavigate } from "react-router";
 import {
   Alert,
@@ -7,7 +7,10 @@ import {
   Badge,
   Button,
   Empty,
+  EmptyContent,
+  EmptyDescription,
   EmptyHeader,
+  EmptyMedia,
   EmptyTitle,
   FilterSelect,
   Input,
@@ -39,6 +42,7 @@ export interface FleetShowcaseProps {
   api: FleetApi;
   permissionsLoading?: boolean;
   canView: boolean;
+  onCreate?: () => void;
   playgroundPath?: (modelName: string) => string;
   fleetDetailPath?: (fleet: Fleet) => string;
 }
@@ -203,7 +207,7 @@ function FleetShowcaseCard({
  * Consumer-facing read-only showcase of published ModelFleets (parallel to GPUStack /models/user-models).
  * Contains no operational mutations (no create, shutdown, startup, delete, or ops detail management).
  */
-export function FleetShowcase({ api, permissionsLoading = false, canView, playgroundPath, fleetDetailPath }: FleetShowcaseProps) {
+export function FleetShowcase({ api, permissionsLoading = false, canView, onCreate, playgroundPath, fleetDetailPath }: FleetShowcaseProps) {
   const location = useLocation();
   const locale = useContext(FleetStatusLocale);
   const [backend, setBackend] = useState<{ target?: FleetTarget; error?: string }>();
@@ -443,18 +447,71 @@ export function FleetShowcase({ api, permissionsLoading = false, canView, playgr
                     <p className="fleet:text-sm fleet:text-destructive">{listError}</p>
                     <Button variant="outline" onClick={handleRefresh}>重试</Button>
                   </div>
-                ) : rows.length === 0 ? (
-                  <Empty className="fleet:py-16">
-                    <EmptyHeader>
-                      <EmptyTitle>
-                        {hasFilters ? "未找到匹配的模型服务" : allRows.length > 0 ? "当前状态下暂无模型服务" : "暂无可用模型服务"}
-                      </EmptyTitle>
-                    </EmptyHeader>
-                    {hasFilters && (
-                      <Button variant="outline" onClick={clearFilters}>清除筛选</Button>
-                    )}
-                  </Empty>
-                ) : (
+                ) : rows.length === 0 ? (() => {
+                  const hasQueryFilters = Boolean(needle || hardwareFilter);
+                  const unreadyOption = statusFilterOptions.find((option) => option.value === "notReady");
+                  const stoppedOption = statusFilterOptions.find((option) => option.value === "stopped");
+                  const unreadyCount = Number(unreadyOption?.description || 0);
+                  const stoppedCount = Number(stoppedOption?.description || 0);
+                  const fallbackStatusOption =
+                    statusFilter === "ready"
+                      ? (unreadyOption && unreadyCount > 0 ? { option: unreadyOption, count: unreadyCount } : stoppedOption && stoppedCount > 0 ? { option: stoppedOption, count: stoppedCount } : undefined)
+                      : undefined;
+                  const emptyTitle = hasQueryFilters
+                    ? "未找到匹配的模型服务"
+                    : statusFilter === "ready" || allRows.length === 0
+                      ? "暂无可访问的模型服务"
+                      : "当前状态下暂无模型服务";
+                  const emptyDescription = hasQueryFilters
+                    ? "请尝试调整搜索关键词或硬件筛选条件。"
+                    : allRows.length === 0
+                      ? onCreate
+                        ? "您还没有部署任何模型服务，点击下方按钮即可开始。"
+                        : "当前集群尚未部署任何模型服务。"
+                      : statusFilter === "ready"
+                        ? onCreate
+                          ? `当前没有已就绪的模型服务（另有 ${allRows.length} 个服务处于其他状态），可切换上方状态查看，或点击下方按钮立即部署。`
+                          : `当前没有已就绪的模型服务（另有 ${allRows.length} 个服务处于其他状态），可切换上方状态查看。`
+                        : onCreate
+                          ? "可切换上方状态查看已有服务，或点击下方按钮立即部署新的模型服务。"
+                          : "当前状态下暂无模型服务，可切换上方状态筛选查看。";
+                  return (
+                    <Empty className="fleet:py-20">
+                      <EmptyHeader>
+                        <EmptyMedia>
+                          <Box className="fleet:size-10 fleet:text-muted-foreground/60" strokeWidth={1.5} aria-hidden />
+                        </EmptyMedia>
+                        <EmptyTitle>{emptyTitle}</EmptyTitle>
+                        <EmptyDescription>{emptyDescription}</EmptyDescription>
+                      </EmptyHeader>
+                      <EmptyContent>
+                        <div className="fleet:flex fleet:flex-wrap fleet:items-center fleet:justify-center fleet:gap-2">
+                          {hasQueryFilters ? (
+                            <Button type="button" variant="outline" onClick={clearFilters}>清除筛选</Button>
+                          ) : (
+                            <>
+                              {onCreate && (
+                                <Button type="button" variant="outline" onClick={onCreate}>
+                                  <Plus className="fleet:size-4" aria-hidden />
+                                  立即部署
+                                </Button>
+                              )}
+                              {fallbackStatusOption && (
+                                <Button
+                                  type="button"
+                                  variant="ghost"
+                                  onClick={() => setStatusFilter(fallbackStatusOption.option.value)}
+                                >
+                                  查看{fallbackStatusOption.option.rawLabel}服务 ({fallbackStatusOption.count})
+                                </Button>
+                              )}
+                            </>
+                          )}
+                        </div>
+                      </EmptyContent>
+                    </Empty>
+                  );
+                })() : (
                   <div className="fleet:grid fleet:gap-4 fleet:sm:grid-cols-2 fleet:lg:grid-cols-3">
                     {rows.map((fleet) => (
                       <FleetShowcaseCard

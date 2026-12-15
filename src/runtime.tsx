@@ -52,6 +52,8 @@ function FleetPage({ children }: { children: ReactNode }) {
 }
 
 function ModelServicesPage() {
+  const location = useLocation();
+  const navigate = useNavigate();
   const { hasPermission, loading: permissionsLoading } = usePermissions();
   return (
     <FleetPage>
@@ -59,6 +61,9 @@ function ModelServicesPage() {
         api={api}
         permissionsLoading={permissionsLoading}
         canView={!permissionsLoading && hasPermission(viewPermission)}
+        onCreate={hasPermission(createPermission)
+          ? () => navigate(createPath, { state: { from: location.pathname + location.search + location.hash, originState: { ...location.state, listEntry: location.state?.listEntry ?? location.key } } })
+          : undefined}
         playgroundPath={hasPermission("playground.use") ? (modelName) => `/playground?${new URLSearchParams({ model: modelName })}` : undefined}
         fleetDetailPath={({ metadata }) => `${deploymentsPath}/${encodeURIComponent(metadata.name)}/details?${new URLSearchParams({ namespace: metadata.namespace })}`}
       />
