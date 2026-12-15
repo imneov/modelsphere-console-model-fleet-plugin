@@ -17,6 +17,7 @@ const (
 	deletionDraining     = "draining"
 	deletionUninstalling = "uninstalling"
 	deletionNamespace    = "cleaning-namespace"
+	deletionAccess       = "cleaning-access"
 	deletionFleet        = "deleting-fleet"
 	fleetDeletionGrace   = 30 * time.Second
 )
@@ -126,6 +127,8 @@ func (s *Server) queueFleetDeletion(ctx context.Context, target, clusterUID, act
 			switch {
 			case obj.GetDeletionTimestamp() != nil:
 				op.Phase, op.DeleteAfter = deletionFleet, time.Now().UTC()
+			case op.AccessNextPhase != "" && op.AccessCleanedAt.IsZero():
+				op.Phase, op.Message = deletionAccess, "Clearing Console API key bindings"
 			case !op.NamespaceCleanupStarted.IsZero():
 				op.Phase, op.NamespaceCleanupStarted = deletionNamespace, time.Now().UTC()
 			case !op.Prepared:
@@ -164,6 +167,9 @@ func (s *Server) queueFleetDeletion(ctx context.Context, target, clusterUID, act
 			return empty, err
 		}
 		op.Deleting = true
+		if access := s.consoleAccess(target); access != nil {
+			op.AccessSite = access.Site
+		}
 		if record == nil {
 			_, err = s.fleetShutdown.create(ctx, target, op.FleetUID, op)
 		} else {

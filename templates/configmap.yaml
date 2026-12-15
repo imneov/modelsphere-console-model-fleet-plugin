@@ -19,6 +19,17 @@ data:
       namespace: {{ $fleets.namespace | quote }}
       swissBackend: {{ if $backends }}{{ $fleets.swissBackend | quote }}{{ else }}""{{ end }}
       defaultTarget: {{ $fleets.defaultTarget | quote }}
+      {{- with $fleets.consoleAccess }}
+      consoleAccess:
+        site: {{ required "inferenceFleets.consoleAccess.site is required" .site | quote }}
+        {{- with .target }}
+        target: {{ . | quote }}
+        {{- end }}
+        {{- if $fleets.rbac.allowDelete }}
+        url: {{ required "inferenceFleets.consoleAccess.url is required when deletion is enabled" .url | quote }}
+        tokenEnv: FLEET_CONSOLE_CLEANUP_TOKEN
+        {{- end }}
+      {{- end }}
       {{- if and $fleets.rbac.create (or $fleets.rbac.allowShutdown $fleets.rbac.allowDelete) }}
       memberAccess:
         {{- include "fleetd.memberAccess" . | nindent 8 }}

@@ -6,6 +6,7 @@ import { planValues, planWeightPath, type Fleet, type FleetApi, type ReleaseRefe
 import { FleetStatusIndicator, useStatusLabel } from "./FleetStatus";
 import { publishedStatus } from "./FleetList";
 import { FleetInvocationSheet } from "./FleetInvocationSheet";
+import type { InvocationScope } from "./modelAccess";
 import { fleetOperationMessage } from "./fleetOperationMessage";
 import { fleetModelKey, fleetServiceName, loadMemberServices, memberHealth, memberRecipePath, type MemberService } from "./memberServices";
 
@@ -14,6 +15,7 @@ interface FleetDetailProps {
   memberApi?: FleetApi;
   memberServicePath?: (member: ReleaseReference) => string;
   playgroundPath?: (modelName: string) => string;
+  invocationScope?: InvocationScope;
   error?: string;
   onBack: () => void;
   onRefresh: () => void;
@@ -137,13 +139,13 @@ function podLogPath(basePath: string | undefined, podName: string): string | und
   return `${basePath}${sep}${new URLSearchParams({ tab: "logs", pod: podName })}`;
 }
 
-export function FleetDetail({ fleet, memberApi, memberServicePath, playgroundPath, error, onBack, onRefresh }: FleetDetailProps) {
+export function FleetDetail({ fleet, memberApi, memberServicePath, playgroundPath, invocationScope, error, onBack, onRefresh }: FleetDetailProps) {
   const location = useLocation();
   const navigate = useNavigate();
   const [search, setSearch] = useSearchParams();
   const rawTab = search.get("tab") ?? "";
   const tab = ["members", "resources", "status"].includes(rawTab) ? rawTab : "overview";
-  const [invocation, setInvocation] = useState(false);
+  const [invocationOpen, setInvocationOpen] = useState(false);
   const [reload, setReload] = useState(0);
   const [services, setServices] = useState<Map<string, MemberService>>();
   const [nodes, setNodes] = useState<SwissNode[]>();
@@ -420,7 +422,7 @@ export function FleetDetail({ fleet, memberApi, memberServicePath, playgroundPat
 
   const headerActions = [
     ...(playgroundUrl ? [{ key: "playground", label: "打开实验场", onClick: () => navigate(playgroundUrl) }] : []),
-    { key: "invoke", label: "调用示例", onClick: () => setInvocation(true) },
+    ...(invocationScope ? [{ key: "invoke", label: "调用示例", onClick: () => setInvocationOpen(true) }] : []),
     { key: "refresh", label: "刷新", onClick: refresh },
   ];
 
@@ -458,7 +460,7 @@ export function FleetDetail({ fleet, memberApi, memberServicePath, playgroundPat
               ]} /></SectionCard>
               <SectionCard title="模型服务调用" actions={<div className="fleet:flex fleet:items-center fleet:gap-2">
                 {playgroundUrl && <Button variant="outline" size="sm" onClick={() => navigate(playgroundUrl)}>打开实验场</Button>}
-                <Button variant="outline" size="sm" onClick={() => setInvocation(true)}>调用示例</Button>
+                {invocationScope && <Button variant="outline" size="sm" onClick={() => setInvocationOpen(true)}>调用示例</Button>}
               </div>}>
                 {endpoint ? <PropertyList columns={1} labelClassName="fleet:w-24" valueClassName="fleet:whitespace-normal fleet:break-all" items={[
                   { label: "Base URL", value: <span className="fleet:inline-flex fleet:items-center fleet:gap-2"><code>{endpoint}</code><CopyButton text={endpoint} aria-label="复制访问地址" /></span> },
@@ -569,6 +571,6 @@ export function FleetDetail({ fleet, memberApi, memberServicePath, playgroundPat
         </TabsContent>
       </Tabs>
     </div>
-    {invocation && <FleetInvocationSheet fleet={fleet} withdrawn={withdrawn} onClose={() => setInvocation(false)} />}
+    {invocationScope && invocationOpen && <FleetInvocationSheet fleet={fleet.metadata} scope={invocationScope} onClose={() => setInvocationOpen(false)} />}
   </div>;
 }

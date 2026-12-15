@@ -1,45 +1,62 @@
-# 模型服务：前端接口契约
+# Model Services: Frontend API Contract
 
-Fleet API 由 fleetd 提供，经 Console 动态插件代理访问。快速创建的成员部署依旧调用 Swiss。
+The Fleet API is provided by fleetd and accessed through the Console dynamic plugin proxy. Member deployments in quick creation continue to use Swiss.
 
-## 1. 范围与调用入口
+## 1. Scope and API Entry Points
 
-| 项目 | 约定 |
+| Item | Contract |
 | --- | --- |
-| 插件页面 | `/inference-fleets`；快速创建 `/inference-fleets/new`。 |
-| Fleet API | 插件后端的 OAPI，前缀为 `/oapis/inference-fleets.modelsphere.dev/v1alpha1`。 |
-| Swiss API | 通过 `/oapis/swiss.modelsphere.dev/v1alpha1` 访问当前 Swiss 的 `/api`，兼容旧 Console 的 `/api/deploy`。 |
-| HTTP transport | 使用宿主 `getBusiness().console.apiFetch`，沿用登录与会话处理。 |
-| 请求与响应 | JSON；写请求设置 `Content-Type: application/json`，读取设置 `Accept: application/json`。 |
-| 站点范围 | 插件使用 Console 默认 Fleet 目标及其命名空间、网关配置，不提供集群切换。 |
-| 命名空间来源 | Fleet namespace 取列表响应的 `namespace`；新建成员的部署 namespace 与 Fleet 的 Kubernetes 资源名相同。恢复旧创建任务时沿用已保存的 namespace。 |
-| 前端提交范围 | POST 只提交 Fleet 名、对外模型名、操作 ID、成员 release 引用。Route、硬件、网关、消费者和凭据引用由 fleetd 解析。 |
+| Plugin pages | `/inference-fleets`; quick creation at `/inference-fleets/new`. |
+| Fleet API | The plugin backend's OAPI, with the prefix `/oapis/inference-fleets.modelsphere.dev/v1alpha1`. |
+| Swiss API | Access the current Swiss `/api` through `/oapis/swiss.modelsphere.dev/v1alpha1`; the legacy Console `/api/deploy` remains supported. |
+| HTTP transport | Use the host's `getBusiness().console.apiFetch` to retain its login and session handling. |
+| Requests and responses | JSON; set `Content-Type: application/json` for writes and `Accept: application/json` for reads. |
+| Site scope | The plugin uses Console's default Fleet target and its namespace and gateway configuration. It does not offer cluster switching. |
+| Namespace source | Read the Fleet namespace from `namespace` in the list response. The deployment namespace for new members has the same name as the Fleet's Kubernetes resource. When recovering an older creation task, retain its saved namespace. |
+| Frontend submission scope | POST submits only the Fleet name, public model name, operation ID, and member release references. fleetd resolves Route, hardware, gateway, consumer, and credential references. |
 
-所有路径参数分别使用 `encodeURIComponent`，查询参数使用 `URLSearchParams`。浏览器不读取后端 API Key，不自行构造 `X-Remote-*`。
+Encode each path parameter separately with `encodeURIComponent` and use `URLSearchParams` for query parameters. The browser must not read backend API keys or construct `X-Remote-*` headers itself.
 
-OAPI 集合使用无尾斜杠的资源路径。原 Fleet API 路径继续兼容已部署的前端。插件的 Fleet 列表、详情、创建及电源操作均省略 `target` 参数，使用默认目标。后端仍兼容显式目标参数。
+OAPI collections use resource paths without trailing slashes. The original Fleet API paths remain compatible with deployed frontends. The plugin omits the `target` parameter for Fleet list, detail, creation, and power operations to use the default target. The backend continues to accept explicit target parameters.
 
-正式路径使用下表的短横线拼法。此前发布的 OAPI 拼法继续作为兼容入口。
+The canonical paths use the hyphenated spelling shown below. Previously published OAPI spellings remain available for compatibility.
 
-以下路径均相对于 Fleet OAPI 前缀。列表与创建使用目标配置的 Fleet 命名空间。详情及子资源在路径中携带命名空间。
+All paths below are relative to the Fleet OAPI prefix. List and create operations use the Fleet namespace configured for the target. Detail and subresource paths include the namespace.
 
-| 方法 | 路径 | 用途 |
+| Method | Path | Purpose |
 | --- | --- | --- |
-| GET、POST | `/model-fleets` | 列表、创建 |
-| GET | `/namespaces/{namespace}/model-fleets/{name}` | 详情 |
-| POST | `/model-fleet-name-checks` | 校验服务名 |
-| POST | `/model-fleet-namespace-preparations` | 准备成员命名空间 |
-| GET | `/fleet-targets` | 查询目标和操作能力 |
-| PATCH | `/namespaces/{namespace}/model-fleets/{name}/withdraw` | 撤下流量 |
-| GET、PATCH | `/namespaces/{namespace}/model-fleets/{name}/shutdown` | 查询、提交关机 |
-| GET、PATCH | `/namespaces/{namespace}/model-fleets/{name}/startup` | 查询、提交开机 |
-| GET、DELETE | `/namespaces/{namespace}/model-fleets/{name}/deletion` | 查询、提交删除 |
+| GET, POST | `/model-fleets` | List, create |
+| GET | `/namespaces/{namespace}/model-fleets/{name}` | Get details |
+| POST | `/model-fleet-name-checks` | Validate the service name |
+| POST | `/model-fleet-namespace-preparations` | Prepare the member namespace |
+| GET | `/fleet-targets` | Query targets and operation capabilities |
+| PATCH | `/namespaces/{namespace}/model-fleets/{name}/withdraw` | Withdraw traffic |
+| GET, PATCH | `/namespaces/{namespace}/model-fleets/{name}/shutdown` | Query, request shutdown |
+| GET, PATCH | `/namespaces/{namespace}/model-fleets/{name}/startup` | Query, request startup |
+| GET, DELETE | `/namespaces/{namespace}/model-fleets/{name}/deletion` | Query, request deletion |
 
-`GET /oapis/inference-fleets.modelsphere.dev/v1alpha1/fleet-targets` 返回 `{defaultTarget, items}`。每项包含 `{id, label, swissPrefix, canDeploy, canShutdown, canDelete, shutdownAvailable}`。这些字段描述站点配置，前端同时使用 Console 的 UI 权限控制操作入口。多目标模式使用 `/api/inference-fleets/targets/{id}/deploy` 访问 Fleet 使用的 Swiss 接口。单目标使用该站点的 Console Swiss 代理。创建向导省略目标选择。恢复旧记录时校验账号、站点名、Fleet 命名空间及旧目标 ID 是否对应当前默认目标，匹配后移除旧目标 ID。
+`GET /oapis/inference-fleets.modelsphere.dev/v1alpha1/fleet-targets` returns `{defaultTarget, items}`. Each item contains `{id, label, swissPrefix, canDeploy, canShutdown, canDelete, shutdownAvailable}`. These fields describe site configuration; the frontend also uses Console UI permissions to control access to operations. In multi-target mode, use `/api/inference-fleets/targets/{id}/deploy` to access the Swiss API used by the Fleet. A single target uses that site's Console Swiss proxy. The creation wizard omits target selection. When recovering older records, verify that the account, site name, Fleet namespace, and old target ID correspond to the current default target, then remove the old target ID after a match.
 
-## 2. Fleet 数据类型
+### Console API Keys and Access Cleanup During Fleet Deletion
 
-以下是前端依赖的响应字段。允许服务端增加字段，前端忽略未知字段；可选字段缺省表示未知或尚未回填，不补成 `0`、空字符串或成功状态。
+Users select Fleets and change each key's scope on Console's "My API Keys" page. The plugin does not write consumer authorization mappings.
+
+Use the Chart to associate the plugin's `inferenceFleets.consoleAccess.site` with the Console authorization site. Set `target` to select a Fleet target, or omit it to use the default target. To enable deletion, also set `inferenceFleets.consoleAccess.url` to the Console service, and use `cleanupTokenSecret.name` and the optional `key` to reference credentials in fleetd's namespace. Console reads the same dedicated cleanup credential through `router.fleetAccess.cleanupTokenEnv`; Helm's `backendSecrets` can inject the corresponding Secret key into that environment variable.
+
+After passing deletion preflight checks, a managed model pool enters the `cleaning-access` phase. fleetd sends `POST /access/close` to Console with the original Fleet UID, target cluster UID, and a stable Fleet deletion task ID. Once Console confirms cleanup and returns 204, the task continues to shut down the service and delete it. Failed tasks are retained for retry. Direct Kubernetes deletion operates independently of this cleanup.
+
+### Invocation Examples for the Current User
+
+When the default target's `consoleAccessSite` is associated with a host that has managed inference enabled, the plugin uses `getInvocation` with the current session to read
+`GET /oapis/router.modelsphere.dev/v1alpha1/me/model-access?site={site}&fleetUID={uid}`.
+The response contains `defaultName`, Console's public `baseURL`, the current user's effective keys for this Fleet as `keys: [{id, name, masked}]`, and the key management entry point `apiKeysPath`.
+The example's `model` uses only the Fleet's default invocation name, and credentials come from the `MODELSPHERE_API_KEY` environment variable. The UI displays only key names and masks.
+
+Even when the key list is empty, display the default invocation name and management entry point so users can create or update keys. Failed reads can be retried. If the host does not provide this capability or the current target has no associated site, the plugin retains its deployment, member, status, and operational features.
+
+## 2. Fleet Data Types
+
+The frontend uses the following response fields. The server may add fields, and the frontend ignores unknown fields. An omitted optional field means unknown or not yet populated; do not replace it with `0`, an empty string, or a successful state.
 
 ```ts
 export interface FleetMemberInput {
@@ -51,12 +68,12 @@ export interface FleetMemberInput {
 export interface FleetCreateRequest {
   name: string;
   modelName: string;
-  operationId?: string | null; // API 可选，null 视为缺省；插件必须发送非空字符串。
+  operationId?: string | null; // Optional in the API; null means omitted. The plugin must send a nonempty string.
   members: FleetMemberInput[];
 }
 
 export interface FleetCondition {
-  type: string; // 当前使用 GatewaySynced、Ready、PolicyApplied；允许新增。
+  type: string; // Currently GatewaySynced, Ready, and PolicyApplied; additional types are allowed.
   status: "True" | "False" | "Unknown";
   observedGeneration?: number;
   reason?: string;
@@ -88,7 +105,7 @@ export interface FleetView {
     totalCapacity?: { readyReplicas?: number; maxConcurrency?: number };
     members?: Array<{
       name: string;
-      phase?: string; // Ready、Degraded、NotFound、Disabled；允许新增。
+      phase?: string; // Ready, Degraded, NotFound, Disabled; additional phases are allowed.
       readyReplicas?: number;
       effectiveWeight?: number;
       maxConcurrency?: number;
@@ -100,7 +117,7 @@ export interface FleetView {
     operationId?: string;
     request: Omit<FleetCreateRequest, "operationId">;
   };
-  shutdown?: FleetShutdownOperation; // 字段见关机接口。
+  shutdown?: FleetShutdownOperation; // See the shutdown API for fields.
 }
 
 export interface FleetListResponse {
@@ -111,21 +128,21 @@ export interface FleetListResponse {
 export interface ApiErrorBody {
   error: string;
   code?: string;
-  member?: string; // 对应请求 members[].name。
+  member?: string; // Corresponds to members[].name in the request.
 }
 ```
 
-`creation` 是 fleetd 写入并投影返回的恢复记录，不属于 ModelFleet 原生 spec/status。手工创建的 Fleet 可以完全没有该字段；列表照常显示，但不能把它自动认领为本次操作。`creation.request` 保留原始字段值及成员顺序，比较时不排序。不提供 operationId 的 API 创建仍返回 `creation.request`，但省略 `creation.operationId`；插件不能仅凭同名或相同成员自动认领它。
+`creation` is a recovery record written by fleetd and projected into the response; it is not part of the native ModelFleet spec/status. A manually created Fleet may omit this field entirely. Display it in the list as usual, but do not automatically claim it as part of the current operation. `creation.request` preserves original field values and member order; do not sort when comparing. API creation without an operationId still returns `creation.request` but omits `creation.operationId`. The plugin must not automatically claim such a Fleet based only on its name or matching members.
 
-## 3. 新增 Fleet 接口
+## 3. New Fleet APIs
 
-### 3.1 列表
+### 3.1 List
 
 ```http
 GET /oapis/inference-fleets.modelsphere.dev/v1alpha1/model-fleets
 ```
 
-成功：`200 OK`，响应为 `FleetListResponse`。没有分页、搜索或排序参数，前端在返回数据上搜索、排序和展开成员。空列表也返回权威 namespace：
+Success: `200 OK`, with a `FleetListResponse`. There are no pagination, search, or sort parameters. The frontend searches, sorts, and expands members using the returned data. Even an empty list returns the authoritative namespace:
 
 ```json
 {
@@ -134,7 +151,7 @@ GET /oapis/inference-fleets.modelsphere.dev/v1alpha1/model-fleets
 }
 ```
 
-下面是供 mock 使用的单成员示例。Route 名、UID、时间和 endpoint 均为示意，联调时读取实际返回值。
+The following single-member example can be used for mocks. Route names, UIDs, timestamps, and endpoints are illustrative; use actual response values during integration testing.
 
 ```json
 {
@@ -176,17 +193,17 @@ GET /oapis/inference-fleets.modelsphere.dev/v1alpha1/model-fleets
 }
 ```
 
-### 3.2 详情
+### 3.2 Details
 
 ```http
 GET /oapis/inference-fleets.modelsphere.dev/v1alpha1/namespaces/{namespace}/model-fleets/{name}
 ```
 
-成功：`200 OK`，直接返回 `FleetView`，没有 `fleet` 或 `item` 包装。
+Success: `200 OK`, returning `FleetView` directly, without a `fleet` or `item` wrapper.
 
-对象不存在，或 namespace 不属于配置站点：`404`、`code: FleetNotFound`。只有确认命中了已上线的 Fleet 详情接口后，才可把这个结果用于“对象缺失”的恢复判断；未知路径的 404、HTML 响应或 JSON 解析失败不能当作空列表或缺失对象。
+If the object does not exist or the namespace is outside the configured site, the response is `404` with `code: FleetNotFound`. Use this result to determine that an object is missing during recovery only after confirming that the request reached the deployed Fleet detail endpoint. A 404 for an unknown path, an HTML response, or a JSON parsing failure must not be treated as an empty list or a missing object.
 
-### 3.3 创建
+### 3.3 Create
 
 ```http
 POST /oapis/inference-fleets.modelsphere.dev/v1alpha1/model-fleets
@@ -205,21 +222,21 @@ Content-Type: application/json
 }
 ```
 
-| 字段 | 提交约束 |
+| Field | Submission constraints |
 | --- | --- |
-| `name` | Fleet 名。首版 POST 使用 1–63 位 DNS label：小写字母、数字、连字符，首尾为字母或数字。向导派生 release 时采用更严格的“字母开头、最多 50 位”，给 `-01` 后缀保留空间。GET 仍支持读取合法的手工 Fleet 名。 |
-| `modelName` | 1–200 个字符，不能全为空白。用户确认后按原值提交，服务端精确比较，不自动改大小写或替换名称。 |
-| `operationId` | API 可省略，兼容 `null` 视为省略；字符串为 1–128 个字符，显式空字符串返回 400。插件在首次 Install 前生成并持久保存非空字符串，此后重试使用相同值。推荐 UUID 或 32 位随机十六进制字符串。 |
-| `members` | 1–32 项，保留确认时的顺序。 |
-| `members[].name` | 1–63 位 DNS label，在本 Fleet 内唯一；建议使用稳定的 `member-01` 等标识。 |
-| `members[].namespace` | 已安装 release 的 namespace，1–63 位 DNS label。不是 Fleet namespace。 |
-| `members[].release` | Swiss 实际安装的 release 名。向导使用最多 53 位、字母开头的 DNS label，并以 Plan 返回的实际身份核对。 |
+| `name` | Fleet name. The initial POST API accepts a DNS label of 1–63 characters: lowercase letters, digits, and hyphens, starting and ending with a letter or digit. When deriving release names, the wizard uses the stricter rule of starting with a letter and allowing at most 50 characters, leaving room for the `-01` suffix. GET continues to support valid manually assigned Fleet names. |
+| `modelName` | 1–200 characters, not all whitespace. Submit the original value after user confirmation. The server compares it exactly, without changing case or substituting a name. |
+| `operationId` | Optional in the API; `null` is also treated as omitted for compatibility. A string must contain 1–128 characters; an explicit empty string returns 400. The plugin generates and persists a nonempty string before the first Install, then reuses it for retries. A UUID or a random 32-character hexadecimal string is recommended. |
+| `members` | 1–32 items, preserving their order at confirmation. |
+| `members[].name` | A DNS label of 1–63 characters, unique within this Fleet. Stable identifiers such as `member-01` are recommended. |
+| `members[].namespace` | The installed release's namespace, a DNS label of 1–63 characters. This is not the Fleet namespace. |
+| `members[].release` | The release name actually installed by Swiss. The wizard uses a DNS label of at most 53 characters starting with a letter, and verifies it against the actual identity returned in the Plan. |
 
-后端拒绝重复成员名、重复 `namespace/release` 或重复实际 Route。每个成员必须已安装完成，且 **Swiss `status.model` 与此请求的 `modelName` 精确相等**；Plan 的 `source.model` 是目录身份，不应用它替代 `status.model` 做发布校验。
+The backend rejects duplicate member names, duplicate `namespace/release` pairs, and duplicate resolved Routes. Each member must have completed installation, and **Swiss `status.model` must exactly match the request's `modelName`**. The Plan's `source.model` is the catalog identity; it must not replace `status.model` when validating publication.
 
-POST 仅接受上表字段，未知字段（包括自行指定 gateway、硬件或 Route）返回 `400 InvalidRequest`；请求体上限为 1 MiB，且只能包含一个 JSON 对象。网关配置由站点提供：消费者名单必须显式配置，`[]` 可发布但不允许任何消费者；配置缺省、无效 gateway 地址或 openresty 引用不满足站点范围时返回 `503 FleetUnavailable`。各成员完成校验后还会复查 Swiss 状态，期间变更返回 `409 MemberStateConflict`，前端先重新查询实际状态。
+POST accepts only the fields listed above. Unknown fields, including client-specified gateway, hardware, or Route values, return `400 InvalidRequest`. The request body is limited to 1 MiB and must contain exactly one JSON object. The site supplies gateway configuration: the consumer list must be explicitly configured; `[]` allows publication but authorizes no consumers. Missing configuration, an invalid gateway address, or an openresty reference outside the site's scope returns `503 FleetUnavailable`. After validating all members, the backend checks Swiss status again. Changes during this interval return `409 MemberStateConflict`; the frontend must query the actual state again first.
 
-成功：`201 Created`，响应体直接为 `FleetView`，`Location` 为详情路径。`creation` 形如：
+Success: `201 Created`, with `FleetView` directly as the response body and the detail path in `Location`. The `creation` field has this form:
 
 ```json
 {
@@ -235,86 +252,86 @@ POST 仅接受上表字段，未知字段（包括自行指定 gateway、硬件�
 }
 ```
 
-`201` 表示 Fleet 对象已创建，此时 `status` 可以缺省。前端返回列表并继续查询发布状态。同名 POST 始终 `409`，即使 operationId 相同也不转成成功；先 GET 核对创建结果。
+`201` means the Fleet object has been created; `status` may still be omitted. The frontend returns to the list and continues querying publication status. A POST with the same name always returns `409`, even when the operationId matches. Query with GET first to verify the creation result.
 
-### 3.4 关机
+### 3.4 Shutdown
 
-`PATCH /oapis/inference-fleets.modelsphere.dev/v1alpha1/namespaces/{namespace}/model-fleets/{name}/shutdown` 提交当前 Fleet 的 `{uid, generation}`，创建操作或继续可重试的关机。成功返回 `202` 或 `200`，响应为关机进度对象。同路径 GET 查询当前记录，`404` 表示当前没有进度可展示。列表和详情也可以通过可选的 `shutdown` 字段返回进度对象。
+`PATCH /oapis/inference-fleets.modelsphere.dev/v1alpha1/namespaces/{namespace}/model-fleets/{name}/shutdown` submits the current Fleet's `{uid, generation}` to create an operation or continue a retryable shutdown. Success returns `202` or `200` with a shutdown progress object. GET on the same path queries the current record; `404` means there is currently no progress to display. List and detail responses may also include the progress object in the optional `shutdown` field.
 
-| 字段 | 前端处理 |
+| Field | Frontend handling |
 | --- | --- |
-| `id`、`fleetUID` | 识别操作，核对进度属于当前 Fleet。 |
-| `phase` | `pending`、`withdrawing`、`scaling`、`verifying` 显示进度。打开进度面板时轮询，`completed` 或 `blocked` 停止轮询。 |
-| `gateway.state` | 显示模型服务状态。`pending` 显示「待关闭」，`withdrawn` 显示「已关闭」，`unknown` 显示「待核验」。 |
-| `members[]` | 按成员显示 release、阶段、失败原因，以及推理引擎和 CART 的期望副本、实际 Pod 数、退出中的 Pod 数。缺失的计数显示「待核验」，真实的 `0` 显示为零。 |
-| `message`、`updatedAt` | 显示服务端原因及最近更新时间。 |
+| `id`, `fleetUID` | Identify the operation and verify that the progress belongs to the current Fleet. |
+| `phase` | Display progress for `pending`, `withdrawing`, `scaling`, and `verifying`. Poll while the progress panel is open, and stop polling at `completed` or `blocked`. |
+| `gateway.state` | Display the model service state: pending shutdown for `pending`, closed for `withdrawn`, and awaiting verification for `unknown`. |
+| `members[]` | For each member, display its release, phase, failure reason, and the desired replicas, actual Pod count, and terminating Pod count for the inference engine and CART. Display missing counts as awaiting verification, and actual `0` values as zero. |
+| `message`, `updatedAt` | Display the server's reason and the latest update time. |
 
-`blocked` 显示「关机未完成」，有权限的用户可以继续关机。前端通过原关机接口请求继续，进度在服务端保存。打开页面时按目标集群重新读取进度。
+For `blocked`, show that shutdown is incomplete and allow authorized users to continue. The frontend requests continuation through the same shutdown API, and progress is persisted on the server. When the page opens, reload progress for the target cluster.
 
-## 4. 列表与成员显示规则
+## 4. List and member display rules
 
-| UI 内容 | 数据来源与规则 |
+| UI content | Data source and rules |
 | --- | --- |
-| 行主键 | `metadata.namespace + "/" + metadata.name`。 |
-| 对外模型名 | 非空 `spec.modelName`；缺省或空值回退 `metadata.name`。 |
-| 硬件、成员数 | 从 `spec.members` 取 hardware，成员数用数组长度。 |
-| 就绪副本、并发容量 | `status.totalCapacity.readyReplicas/maxConcurrency`。缺省显示 `—`，零显示 `0`。 |
-| 成员状态关联 | 以 `name` 连接 spec 和 status；不能按数组索引对应。 |
-| 期望副本 | `spec.members[].hardware.replicas`，表示 Fleet 声明值；不是实时伸缩目标。缺省显示 `—`，不从 minReplicas 或就绪数补值。 |
-| 实际权重 | `status.members[].effectiveWeight`，按原值显示。它是层级内的相对权重，不直接加百分号。 |
-| ModelRoute | `backend.modelRouteRef`。短名按 Fleet namespace 展示为 `namespace/name`；已有 `/` 的跨命名空间引用保持原值。 |
-| 统一地址 | 只显示实际 `status.endpoint`，不得从成员 URL 拼接，不再重复追加 `/v1`。创建预览中的预期地址可以来自 Swiss profile，但不能充当发布结果。 |
+| Row key | `metadata.namespace + "/" + metadata.name`. |
+| Public model name | Nonempty `spec.modelName`; fall back to `metadata.name` when absent or empty. |
+| Hardware and member count | Read hardware from `spec.members`; use the array length for the member count. |
+| Ready replicas and concurrency capacity | `status.totalCapacity.readyReplicas/maxConcurrency`. Display `—` when absent and `0` for zero. |
+| Member status association | Join spec and status by `name`, never by array index. |
+| Desired replicas | `spec.members[].hardware.replicas` is the value declared by the Fleet, not the live scaling target. Display `—` when absent; do not substitute minReplicas or the ready replica count. |
+| Effective weight | Display `status.members[].effectiveWeight` as returned. It is a relative weight within a tier; do not append a percent sign. |
+| ModelRoute | `backend.modelRouteRef`. Display short names as `namespace/name` using the Fleet namespace; preserve cross-namespace references that already contain `/`. |
+| Unified endpoint | Display only the actual `status.endpoint`. Do not construct it from member URLs or append `/v1` again. The expected endpoint in the creation preview may come from the Swiss profile, but must not be treated as the published endpoint. |
 
-跨命名空间 Route 在具备该能力的 autoconfig 上受支持，仍须接入同一套 openresty。后端负责校验；前端不因 namespace 不同而拒绝成员。
+Cross-namespace Routes are supported by autoconfig versions with this capability, but must still use the same openresty instance. The backend validates this; the frontend must not reject members solely because their namespaces differ.
 
-发布状态按以下顺序判定：
+Determine publication status in the following order:
 
-1. 每条 condition 独立判断是否对应当前 `metadata.generation`：优先使用其 `observedGeneration`，缺省才回退 `status.observedGeneration`。两者都缺省或不相等，该 condition 不作为当前结论。
-2. 当前 `GatewaySynced=False`：显示「同步失败」。即使总体 observedGeneration 仍旧、endpoint 已存在，也保留此错误。reason/message 在详情和操作进度查看。
-3. 当前 `GatewaySynced` 缺省、Unknown 或尚未 True：显示「发布中」。整个 status 缺省也走此分支。
-4. 当前 `GatewaySynced=True`、`PolicyApplied=False`：显示「流量异常」。
-5. 当前 `GatewaySynced=True`、`Ready=True`：显示「已就绪」；其他情况显示「待就绪」。
+1. Check each condition independently against the current `metadata.generation`: use its own `observedGeneration` first, falling back to `status.observedGeneration` only when absent. If both are absent or the selected value does not match, do not treat the condition as current.
+2. Current `GatewaySynced=False`: display “Sync failed”. Preserve this error even if the overall observedGeneration is stale and an endpoint already exists. Show reason/message in the details and operation progress views.
+3. Current `GatewaySynced` is absent, Unknown, or not yet True: display “Publishing”. Use this branch when the entire status is absent as well.
+4. Current `GatewaySynced=True` and `PolicyApplied=False`: display “Policy error”.
+5. Current `GatewaySynced=True` and `Ready=True`: display “Ready”; otherwise display “Pending”.
 
-成员的 `Disabled` 显示「已禁用」，`NotFound` 显示「路由不存在」，`Degraded` 显示「未就绪」，`Ready` 显示「已就绪」；未知或缺省 phase 显示「待同步」。不能仅凭 `readyReplicas > 0` 覆盖停用或未知状态。
+For members, display “Disabled” for `Disabled`, “No route” for `NotFound`, “Not ready” for `Degraded`, and “Ready” for `Ready`; display “Sync pending” when phase is unknown or absent. Do not override a disabled or unknown state based solely on `readyReplicas > 0`.
 
-状态中文不超过 5 字，英文不超过 14 个字符（含空格）。英文随宿主语言切换，映射统一定义于 `src/statusLabels.ts`。
+Status labels must not exceed 5 Chinese characters or 14 English characters, including spaces. English labels follow the host locale; all mappings are defined in `src/statusLabels.ts`.
 
-| 场景 | 中文状态 / 英文状态 |
+| Scenario | Chinese / English status labels |
 | --- | --- |
-| 发布及运行 | 发布中 / Publishing；同步失败 / Sync failed；服务关闭中 / Disabling；服务已关闭 / Service off；流量异常 / Policy error；已就绪 / Ready；待就绪 / Pending |
-| 关机 | 关机中 / Stopping；已关机 / Stopped；关机受阻 / Stop blocked |
-| 开机 | 开机中 / Starting；部分就绪 / Partly ready；已开机 / Started；开机受阻 / Start blocked |
-| 删除 | 删除中 / Deleting；已删除 / Deleted；删除受阻 / Delete blocked |
+| Publication and operation | 发布中 / Publishing; 同步失败 / Sync failed; 服务关闭中 / Disabling; 服务已关闭 / Service off; 流量异常 / Policy error; 已就绪 / Ready; 待就绪 / Pending |
+| Shutdown | 关机中 / Stopping; 已关机 / Stopped; 关机受阻 / Stop blocked |
+| Startup | 开机中 / Starting; 部分就绪 / Partly ready; 已开机 / Started; 开机受阻 / Start blocked |
+| Deletion | 删除中 / Deleting; 已删除 / Deleted; 删除受阻 / Delete blocked |
 
-开机时，首个原先启用的推理实例就绪后，Console 恢复统一入口。其余实例继续恢复，就绪后自动加入。开机进度的 `gatewayPublished` 表示网关已确认恢复入口，界面显示「入口已恢复」。所有成员恢复并确认网关配置后显示「已开机」。受阻时停止动画，错误原因可在详情或操作进度查看。
+During startup, Console restores the unified endpoint after the first previously enabled inference instance becomes ready. The remaining instances continue restoring and join automatically when ready. In startup progress, `gatewayPublished` means the gateway has confirmed that the endpoint is restored; display “Endpoint live”. Display “Started” after all members have been restored and the gateway configuration has been confirmed. Stop the animation when blocked; show the error reason in the details or operation progress view.
 
-| 主状态 | 说明字段中的阶段 |
+| Main status | Phases in the description field (Chinese / English) |
 | --- | --- |
-| 开机中 | 待开机 / Start queued；恢复实例中 / Restoring；服务恢复中 / Enabling |
-| 部分就绪 | 恢复实例中 / Restoring；入口已恢复 / Endpoint live |
-| 关机中 | 待关机 / Stop queued；服务关闭中 / Disabling；停止实例中 / Stop instances；核验关机中 / Checking stop |
-| 删除中 | 删除检查中 / Checking；服务关闭中 / Disabling；等待卸载 / Wait to remove；卸载中 / Uninstalling；清理服务中 / Cleaning up；回收空间中 / Reclaiming |
+| Starting | 待开机 / Start queued; 恢复实例中 / Restoring; 服务恢复中 / Enabling |
+| Partly ready | 恢复实例中 / Restoring; 入口已恢复 / Endpoint live |
+| Stopping | 待关机 / Stop queued; 服务关闭中 / Disabling; 停止实例中 / Stop instances; 核验关机中 / Checking stop |
+| Deleting | 删除检查中 / Checking; 清理授权中 / Clearing grants; 服务关闭中 / Disabling; 等待卸载 / Wait to remove; 卸载中 / Uninstalling; 清理服务中 / Cleaning up; 回收空间中 / Reclaiming |
 
-列表优先展示删除进度、未完成的开机进度、关机进度，再判断当前控制器状态。开机完成后，列表重新展示控制器状态；「已开机」用于开机进度窗口。删除完成后服务会从列表移除，「已删除」可在删除进度窗口查看。
+In the list, prioritize deletion progress, then unfinished startup progress, then shutdown progress, before evaluating the current controller status. Once startup completes, the list returns to displaying controller status; “Started” is used in the startup progress window. After deletion completes, the service is removed from the list; “Deleted” remains visible in the deletion progress window.
 
-展开行的推理实例健康状态：读取中 / Loading、状态未知 / Unknown、删除中 / Deleting、实例不存在 / Missing、部署异常 / Deploy failed、部署中 / Deploying、无运行实例 / Stopped、未就绪 / Not ready、部分就绪 / Partly ready、健康 / Healthy。
+Inference instance health labels in expanded rows are: Loading, Unknown, Deleting, Missing, Deploy failed, Deploying, Stopped, Not ready, Partly ready, and Healthy.
 
-建议可见列表每 5 秒刷新一次；请求失败退避至 15–30 秒并显示错误，页面隐藏或卸载时停止定时器。保留手动刷新，避免并发重复查询。轮询只是读取，不触发重新创建。
+The recommended refresh interval for the visible list is 5 seconds. On request failure, back off to 15–30 seconds and display the error. Stop timers when the page is hidden or unmounted. Keep manual refresh available and avoid duplicate concurrent queries. Polling only reads state; it must not trigger recreation.
 
-## 5. 权限与错误
+## 5. Permissions and errors
 
-Console 按 HTTP 方法检查 `backends/inference-fleets`。权限覆盖配置中的全部 Fleet 目标。
+Console checks `backends/inference-fleets` permissions according to the HTTP method. These permissions cover all configured Fleet targets.
 
-| 操作 | UI 权限 | Console 权限 |
+| Operation | UI permission | Console permission |
 | --- | --- | --- |
-| 列表、详情与进度查询 | `inference-fleets.view` | `get` |
-| 名称检查、命名空间准备、创建 | `inference-fleets.create` | `create` |
-| 开机、关机、撤回 | `inference-fleets.shutdown` | `update` |
-| 删除 | `inference-fleets.delete` | `delete` |
+| List, details, and progress queries | `inference-fleets.view` | `get` |
+| Name checks, namespace preparation, and creation | `inference-fleets.create` | `create` |
+| Startup, shutdown, and withdrawal | `inference-fleets.shutdown` | `update` |
+| Deletion | `inference-fleets.delete` | `delete` |
 
-浏览器直接请求 Swiss 时，Console 按对应 Swiss backend 的 `get/create` 权限放行。Fleet 的目标内 Swiss 代理使用 Fleet backend 的 `get/create` 权限，仅开放 Fleet 使用的查询、Plan、Diff、Install 和 Apply。站点的 `allowDeploy` 仍由 Swiss 和部署流程检查。fleetd 用自己的 Kubernetes 和 Swiss 服务凭据执行业务操作。前端仍须处理接口返回的 403。
+When the browser requests Swiss directly, Console checks the corresponding Swiss backend's `get/create` permissions. The Swiss proxy within a Fleet target uses the Fleet backend's `get/create` permissions and exposes only the queries, Plan, Diff, Install, and Apply operations used by Fleet. Swiss and the deployment workflow still check the site's `allowDeploy`. fleetd performs business operations using its own Kubernetes and Swiss service credentials. The frontend must still handle 403 responses from the APIs.
 
-Fleet handler 的业务错误包含 `code`；Console 通用登录/授权中间件和 Swiss 错误可能只有 `{ "error": "..." }`，因此 `code` 必须可选。错误适配器保存 HTTP status、error、code、member；不依赖英文 message 做业务分支。
+Business errors from Fleet handlers include `code`; errors from Console's shared authentication/authorization middleware and Swiss may contain only `{ "error": "..." }`, so `code` must be optional. The error adapter preserves HTTP status, error, code, and member; business logic must not branch on English messages.
 
 ```json
 {
@@ -324,47 +341,47 @@ Fleet handler 的业务错误包含 `code`；Console 通用登录/授权中间�
 }
 ```
 
-| HTTP / code | 前端处理 |
+| HTTP / code | Frontend handling |
 | --- | --- |
-| `400 InvalidRequest` | 展示输入错误，不自动重试。 |
-| `401`，code 可缺省 | Console 用户会话失效时交给宿主恢复登录，保留操作记录，登录后先查询实际状态。 |
-| `403 Forbidden` 或无 code | 提示无权限，保留记录，停止写操作。 |
-| `403 DeploymentDisabled` | 提示站点未开放部署。 |
-| `404 FleetNotFound` | 仅在 Fleet 详情调用中表示缺失。 |
-| `409 FleetAlreadyExists` | GET 同名 Fleet；operationId、原请求及实际引用一致才可视作本次已完成。 |
-| `409 ModelNameConflict` | 提示统一模型名被占用，重新检查输入。 |
-| `409 MemberNotReady` | 查询对应成员状态；正在部署则等待，失败则进入恢复流程。 |
-| `409 MemberRoutePending` | 保留已安装成员，继续查 Route；就绪后重试 Fleet POST。 |
-| `409 MemberStateConflict` | 核对归属或部署状态，不覆盖现有对象。 |
-| `422 ModelNameMismatch/GatewayMismatch/AmbiguousModelRoute/HardwareUnresolved` | 定位 member 并展示原因，修正后重新检查。 |
-| `502 UpstreamError/ClusterAccessDenied` | 上游不可达或 Console ServiceAccount 缺权；不能显示成空列表或成员未创建。 |
-| `503 FleetUnavailable` | 站点配置、连接或 CRD 不可用，提示功能暂不可用。 |
-| `500 InternalError`、其他错误或非 JSON 响应 | 展示失败并保留记录；写请求的结果未知时先查询实际状态。 |
+| `400 InvalidRequest` | Display the input error; do not retry automatically. |
+| `401`, code may be absent | When the Console user session expires, let the host restore login. Preserve the operation record and query actual state first after login. |
+| `403 Forbidden` or no code | Display a permission error, preserve the record, and stop write operations. |
+| `403 DeploymentDisabled` | Indicate that deployment is disabled for the site. |
+| `404 FleetNotFound` | Indicates a missing object only in a Fleet details request. |
+| `409 FleetAlreadyExists` | GET the Fleet with the same name. Treat the current operation as completed only if operationId, the original request, and actual references all match. |
+| `409 ModelNameConflict` | Indicate that the unified model name is already in use and recheck the input. |
+| `409 MemberNotReady` | Query the member's status. Wait if it is deploying; enter recovery if it has failed. |
+| `409 MemberRoutePending` | Preserve installed members and continue querying the Route; retry Fleet POST when it is ready. |
+| `409 MemberStateConflict` | Verify ownership or deployment state; do not overwrite existing objects. |
+| `422 ModelNameMismatch/GatewayMismatch/AmbiguousModelRoute/HardwareUnresolved` | Identify the member and display the reason; recheck after correction. |
+| `502 UpstreamError/ClusterAccessDenied` | The upstream is unreachable or the Console ServiceAccount lacks permissions. Do not display this as an empty list or an uncreated member. |
+| `503 FleetUnavailable` | Site configuration, connectivity, or CRDs are unavailable. Indicate that the feature is temporarily unavailable. |
+| `500 InternalError`, other errors, or non-JSON responses | Display the failure and preserve the record. If the outcome of a write request is unknown, query actual state first. |
 
-## 6. 快速创建复用的 Swiss API
+## 6. Swiss APIs reused by quick creation
 
-以下为现有接口摘要，均使用目标发现返回的 `swissPrefix`。完整定义见 [Swiss OpenAPI](/Users/cattan/Documents/git_repos/modelsphere/swiss/docs/openapi.yaml:739) 和 [现有前端 API](/Users/cattan/Documents/git_repos/modelsphere/console/web/src/modules/swiss/lib/api.ts:1051)。
+The following summarizes the existing APIs. All use the `swissPrefix` returned by target discovery. For complete definitions, see [Swiss OpenAPI](/Users/cattan/Documents/git_repos/modelsphere/swiss/docs/openapi.yaml:739) and the [existing frontend API](/Users/cattan/Documents/git_repos/modelsphere/console/web/src/modules/swiss/lib/api.ts:1051).
 
-| 方法与相对路径 | 前端使用的响应或请求 |
+| Method and relative path | Response or request used by the frontend |
 | --- | --- |
-| `GET /cluster?catalogRefs=false` | `name`、`namespace?`、`allowDeploy`、`catalogs?`、`llmservice?`、`clusterUID?`。只读目录配置，跳过目录索引。多目标时，Console 使用配置中与目标 Kubernetes 连接配对的 Swiss。Swiss 提供 `clusterUID` 时，Console 拒绝不匹配的请求。 |
-| `GET /profile` | `{profile?, error?, ...}`。HTTP 200 也可能没有 profile 而带 error，必须检查。 |
-| `GET /catalog?catalog=...` | `{name, ref, schema, models, ...}`。第一步只读取当前目录，切换时按需加载，向导内复用成功结果。 |
-| `GET /deployments?catalogRefs=false` | 成员定位使用分页部署列表，跳过 catalog ref 漂移比对。 |
-| `GET /catalog/{model}?catalog=...&variant=...&version=...` | 配方详情，含 `variant`、`schema`、当前站点解析后的 `localPath` 等。向导用 `localPath` 预填权重目录，实际生效值以成员 Plan 为准。 |
-| `GET /nodes` | 读取当前 Swiss 的 `{cluster?, nodes, usageError?, ...}`；有 `cluster` 时核对所选集群。基础字段为 `GPUProduct/GPUResource/GPUs/Ready/Schedulable`，用量字段为 `gpusUsed/gpusFree`。缺省用量不能当 0。 |
-| `POST /plans` | 传 PlanRequest，200 直接返回 Plan，保存完整请求和响应。 |
-| `POST /diff` | `{planHash}` → 200 `{planHash, changed, output, revision, exists}`。 |
-| `POST /install` | `{planHash, note, applyWith}` → 200 `{planHash, release, revision, output, status, statusError?}`。 |
-| `POST /apply` | 失败成员恢复用 `{planHash, note, applyWith, expectRevision}`；成功响应同 Install。 |
-| `GET /releases/{namespace}/{release}/status` | `exists, backend?, revision, helmStatus?, planStatus?, llmservice?, model?, route?, uid?, external?, editedInPlace?`。 |
-| `GET /releases/{namespace}/{release}/plan` | 当前 Plan，直接返回对象。 |
-| `GET /releases/{namespace}/{release}/objects` | `{objects:[{ref, live?, missing?, error?}]}`；ref 包含 apiVersion、kind、namespace、name。 |
-| `GET /releases/{namespace}/{release}/revisions` | `{release, namespace, revisions:[...]}`。 |
-| `GET /releases/{namespace}/{release}/revisions/{revision}/plan` | 指定 revision 的 Plan。 |
-| `GET /runs?namespace=...&release=...` | `{runs, hasStore}`；run 包含 action、planHash、note、revision、error、startedAt、endedAt 等。 |
+| `GET /cluster?catalogRefs=false` | `name`, `namespace?`, `allowDeploy`, `catalogs?`, `llmservice?`, `clusterUID?`. Read catalog configuration without fetching catalog indexes. With multiple targets, Console uses the Swiss instance paired with the target's Kubernetes connection in the configuration. When Swiss provides `clusterUID`, Console rejects requests with a mismatched identity. |
+| `GET /profile` | `{profile?, error?, ...}`. An HTTP 200 response can contain an error without a profile; check for this. |
+| `GET /catalog?catalog=...` | `{name, ref, schema, models, ...}`. Initially read only the current catalog, load others on demand when switching, and reuse successful results within the wizard. |
+| `GET /deployments?catalogRefs=false` | Use the paginated deployment list to locate members, skipping catalog ref drift comparisons. |
+| `GET /catalog/{model}?catalog=...&variant=...&version=...` | Recipe details, including `variant`, `schema`, and `localPath` resolved for the current site. The wizard prefills the weights directory with `localPath`; the member Plan determines the effective value. |
+| `GET /nodes` | Read `{cluster?, nodes, usageError?, ...}` from the current Swiss instance; when `cluster` is present, verify it against the selected cluster. Basic fields are `GPUProduct/GPUResource/GPUs/Ready/Schedulable`; usage fields are `gpusUsed/gpusFree`. Missing usage values must not be treated as 0. |
+| `POST /plans` | Send a PlanRequest; a 200 response returns the Plan directly. Save the complete request and response. |
+| `POST /diff` | `{planHash}` → 200 `{planHash, changed, output, revision, exists}`. |
+| `POST /install` | `{planHash, note, applyWith}` → 200 `{planHash, release, revision, output, status, statusError?}`. |
+| `POST /apply` | Use `{planHash, note, applyWith, expectRevision}` to recover a failed member; the success response is the same as Install. |
+| `GET /releases/{namespace}/{release}/status` | `exists, backend?, revision, helmStatus?, planStatus?, llmservice?, model?, route?, uid?, external?, editedInPlace?`. |
+| `GET /releases/{namespace}/{release}/plan` | The current Plan, returned directly as an object. |
+| `GET /releases/{namespace}/{release}/objects` | `{objects:[{ref, live?, missing?, error?}]}`; ref contains apiVersion, kind, namespace, and name. |
+| `GET /releases/{namespace}/{release}/revisions` | `{release, namespace, revisions:[...]}`. |
+| `GET /releases/{namespace}/{release}/revisions/{revision}/plan` | The Plan for the specified revision. |
+| `GET /runs?namespace=...&release=...` | `{runs, hasStore}`; each run includes action, planHash, note, revision, error, startedAt, endedAt, and other fields. |
 
-快速创建 PlanRequest 使用这些既有字段：
+The quick creation PlanRequest uses these existing fields:
 
 ```ts
 interface FleetMemberPlanRequest {
@@ -383,79 +400,79 @@ interface FleetMemberPlanRequest {
 }
 ```
 
-每组 GPU 独立选兼容配方，`gpuProducts` 只填写该组产品，`serviceId` 使用成员独立 release 名。按配方拓扑把卡数换算成完整推理实例；多节点配方还须检查卡在节点上的分布，不能只用总卡数除法。固定推理实例数写入 `replicaCount` 并关闭 scaler；弹性范围写入已有 `scaler.enabled/minReplicas/maxReplicas`。开启 `modelRoute.enabled`。最终部署能力以 Swiss Plan/Diff 接受的内容为准。
+Choose a compatible recipe independently for each GPU group. Set `gpuProducts` to only that group's products, and use the member's individual release name as `serviceId`. Convert GPU counts into complete inference instances according to the recipe topology. For multi-node recipes, also check how GPUs are distributed across nodes; dividing the total GPU count is insufficient. For a fixed instance count, set `replicaCount` and disable the scaler; for an elastic range, use the existing `scaler.enabled/minReplicas/maxReplicas` fields. Enable `modelRoute.enabled`. The deployment capabilities ultimately available are those accepted by Swiss Plan/Diff.
 
-`model` 用所选目录 ID 查找配方，`overrides.model.name` 使用用户填写的 Fleet 对外模型名。同一 Fleet 的每个新成员都使用该覆盖值。
+Use the selected catalog model ID in `model` to look up the recipe, and set `overrides.model.name` to the Fleet's public model name entered by the user. Every new member of the same Fleet uses this override.
 
-Plan 返回后，核对实际 `release.name/namespace`、配方版本、推理实例范围、警告和模型名，再执行 Diff。模型名按合并 Plan 的 `model.name` 取值，缺省回退 `source.model`，与用户确认的 modelName 精确比较；合并遵循 Swiss layer 顺序和覆盖语义。发布前再次查询实际 `status.model`。`/probe` 不替代此约束。
+After receiving the Plan, verify the actual `release.name/namespace`, recipe version, inference instance range, warnings, and model name before running Diff. Read the model name from `model.name` in the merged Plan, falling back to `source.model` if absent, and compare it exactly with the user-confirmed modelName. Merging follows Swiss layer order and override semantics. Query the actual `status.model` again before publishing. `/probe` does not replace this requirement.
 
-`applyWith` 为 `helm` 或 `llmsvc`，预览时按站点能力和配方确定并保存；后续恢复不切换后端。已有 release 的恢复使用实际 backend。`expectRevision` 使用本次 Diff 返回值，409 后重新读取和 Diff，不能删除该字段绕过冲突。
+`applyWith` is `helm` or `llmsvc`; determine it during preview based on site capabilities and the recipe, and save it. Do not switch backends during subsequent recovery. When recovering an existing release, use its actual backend. Set `expectRevision` to the value returned by the current Diff. After a 409, reread the state and run Diff again; do not remove this field to bypass the conflict.
 
-## 7. 创建顺序与持久化
+## 7. Creation sequence and persistence
 
 ```text
-GET Fleet 列表，保存 Fleet namespace
-  → 读取 Swiss 目录、站点、节点
-  → 每个成员 Plan → Diff
-  → 展示实际 release / 配方版本 / 推理实例范围 / 差异
-  → 用户确认一次，保存操作记录
-  → POST /oapis/inference-fleets.modelsphere.dev/v1alpha1/model-fleet-namespace-preparations，提交 {name, operationId}，记录返回的可选 managedNamespaceUID
-  → 逐成员 Install → 查询实际状态与 ModelRoute
-  → 全部完成后 POST Fleet，托管命名空间随请求传入 managedNamespaceUID
-  → 201 或 GET 确认本次已创建 → 返回列表跟踪发布状态
+GET the Fleet list and save the Fleet namespace
+  → Read Swiss catalogs, site configuration, and nodes
+  → Plan → Diff for each member
+  → Display actual releases / recipe versions / inference instance ranges / diffs
+  → Obtain one user confirmation and save the operation record
+  → POST /oapis/inference-fleets.modelsphere.dev/v1alpha1/model-fleet-namespace-preparations with {name, operationId}; record the optional managedNamespaceUID returned
+  → Install each member → Query actual status and ModelRoute
+  → Once all members are complete, POST the Fleet; include managedNamespaceUID for a managed namespace
+  → A 201 response or GET confirms creation by this operation → Return to the list to track publication status
 ```
 
-首次写请求发出前持久化以下内容，并在每个状态变化时保存：
+Persist the following before sending the first write request, and save it after every state change:
 
-- 操作 ID、Console 站点身份、登录用户、Fleet namespace、完整 FleetCreateRequest。
-- 每个成员的原 PlanRequest、完整已确认 Plan、planHash、Diff 内容及 revision、applyWith、推理实例范围。
-- 每个成员的阶段、是否已提交、最近错误、成功 revision、可取得的对象 UID、实际 ModelRoute 引用。
-- Fleet POST 是否已提交及成功返回的 Fleet UID。
+- Operation ID, Console site identity, signed-in user, Fleet namespace, and complete FleetCreateRequest.
+- Each member's original PlanRequest, complete confirmed Plan, planHash, Diff contents and revision, applyWith, and inference instance range.
+- Each member's phase, whether its request has been submitted, latest error, successful revision, available object UIDs, and actual ModelRoute reference.
+- Whether the Fleet POST has been submitted and the Fleet UID returned on success.
 
-Install 的 `note` 统一携带可识别的标记，例如 `inference-fleets:<operationId>:<memberName>`。存储中不包含登录 token 或网关凭据。页面刷新、断线或重新登录后先查询实际状态，再恢复步骤。原始确认之外的计划变化需要重新展示 Diff 并确认。
+Include a consistent, identifiable marker in the Install `note`, such as `inference-fleets:<operationId>:<memberName>`. Do not store login tokens or gateway credentials. After a page refresh, disconnection, or sign-in, query actual state before resuming. Plan changes outside the original confirmation require displaying the Diff again and obtaining confirmation.
 
-## 8. 恢复决策
+## 8. Recovery decisions
 
-| 查询得到的实际状态 | 下一步 |
+| Actual state returned by queries | Next step |
 | --- | --- |
-| Fleet 已存在，creation.operationId、creation.request 和实际成员引用均一致 | 本次 Fleet 已创建，记录 UID 并返回列表。存在已保存 UID 时也必须一致。 |
-| Fleet 同名但操作记录缺失、不一致或 UID 已变化 | 显示冲突，不认领、不覆盖。 |
-| 成员 applying、Helm pending 或 operator 正在重试 | 等待并刷新状态，不再次 Install/Apply。 |
-| 成员已安装、身份及确认计划一致，Route 已存在 | 记为完成；后续流程不重新安装它。 |
-| 成员已安装但 Route 尚未生成 | 保留安装完成状态，继续查询 objects。 |
-| 实际 release 未创建，且上次安装已失败或尚未提交 | 使用已确认 hash 重试 Install。 |
-| Install 响应丢失，暂未发现实际对象 | 有限次数查询 status/plan/objects/runs；无进行中证据后才尝试原 hash 的 Install，409 则回到查询。空 runs 本身不能证明操作未开始。 |
-| 留下属于本次操作的失败 release | 核对身份和计划，重新 Diff，展示恢复动作，经用户继续后 Apply，携带新 expectRevision。 |
-| 发现外部管理、卸载中、身份变化或未经确认的配置变化 | 提示冲突，不自动覆盖或卸载。 |
-| 全部成员完成，只有 Fleet POST 失败 | 先 GET Fleet；确认缺失时只重试 Fleet POST。 |
-| Fleet 已创建，GatewaySynced=False | 列表展示失败原因并继续读取状态；不重装成员、不再次创建 Fleet。 |
+| The Fleet exists, and creation.operationId, creation.request, and actual member references all match | The Fleet was created by this operation. Record its UID and return to the list. Any previously saved UID must also match. |
+| A Fleet with the same name exists, but the operation record is missing or inconsistent, or the UID has changed | Show a conflict; do not claim or overwrite it. |
+| A member is applying, Helm is pending, or the operator is retrying | Wait and refresh status; do not run Install/Apply again. |
+| A member is installed, its identity and confirmed Plan match, and its Route exists | Mark it complete; do not reinstall it in subsequent steps. |
+| A member is installed but its Route has not been generated | Preserve its installed state and continue querying objects. |
+| The actual release has not been created, and the previous installation failed or has not been submitted | Retry Install with the confirmed hash. |
+| The Install response was lost, and no actual objects have been found yet | Query status/plan/objects/runs a bounded number of times. Try Install with the original hash only when there is no evidence of an operation in progress; return to querying on a 409. Empty runs alone do not prove that the operation never started. |
+| A failed release belonging to this operation remains | Verify identity and Plan, run Diff again, display the recovery action, and run Apply with the new expectRevision after the user chooses to continue. |
+| External management, uninstallation in progress, identity changes, or unconfirmed configuration changes are detected | Show a conflict; do not automatically overwrite or uninstall. |
+| All members are complete, and only the Fleet POST failed | GET the Fleet first; retry only the Fleet POST once its absence is confirmed. |
+| The Fleet was created, and GatewaySynced=False | Show the failure reason in the list and continue reading status; do not reinstall members or create the Fleet again. |
 
-必须处理的现有 Swiss 语义：
+The following existing Swiss semantics must be handled:
 
-- `status.exists=true` 可能只有 Plan 记录；结合 Helm revision/status、planStatus 和 LLMService 判断真实 release。`/objects` 返回 200 空数组不代表查询失败，逐项的 `missing/error` 也要处理。
-- Swiss 的安装在浏览器请求断开后仍会继续；HTTP 失败不等于部署失败。Install/Apply 成功后也查询实际状态和 Route，再发布 Fleet。
-- 自动伸缩会修改当前 hash 和 note。用原成功 run、原始计划和对象身份核对本次操作，允许已授权的 `layers.autoscale` 及派生内容变化；不重放旧 Plan 重置已成功成员。缺少足够证据时停止自动恢复，提示核对。
-- 计划库丢失时 Install/Apply 可能 404（hash 不存在）或 503（无库）；这不是 FleetNotFound，也不证明 release 缺失。Swiss 没有任意完整 Plan 上传接口，GET 当前 Plan 不会重新登记 hash。使用保存的 PlanRequest 重新 Plan + Diff；仅当 hash、配方身份和确认内容均一致时沿用原确认，否则重新确认。库仍不可用时保留记录等待恢复。
-- `/runs` 无数据库时返回 `{runs:[],hasStore:false}`；不要把它当作“从未执行”。记录可能在操作结束才写入。
-- `additionalAnnotations` 当前只允许 `swiss.modelsphere.dev/inputs`，不向 Swiss 发送自造 operationId annotation。Fleet 的 operationId 由 fleetd 在创建 Fleet 时保存。
+- `status.exists=true` may indicate only a Plan record. Use Helm revision/status, planStatus, and LLMService together to determine whether the actual release exists. A 200 response from `/objects` with an empty array is not a query failure; handle each item's `missing/error` as well.
+- Swiss installation continues after the browser request disconnects; an HTTP failure does not imply a deployment failure. Even after a successful Install/Apply, query actual status and the Route before publishing the Fleet.
+- Autoscaling changes the current hash and note. Verify this operation using the original successful run, original Plan, and object identity, allowing authorized changes to `layers.autoscale` and derived content. Do not replay an old Plan to reset a successful member. If evidence is insufficient, stop automatic recovery and prompt for verification.
+- If the Plan store is lost, Install/Apply may return 404 (hash not found) or 503 (no store). This is not FleetNotFound and does not prove that the release is absent. Swiss has no API for uploading an arbitrary complete Plan, and GET for the current Plan does not register its hash again. Run Plan + Diff again using the saved PlanRequest. Reuse the original confirmation only if the hash, recipe identity, and confirmed contents all match; otherwise obtain confirmation again. If the store remains unavailable, retain the record and wait for recovery.
+- Without a database, `/runs` returns `{runs:[],hasStore:false}`; do not interpret this as "never executed." Records may be written only when an operation finishes.
+- `additionalAnnotations` currently allows only `swiss.modelsphere.dev/inputs`; do not send a custom operationId annotation to Swiss. fleetd saves the Fleet's operationId when creating the Fleet.
 
-相关依据：[Swiss Apply](/Users/cattan/Documents/git_repos/modelsphere/swiss/internal/server/deploy.go:844)、[自动伸缩](/Users/cattan/Documents/git_repos/modelsphere/swiss/internal/server/autoscale_loop.go:384)、[操作记录](/Users/cattan/Documents/git_repos/modelsphere/swiss/internal/server/deploy.go:1216)。
+References: [Swiss Apply](/Users/cattan/Documents/git_repos/modelsphere/swiss/internal/server/deploy.go:844), [autoscaling](/Users/cattan/Documents/git_repos/modelsphere/swiss/internal/server/autoscale_loop.go:384), and [operation records](/Users/cattan/Documents/git_repos/modelsphere/swiss/internal/server/deploy.go:1216).
 
-## 9. 前端 agent 的修改与验收清单
+## 9. Frontend agent implementation and acceptance checklist
 
-1. `src/api.ts` 使用上表的 OAPI 路径。`listFleets()` 保留 `{namespace, items}`。详情和创建按裸 Fleet 解析，保留 metadata、creation、可选 code/member，创建提交 operationId。
-2. `src/creation.ts`：保存原始 PlanRequest 和完整 Plan；恢复比较操作记录、UID、成员顺序及实际 Route；覆盖失败 release 的 Diff/Apply、hash 丢失和自动伸缩分支。
-3. `src/FleetList.tsx`：缺失状态显示「发布中」；按当前 generation 判断条件；正确展示 Disabled/NotFound，保留未知与零的区别。
-4. `src/runtime.tsx`、`src/QuickCreate.tsx`：使用权威 namespace；UI 保留 `inference-fleets.view/create`，Fleet API 权限由 Console 按 `backends/inference-fleets` 校验；处理真实 403；保留逐项进度和恢复入口；201 后返回列表并轮询。
-5. preview/mock 使用本文响应格式，覆盖空列表、手工 Fleet、无 status、旧 generation、当前同步失败但 endpoint 存在、实际权重为 0、用户会话过期。已有旧代理错误兼容分支可以保留，但不作为本版 Fleet 新接口的必需契约。
-6. 联调 `llm-route/qwen-trial`：一行 H800、1 成员、1 就绪副本、并发容量 50，展开显示实际 Route。
-7. 验收只读权限、Fleet 与 Swiss 分别缺权、Console SA 缺权、同名冲突、第二成员失败恢复、Install/Fleet 响应丢失、Fleet 单独重试，以及第一成员自动伸缩后恢复第二成员。
-8. 验证 OAPI 集合和详情请求经 Console 动态代理直接转发。双硬件验收须得到两个 release、两条 Route、一行 Fleet，并通过实际 status.endpoint 使用统一 modelName 完成真实推理；前端开发完成不等于集群验收已通过。
+1. `src/api.ts`: use the OAPI paths listed above. Preserve `{namespace, items}` in `listFleets()`. Parse detail and creation responses as unwrapped Fleet objects, retaining metadata, creation, and optional code/member; submit operationId during creation.
+2. `src/creation.ts`: save the original PlanRequest and complete Plan; compare operation records, UIDs, member order, and actual Routes during recovery; cover Diff/Apply for failed releases, missing hashes, and autoscaling branches.
+3. `src/FleetList.tsx`: show "Publishing" when status is missing; evaluate conditions against the current generation; display Disabled/NotFound correctly and distinguish unknown values from zero.
+4. `src/runtime.tsx`, `src/QuickCreate.tsx`: use the authoritative namespace; retain `inference-fleets.view/create` in the UI, while Console validates Fleet API permissions against `backends/inference-fleets`; handle actual 403 responses; retain per-item progress and recovery entry points; return to the list and poll after a 201.
+5. Use this document's response format in preview/mock. Cover an empty list, manually created Fleets, missing status, stale generations, a current synchronization failure with an existing endpoint, an effective weight of 0, and an expired user session. Existing compatibility branches for legacy proxy errors may remain, but are not a required part of the contract for this version's new Fleet APIs.
+6. Integration-check `llm-route/qwen-trial`: one H800 row, 1 member, 1 ready replica, and concurrency capacity 50; expanding the row shows the actual Route.
+7. Validate read-only permissions, missing Fleet and Swiss permissions independently, missing Console SA permissions, same-name conflicts, recovery after the second member fails, lost Install/Fleet responses, retrying the Fleet alone, and recovery of the second member after the first member autoscales.
+8. Verify that OAPI collection and detail requests are forwarded directly through the Console dynamic proxy. Acceptance for two hardware types requires two releases, two Routes, one Fleet row, and real inference through the actual status.endpoint using the unified modelName. Completing frontend development does not mean cluster acceptance has passed.
 
-本文与后端实施方案共同约束实现；原 `docs/design.md` 的接口概述和现有 mock 有差异时，以本文的字段、包装和恢复规则为准。修改交付时运行插件类型检查与构建。
+This document and the backend implementation plan jointly define implementation requirements. If the API overview in the original `docs/design.md` or existing mocks differs, use the fields, response envelopes, and recovery rules in this document. Run the plugin's type check and build before delivering changes.
 
-### 成员空间准备与自动授权
+### Member namespace preparation and automatic authorization
 
-`POST /oapis/inference-fleets.modelsphere.dev/v1alpha1/model-fleet-namespace-preparations`（可带 `?target=<id>`）接收 `{name, operationId}`，成功返回 `{namespace, managedNamespaceUID}`。后端核对目标 Swiss 与集群身份、准备带创建归属的 namespace，并用实际 fleetd 凭据确认 ModelRoute、Deployment、Pod 及配置声明的全部成员权限可用后才返回 200。前端随后才安装成员。
+`POST /oapis/inference-fleets.modelsphere.dev/v1alpha1/model-fleet-namespace-preparations` (optionally with `?target=<id>`) accepts `{name, operationId}` and returns `{namespace, managedNamespaceUID}` on success. The backend verifies the target Swiss and cluster identities, prepares a namespace with creation ownership, and returns 200 only after using the actual fleetd credentials to confirm access to ModelRoute, Deployment, Pod, and all member permissions declared in the configuration. The frontend installs members only after this succeeds.
 
-权限尚未生效、控制器不可用或手工授权缺失时，返回 `NamespaceAuthorizationPending`；保留原 operationId 重试。不得因空间已经创建就跳过授权检查，也不得换 operationId 认领另一创建操作的空间。自动授权控制器只处理当前插件实例拥有的空间；历史服务需经创建记录与 namespace UID 核验后迁入。
+If permissions have not taken effect, the controller is unavailable, or manual authorization is missing, return `NamespaceAuthorizationPending`; retry with the original operationId. Do not skip authorization checks because the namespace already exists, and do not change operationId to claim a namespace belonging to another creation operation. The automatic authorization controller handles only namespaces owned by the current plugin instance; migrate existing services only after verifying their creation records and namespace UIDs.

@@ -3,6 +3,7 @@ import {
   type SwissObject, type SwissPlan, type SwissPlanRequest, type SwissReleaseStatus, type SwissRun, type SwissUpgradeRequest, type Transport,
 } from "../src/api";
 import { parse as parseYAML } from "yaml";
+import { createConsoleModelAccess } from "../src/modelAccess";
 
 const gateway = "https://inference.example.com";
 export const fleetNamespace = "llm-route";
@@ -660,8 +661,8 @@ export function mockTransport(
   };
 }
 
-function mockFleetTarget({ id, label, canDeploy, canShutdown }: Omit<FleetTarget, "swissPrefix">): FleetTarget {
-  return { id, label, canDeploy, canShutdown, canDelete: canDeploy, swissPrefix: `${legacyDiscoveryPath}/${id}/deploy` };
+function mockFleetTarget({ id, label, canDeploy, canShutdown, consoleAccessSite }: Omit<FleetTarget, "swissPrefix">): FleetTarget {
+  return { id, label, canDeploy, canShutdown, canDelete: canDeploy, consoleAccessSite, swissPrefix: `${legacyDiscoveryPath}/${id}/deploy` };
 }
 
 export function mockTargetsTransport(
@@ -699,11 +700,34 @@ function demoTransport(key: string, site: MockSite, seed?: Fleet[]) {
   }, (state) => localStorage.setItem(key, JSON.stringify(state)), { site, delay: 170, readOnly, swissDenied });
 }
 
+const invocation = previewParameters?.get("invocation");
+const invocationEnabled = ["default", "none", "retry"].some((scenario) => scenario === invocation);
+const invocationSite = "preview";
 const demoClusters = [
   { id: "cpu-16", label: "cpu-16", canDeploy: true, canShutdown: true,
+    consoleAccessSite: invocationEnabled ? invocationSite : undefined,
     transport: demoTransport(storageKey, firstSite) },
   { id: "gpu-west", label: "gpu-west", canDeploy: true, canShutdown: true,
     transport: demoTransport(`${storageKey}.gpu-west`, secondSite, []) },
 ];
 export const demoTargets = demoClusters.map(mockFleetTarget);
-export const demoApi = createApi(mockTargetsTransport(demoClusters, "cpu-16", previewParameters?.get("auth") === "session"));
+const demoTransportForTarget = mockTargetsTransport(demoClusters, "cpu-16", previewParameters?.get("auth") === "session");
+export const demoApi = createApi(demoTransportForTarget);
+
+let invocationRequests = 0;
+const invocationApi = createConsoleModelAccess(async (path, init) => {
+  const url = new URL(path, "http://localhost");
+  if (url.pathname !== "/oapis/router.modelsphere.dev/v1alpha1/me/model-access" || init?.method !== "GET" ||
+    url.searchParams.get("site") !== invocationSite) return error(404, "调用站点不存在");
+  if (invocation === "retry" && invocationRequests++ === 0) return error(503, "调用信息暂不可用。");
+  const fleetUID = url.searchParams.get("fleetUID");
+  const fleet = presets.find(({ metadata }) => metadata.uid === fleetUID);
+  if (!fleet) return error(404, "模型池不存在");
+  return json({
+    defaultName: fleet.spec.modelName || fleet.metadata.name,
+    keys: invocation === "none" ? [] : [{ id: "preview-key", name: "演示 Key", masked: "ms_demo***" }],
+    baseURL: "https://console.example.com/v1",
+    apiKeysPath: "/router/api-keys",
+  });
+});
+export const demoInvocationHost = invocationEnabled ? { api: invocationApi, account: "preview-user" } : undefined;

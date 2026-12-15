@@ -35,6 +35,7 @@ import { FleetDeletionDialog, deletionStatus } from "./FleetDeletionDialog";
 import { FleetStartupDialog, startupStatus } from "./FleetStartupDialog";
 import { fleetModelKey, fleetServiceName, loadFleetModels, loadMemberServices, memberHealth, memberRecipePath, type FleetModels, type MemberService } from "./memberServices";
 import { FleetInvocationSheet } from "./FleetInvocationSheet";
+import type { InvocationScope } from "./modelAccess";
 import { useMemberTableLayout } from "./useMemberTableLayout";
 import { FleetHardwareProvider, HardwareTag, hardwareFleetKey, useFleetHardware } from "./FleetHardware";
 import { FleetStatusIndicator, FleetStatusLocale, FleetStatusText } from "./FleetStatus";
@@ -64,6 +65,7 @@ interface FleetListProps {
   memberApi?: FleetApi;
   memberServicePath?: (member: ReleaseReference) => string;
   playgroundPath?: (modelName: string) => string;
+  invocation?: InvocationScope;
   fleetDetailPath: (fleet: Fleet) => string;
 }
 
@@ -368,7 +370,7 @@ const columns: FleetColumn[] = [
 ];
 
 export function FleetList({
-  embedded = false, fleets, loading, error, canCreate, onCreate, shutdownApi, canShutdown = false, canDelete = false, shutdownUnavailable, onRefresh, memberApi, memberServicePath, playgroundPath, fleetDetailPath,
+  embedded = false, fleets, loading, error, canCreate, onCreate, shutdownApi, canShutdown = false, canDelete = false, shutdownUnavailable, onRefresh, memberApi, memberServicePath, playgroundPath, fleetDetailPath, invocation,
 }: FleetListProps) {
   const location = useLocation();
   const navigate = useNavigate();
@@ -486,18 +488,18 @@ export function FleetList({
   };
 
   const rowActions = (fleet: FleetRow): RowAction<FleetRow>[] => {
-    const invocation: RowAction<FleetRow>[] = [{
+    const invocationActions: RowAction<FleetRow>[] = invocation ? [{
       key: "invocation", label: "调用示例",
       icon: <Code2 className="fleet:size-3.5" aria-hidden />,
       onClick: () => setInvocationFleet(fleet),
-    }];
-    if (!shutdownApi) return invocation;
+    }] : [];
+    if (!shutdownApi) return invocationActions;
     const deletion: RowAction<FleetRow>[] = fleet.deletion || canDelete && !!fleet.creation?.request.members.length ? [{
       key: "deletion", label: fleet.deletion ? (fleet.deletion.phase === "blocked" ? "删除受阻" : "查看删除进度") : "删除",
       icon: <Trash2 className="fleet:size-3.5" aria-hidden />, danger: true,
       onClick: () => setPowerAction({ action: "deletion", fleet }),
     }] : [];
-    if (fleet.deletion) return [...invocation, ...deletion];
+    if (fleet.deletion) return [...invocationActions, ...deletion];
     const powerActions = (): RowAction<FleetRow>[] => {
       const startupPhase = fleet.startup?.phase;
       const phase = startupPhase === "completed" ? undefined : fleet.shutdown?.phase;
@@ -523,7 +525,7 @@ export function FleetList({
         onClick: () => setPowerAction({ action: "shutdown", fleet }),
       }];
     };
-    return [...invocation, ...powerActions(), ...deletion];
+    return [...invocationActions, ...powerActions(), ...deletion];
 
   };
   const actionsColumn: FleetColumn = {
@@ -665,7 +667,7 @@ export function FleetList({
           ) : canCreate ? <Button onClick={onCreate}><Plus className="fleet:size-4" />创建模型服务</Button> : undefined}
         />
       </div>
-      {selectedFleet && <FleetInvocationSheet fleet={selectedFleet} withdrawn={gatewayWithdrawn(selectedFleet)} onClose={() => setInvocationFleet(null)} />}
+      {invocation && selectedFleet && <FleetInvocationSheet fleet={selectedFleet.metadata} scope={invocation} onClose={() => setInvocationFleet(null)} />}
       {shutdownApi && powerFleet && powerAction?.action === "deletion" && (
         <FleetDeletionDialog key={powerFleet.metadata.uid} fleet={powerFleet} api={shutdownApi}
           canDelete={canDelete} onClose={() => setPowerAction(null)} onRefresh={onRefresh} />

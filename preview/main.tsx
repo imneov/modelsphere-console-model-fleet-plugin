@@ -14,7 +14,7 @@ import {
   FLEETS_LIST_PATH,
   FLEETS_SHOWCASE_PATH,
 } from "../src/inferences/path";
-import { demoApi, demoCanCreate } from "./data";
+import { demoApi, demoCanCreate, demoInvocationHost } from "./data";
 import "./styles.css";
 
 const actor = { origin: window.location.origin, username: "preview" };
@@ -69,7 +69,7 @@ function Preview() {
   } else if (creating) {
     content = <QuickCreate api={demoApi} actor={actor} canCreate={demoCanCreate} recoveryKey="modelsphere.inference-fleets.preview.recovery" onBack={returnToDeployments} onComplete={returnToDeployments} />;
   } else if (isDeployments) {
-    content = <FleetBrowser api={demoApi} canView canCreate={demoCanCreate} canDelete={demoCanCreate} canShutdown={demoCanCreate}
+    content = <FleetBrowser api={demoApi} invocationHost={demoInvocationHost} canView canCreate={demoCanCreate} canDelete={demoCanCreate} canShutdown={demoCanCreate}
       selectedFleet={fleet ? { name: fleet, namespace: namespace ?? "" } : undefined}
       fleetDetailPath={({ metadata }) => { const query = new URLSearchParams(listQuery); query.set("namespace", metadata.namespace); return withQuery(`${deploymentsPath}/${encodeURIComponent(metadata.name)}/details`, query); }}
       onBack={() => navigate(backToDeployments)}

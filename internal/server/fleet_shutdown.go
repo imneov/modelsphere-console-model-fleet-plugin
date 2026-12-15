@@ -82,6 +82,9 @@ type fleetShutdownMemberState struct {
 type fleetShutdownOperation struct {
 	fleetShutdownView
 	TargetID                string                     `json:"targetID"`
+	AccessSite              string                     `json:"accessSite,omitempty"`
+	AccessNextPhase         string                     `json:"accessNextPhase,omitempty"`
+	AccessCleanedAt         time.Time                  `json:"accessCleanedAt,omitzero"`
 	ClusterUID              string                     `json:"clusterUID"`
 	Namespace               string                     `json:"namespace"`
 	FleetName               string                     `json:"fleetName"`

@@ -41,6 +41,13 @@ func (s *Server) advanceFleetDeletion(ctx context.Context, record *fleetShutdown
 		fail(errors.New("Fleet target cluster changed"))
 		return
 	}
+	if access := s.consoleAccess(op.TargetID); access != nil {
+		if op.AccessSite != "" && op.AccessSite != access.Site {
+			fail(errors.New("Console Fleet authorization target changed"))
+			return
+		}
+		op.AccessSite = access.Site
+	}
 	if op.Phase == deletionFleet {
 		obj, err := kube.GetModelFleet(ctx, op.Namespace, op.FleetName)
 		if apierrors.IsNotFound(err) {
@@ -74,6 +81,10 @@ func (s *Server) advanceFleetDeletion(ctx context.Context, record *fleetShutdown
 			fail(fleetShutdownChanged())
 			return
 		}
+		if requireGrantCleanup(&op, deletionFleet) {
+			s.saveFleetShutdown(ctx, record, op)
+			return
+		}
 		if err := kube.DeleteModelFleet(ctx, obj); err != nil && !apierrors.IsNotFound(err) {
 			fail(err)
 		}
@@ -98,6 +109,22 @@ func (s *Server) advanceFleetDeletion(ctx context.Context, record *fleetShutdown
 			}
 		}
 		op.Prepared, op.Phase, op.Message = true, shutdownWithdrawing, "Withdrawing the Fleet gateway"
+		requireGrantCleanup(&op, shutdownWithdrawing)
+	case deletionAccess:
+		if op.AccessNextPhase != shutdownWithdrawing && op.AccessNextPhase != deletionFleet {
+			fail(errors.New("invalid phase after Console API key binding cleanup"))
+			return
+		}
+		if err := s.clearConsoleFleetGrants(ctx, op); err != nil {
+			fail(err)
+			return
+		}
+		op.AccessCleanedAt = time.Now().UTC()
+		op.Phase, op.AccessNextPhase = op.AccessNextPhase, ""
+		op.Message = "Withdrawing the Fleet gateway"
+		if op.Phase == deletionFleet {
+			op.Message, op.DeleteAfter = "Waiting for Fleet gateway cleanup", time.Now().UTC()
+		}
 	case shutdownWithdrawing:
 		if err := s.withdrawForShutdown(ctx, kube, obj, &op); err != nil {
 			fail(err)
@@ -169,6 +196,10 @@ func (s *Server) advanceFleetDeletion(ctx context.Context, record *fleetShutdown
 				return
 			}
 			op.NamespaceCleanupResult = message
+		}
+		if requireGrantCleanup(&op, deletionFleet) {
+			s.saveFleetShutdown(ctx, record, op)
+			return
 		}
 		op.Phase, op.Message, op.DeleteAfter = deletionFleet, "Waiting for Fleet gateway cleanup", time.Now().UTC()
 		saved := s.saveFleetShutdown(ctx, record, op)

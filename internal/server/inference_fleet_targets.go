@@ -144,10 +144,14 @@ func (s *Server) handleFleetTargets(w http.ResponseWriter, r *http.Request) {
 		CanDelete         bool   `json:"canDelete"`
 		CanShutdown       bool   `json:"canShutdown"`
 		ShutdownAvailable bool   `json:"shutdownAvailable"`
+		ConsoleAccessSite string `json:"consoleAccessSite,omitempty"`
 	}
 	items := make([]option, 0, len(scopes))
 	for _, scope := range scopes {
 		item := option{ID: scope.id, Label: scope.label}
+		if access := s.consoleAccess(scope.id); access != nil {
+			item.ConsoleAccessSite = access.Site
+		}
 		if backend, ok := s.fleetSwissBackend(scope.config.SwissBackend); ok {
 			item.SwissPrefix = strings.TrimSuffix(backend.Prefix, "/")
 			if s.multiFleetTargets() {
