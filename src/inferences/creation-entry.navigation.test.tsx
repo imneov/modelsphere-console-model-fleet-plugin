@@ -68,7 +68,7 @@ async function mount(path: string, page: ReactNode) {
       <ModuleProvider module={{ id: "inferences", title: "Inference", basePath: "/inferences", pages: [] }}>
         <MemoryRouter initialEntries={[{ ...parsePath(path), state: originState }]}>
           <Location />
-          <Routes><Route path="*" element={page} /><Route path="/inference-fleets/new" element={<p>Unified wizard</p>} /><Route path="/inference-fleets" element={<p>Instances</p>} /></Routes>
+          <Routes><Route path="*" element={page} /><Route path="/inference-fleets/new" element={<p>Unified wizard</p>} /><Route path="/inference-fleets/deployments" element={<p>Instances</p>} /></Routes>
         </MemoryRouter>
       </ModuleProvider>
     </QueryClientProvider>,

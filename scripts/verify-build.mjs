@@ -44,8 +44,8 @@ const context = { console, setTimeout, clearTimeout, URL, URLSearchParams, TextE
 context.window = context;
 runInNewContext(code, context, { filename: 'index.umd.js' });
 assert.equal(definition.name, 'inference-fleets');
-assert.equal(Object.keys(routes).length, 13);
-assert.equal(definition.menus.length, 6);
+assert.equal(Object.keys(routes).length, 17);
+assert.equal(definition.menus.length, 7);
 assert.ok(namespaces.includes('inferences'));
 assert.equal(typeof components.MemberConfigEditor, 'function');
 assert.equal(definition.playgroundTargets[0].catalogPath, '/inferences/catalog');

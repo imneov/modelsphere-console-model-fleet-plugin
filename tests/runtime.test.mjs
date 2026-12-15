@@ -32,7 +32,7 @@ const Page = () => null; export {Page as Link, Page as useNavigate, Page as useP
       if (args.path === "./api") return { contents: "export const createConsoleApi = () => ({});" };
       if (args.path === "./FleetStatus") return { contents: "export const FleetStatusLocale = {Provider: () => null};" };
       if (args.path === "./playgroundProvider") return { contents: "export const playgroundProvider = {id: 'inferences'};" };
-      return { contents: `const Page = () => null; export { Page as default, Page as FleetBrowser, Page as MemberServiceDetail, Page as QuickCreate, Page as MemberConfigEditor, Page as InferencesOverview, Page as SwissScope, Page as Link, Page as useLocation, Page as useNavigate, Page as useParams, Page as useSearchParams, Page as Alert, Page as AlertDescription, Page as LoadingBlock, Page as Activity, Page as Bot, Page as Cpu, Page as Library, Page as Server, Page as SlidersHorizontal };` };
+      return { contents: `const Page = () => null; export { Page as default, Page as FleetBrowser, Page as FleetShowcase, Page as MemberServiceDetail, Page as QuickCreate, Page as MemberConfigEditor, Page as InferencesOverview, Page as SwissScope, Page as Link, Page as useLocation, Page as useNavigate, Page as useParams, Page as useSearchParams, Page as Alert, Page as AlertDescription, Page as LoadingBlock, Page as Activity, Page as Bot, Page as Cpu, Page as Library, Page as Server, Page as SlidersHorizontal };` };
     });
   } }],
 });
@@ -42,12 +42,44 @@ delete globalThis.__fleetRegistration;
 
 const inferencePaths = ["/inferences", "/inferences/:release/details", "/inferences/catalog", "/inferences/catalog/:name", "/inferences/nodes", "/inferences/gpus", "/inferences/runs", "/inferences/site-profile", "/inferences/setup"];
 
-test("shared shell and exact legacy root remain accessible while child routes retain their guards", () => {
-  assert.deepEqual(Object.keys(definition.routes).sort(), ["/inference-fleets", "/inference-fleets/new", "/inference-fleets/services/:release", "/inference-fleets/:fleet/details", ...inferencePaths].sort());
+test("showcase, deployments and legacy root remain accessible while child routes retain their guards", () => {
+  assert.deepEqual(
+    Object.keys(definition.routes).sort(),
+    [
+      "/inference-fleets",
+      "/inference-fleets/models",
+      "/inference-fleets/deployments",
+      "/inference-fleets/deployments/new",
+      "/inference-fleets/deployments/:fleet/details",
+      "/inference-fleets/new",
+      "/inference-fleets/services/:release",
+      "/inference-fleets/:fleet/details",
+      ...inferencePaths,
+    ].sort(),
+  );
   for (const path of inferencePaths.filter(path => path !== "/inferences")) assert.equal(definition.routes[path]().props.permission, "swiss.view", path);
-  assert.equal(definition.routes["/inference-fleets/new"]().props.permission, "inference-fleets.create");
-  for (const path of ["/inference-fleets/services/:release", "/inference-fleets/:fleet/details"]) assert.equal(definition.routes[path]().props.permission, "inference-fleets.view");
-  for (const path of ["/inference-fleets", "/inferences"]) assert.equal(definition.routes[path]().props.permission, undefined);
+  for (const path of ["/inference-fleets/new", "/inference-fleets/deployments/new"]) assert.equal(definition.routes[path]().props.permission, "inference-fleets.create", path);
+  for (const path of ["/inference-fleets/services/:release", "/inference-fleets/:fleet/details", "/inference-fleets/deployments/:fleet/details"]) assert.equal(definition.routes[path]().props.permission, "inference-fleets.view", path);
+  for (const path of ["/inference-fleets", "/inference-fleets/models", "/inference-fleets/deployments", "/inferences"]) assert.equal(definition.routes[path]().props.permission, undefined, path);
+});
+
+test("legacy root redirects bare visits to model showcase and tab visits to deployments", () => {
+  globalThis.__fleetLocation = { pathname: "/inference-fleets", search: "?q=Qwen", hash: "", state: { origin: "link" } };
+  let route = definition.routes["/inference-fleets"]();
+  let redirect = route.type(route.props);
+  assert.equal(redirect.props.replace, true);
+  assert.equal(redirect.props.to.pathname, "/inference-fleets/models");
+  assert.equal(redirect.props.to.search, "?q=Qwen");
+  assert.deepEqual(redirect.props.state, { origin: "link" });
+
+  globalThis.__fleetLocation = { pathname: "/inference-fleets", search: "?tab=instances&q=Qwen", hash: "#top", state: { origin: "tab" } };
+  route = definition.routes["/inference-fleets"]();
+  redirect = route.type(route.props);
+  assert.equal(redirect.props.replace, true);
+  assert.equal(redirect.props.to.pathname, "/inference-fleets/deployments");
+  assert.equal(redirect.props.to.search, "?tab=instances&q=Qwen");
+  assert.equal(redirect.props.to.hash, "#top");
+  delete globalThis.__fleetLocation;
 });
 
 test("legacy list redirect preserves filters, hash and router state", () => {
@@ -56,7 +88,7 @@ test("legacy list redirect preserves filters, hash and router state", () => {
   const route = definition.routes["/inferences"]();
   const redirect = route.type(route.props);
   assert.equal(redirect.props.replace, true);
-  assert.equal(redirect.props.to.pathname, "/inference-fleets");
+  assert.equal(redirect.props.to.pathname, "/inference-fleets/deployments");
   assert.deepEqual(Object.fromEntries(new URLSearchParams(redirect.props.to.search)), { q: "Qwen", namespace: "llm-route", state: "applied", tab: "instances" });
   assert.equal(redirect.props.to.hash, "#selected");
   assert.equal(redirect.props.state, state);
@@ -71,18 +103,23 @@ test("legacy deploy redirect removes only deploy and carries every prefill with 
   const target = new URL(redirect.props.to, "https://console.example");
   assert.equal(target.pathname, "/inference-fleets/new");
   assert.deepEqual(Object.fromEntries(target.searchParams), prefill);
-  assert.deepEqual(redirect.props.state, { fromList: true, previous: "catalog", from: "/inference-fleets?tab=instances" });
+  assert.deepEqual(redirect.props.state, { fromList: true, previous: "catalog", from: "/inference-fleets/deployments?tab=instances" });
   assert.equal(redirect.props.replace, true);
   delete globalThis.__fleetLocation;
 });
 
-test("menus expose one shared entry without inheriting a single-tab permission or index translation", () => {
-  assert.deepEqual(definition.menus.map(({name, section, order, icon}) => [name, section, order, icon]), [
-    ["inference-fleets", "inferences", 0, "layers"], ["catalog", "inferences", 1, "library"], ["runs", "inferences", 3, "activity"],
-    ["nodes", "resources", 0, "server"], ["gpus", "resources", 1, "cpu"], ["site-profile", "system", 3, "sliders-horizontal"],
+test("menus split read-only model showcase and deployments ops cleanly under inferences", () => {
+  assert.deepEqual(definition.menus.map(({ name, path, section, order, icon }) => [name, path, section, order, icon]), [
+    ["inference-fleets", "/inference-fleets/models", "inferences", 0, "layers"],
+    ["catalog", "/inferences/catalog", "inferences", 1, "library"],
+    ["deployments", "/inference-fleets/deployments", "inferences", 2, "rocket"],
+    ["runs", "/inferences/runs", "inferences", 3, "activity"],
+    ["nodes", "/inferences/nodes", "resources", 0, "server"],
+    ["gpus", "/inferences/gpus", "resources", 1, "cpu"],
+    ["site-profile", "/inferences/site-profile", "system", 3, "sliders-horizontal"],
   ]);
   for (const menu of definition.menus) {
-    assert.equal(menu.authKey, menu.name === "inference-fleets" ? undefined : "swiss.view");
+    assert.equal(menu.authKey, menu.name === "inference-fleets" || menu.name === "deployments" ? undefined : "swiss.view");
     assert.ok(definition.routes[menu.path]);
     for (const locale of ["zh-CN", "en-US"]) assert.ok(definition.translations[locale][menu.i18nKey]);
   }

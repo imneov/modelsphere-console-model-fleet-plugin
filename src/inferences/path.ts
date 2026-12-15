@@ -1,5 +1,7 @@
 export const FLEETS_LIST_PATH = "/inference-fleets";
-export const INSTANCES_TAB_PATH = `${FLEETS_LIST_PATH}?tab=instances`;
+export const FLEETS_SHOWCASE_PATH = `${FLEETS_LIST_PATH}/models`;
+export const FLEETS_DEPLOYMENTS_PATH = `${FLEETS_LIST_PATH}/deployments`;
+export const INSTANCES_TAB_PATH = `${FLEETS_DEPLOYMENTS_PATH}?tab=instances`;
 export const FLEET_CREATE_PATH = `${FLEETS_LIST_PATH}/new`;
 
 export function buildFleetCreatePath(params: URLSearchParams | Record<string, string | undefined> = {}): string {

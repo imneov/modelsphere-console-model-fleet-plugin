@@ -59,7 +59,7 @@ export function FleetBrowser({ api, permissionsLoading, canView, canViewInstance
       { value: "status", label: "运行状态" },
     ];
     const tab = tabs.find((item) => item.value === params.get("tab"))?.value ?? "overview";
-    return <DetailLoadState title={selectedFleet.name} backLabel="模型服务" onBack={back}
+    return <DetailLoadState title={selectedFleet.name} backLabel="部署管理" onBack={back}
       tabs={tabs} tab={tab} onTabChange={(value) => setParams((prev) => {
         const next = new URLSearchParams(prev);
         if (value === "overview") next.delete("tab"); else next.set("tab", value);
@@ -74,7 +74,7 @@ export function FleetBrowser({ api, permissionsLoading, canView, canViewInstance
     ? requestedTab : canView || !canViewInstances ? "fleets" : "instances";
   const allowed = tab === "fleets" ? canView : canViewInstances;
   return <div className="fleet:flex fleet:h-full fleet:min-h-0 fleet:flex-col fleet:bg-surface-page">
-    <PageBanner title="模型服务" description="统一管理模型服务与底层推理实例，支持追加异构算力、独立参数调优与一键进入实验场。" />
+    <PageBanner title="部署管理" description="运维管理模型服务与底层推理实例，支持创建、追加异构算力、启停、升级与删除。" />
     <Tabs value={tab} onValueChange={(value) => setParams((prev) => {
       const next = new URLSearchParams(prev);
       if (value === "fleets") next.delete("tab"); else next.set("tab", "instances");

@@ -273,7 +273,7 @@ describe("unified model service creation", () => {
     for (const [key, value] of params) if (key !== "deploy") expect(target.searchParams.get(key)).toBe(value);
     expect(params.get("deploy")).toBe("1");
     expect(buildFleetCreatePath({ model: "qwen", variant: undefined })).toBe("/inference-fleets/new?model=qwen");
-    expect(INSTANCES_TAB_PATH).toBe("/inference-fleets?tab=instances");
+    expect(INSTANCES_TAB_PATH).toBe("/inference-fleets/deployments?tab=instances");
     expect(inferencePath("qwen/details?namespace=team&tab=logs")).toBe("/inferences/qwen/details?namespace=team&tab=logs");
   });
 });

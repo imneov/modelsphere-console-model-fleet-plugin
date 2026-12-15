@@ -1,5 +1,6 @@
 import { apiFetch, ApiError, type PlaygroundExternalTarget, type PlaygroundTargetProvider } from "@modelsphere/plugin-sdk";
 import { joinTargets, type DeploymentSource, type FleetTargetSource, type RouteModels, type Target } from "./playgroundTargets";
+import { INSTANCES_TAB_PATH } from "./inferences/path";
 
 const DEPLOYMENTS = "/oapis/swiss.modelsphere.dev/v1alpha1/deployments?page=1&perPage=100";
 const ROUTES = "/oapis/router.modelsphere.dev/v1alpha1/routes";
@@ -38,7 +39,7 @@ export const playgroundProvider: PlaygroundTargetProvider = {
   id: "inferences",
   permission: "swiss.view",
   catalogPath: "/inferences/catalog",
-  managePath: "/inference-fleets?tab=instances",
+  managePath: INSTANCES_TAB_PATH,
   async load({ signal }) {
     const [deployments, routes, fleets] = await Promise.allSettled([
       get<{ deployments?: DeploymentSource[] }>(DEPLOYMENTS, signal),

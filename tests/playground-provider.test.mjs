@@ -36,7 +36,7 @@ test("provider publishes catalog and management paths and propagates cancellatio
   const calls = transport();
   const signal = new AbortController().signal;
   assert.equal(playgroundProvider.catalogPath, "/inferences/catalog");
-  assert.equal(playgroundProvider.managePath, "/inference-fleets?tab=instances");
+  assert.equal(playgroundProvider.managePath, "/inference-fleets/deployments?tab=instances");
   assert.equal(playgroundProvider.permission, "swiss.view");
   assert.deepEqual(await playgroundProvider.load({ signal }), []);
   assert.equal(calls.length, 3);

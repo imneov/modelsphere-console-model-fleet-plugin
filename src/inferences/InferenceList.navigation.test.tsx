@@ -128,8 +128,8 @@ it("opens the unified wizard with the instances origin", async () => {
   await mount();
   await act(() => root.render(
     <QueryClientProvider client={client}>
-      <MemoryRouter initialEntries={["/inference-fleets?tab=instances"]}>
-        <Routes><Route path="/inference-fleets" element={<InferenceList embedded fleets={[]} />} /><Route path="/inference-fleets/new" element={<Create />} /></Routes>
+      <MemoryRouter initialEntries={["/inference-fleets/deployments?tab=instances"]}>
+        <Routes><Route path="/inference-fleets/deployments" element={<InferenceList embedded fleets={[]} />} /><Route path="/inference-fleets/new" element={<Create />} /></Routes>
       </MemoryRouter>
     </QueryClientProvider>,
   ));
@@ -140,7 +140,7 @@ it("opens the unified wizard with the instances origin", async () => {
   expect(buttonHost.querySelector("button")?.disabled).toBe(false);
   await act(() => buttonHost.querySelector("button")!.click());
   expect(container.textContent).toBe("Unified creation");
-  expect(currentState).toMatchObject({ from: "/inference-fleets?tab=instances", originState: { listEntry: expect.any(String) } });
+  expect(currentState).toMatchObject({ from: "/inference-fleets/deployments?tab=instances", originState: { listEntry: expect.any(String) } });
   await act(() => buttonRoot.unmount());
 });
 

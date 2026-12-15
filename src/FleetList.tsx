@@ -1,6 +1,6 @@
 import { TuningBadge } from "./TuningBadge";
 import { useEffect, useMemo, useState } from "react";
-import { ChevronDown, CircleHelp, Code2, ExternalLink, FlaskConical, Layers, LayoutGrid, List, MoreVertical, Plus, Power, RefreshCw, Search, Trash2 } from "lucide-react";
+import { CircleHelp, Code2, ExternalLink, FlaskConical, Layers, MoreHorizontal, Plus, Power, Search, Trash2 } from "lucide-react";
 import { Link, useLocation, useNavigate } from "react-router";
 import {
   Alert,
@@ -11,17 +11,10 @@ import {
   DropdownMenuContent,
   DropdownMenuItem,
   DropdownMenuTrigger,
-  Empty,
-  EmptyHeader,
-  EmptyTitle,
   FilterSelect,
   Input,
-  LoadingBlock,
-  LoadingOverlay,
   PageBanner,
   ResourceTable,
-  ToggleGroup,
-  ToggleGroupItem,
   useListState,
   TableBody,
   TableCell,
@@ -45,7 +38,14 @@ import { FleetInvocationSheet } from "./FleetInvocationSheet";
 import { useMemberTableLayout } from "./useMemberTableLayout";
 import { FleetHardwareProvider, HardwareTag, hardwareFleetKey, useFleetHardware } from "./FleetHardware";
 import { FleetStatusIndicator, FleetStatusLocale, FleetStatusText } from "./FleetStatus";
-import { buildStatusFilterOptions, matchesStatusFilter, normalizeStatusFilters, statusFiltersAfterCreate } from "./fleetStatusFilter";
+import {
+  buildStatusFilterOptions,
+  DEFAULT_FLEET_STATUS_FILTER,
+  matchesStatusFilter,
+  normalizeStatusFilter,
+  statusFilterAfterCreate,
+  type FleetStatusFilterValue,
+} from "./fleetStatusFilter";
 import { localizeStatus } from "./statusLabels";
 import { useContext } from "react";
 
@@ -91,7 +91,7 @@ function currentCondition(fleet: Fleet, type: string) {
   );
 }
 
-function gatewayWithdrawn(fleet: Fleet) {
+export function gatewayWithdrawn(fleet: Fleet) {
   const gateway = currentCondition(fleet, "GatewaySynced");
   return gateway?.status === "True" && gateway.reason === "AllMembersDisabled";
 }
@@ -261,11 +261,20 @@ function MemberTable({ fleet, memberApi, memberServicePath }:
 
 function FleetActions({ fleet, actions, playgroundUrl }: { fleet: FleetRow; actions: RowAction<FleetRow>[]; playgroundUrl?: string }) {
   const navigate = useNavigate();
-  return <div className="fleet:flex fleet:items-center fleet:gap-0.5" onClick={(event) => event.stopPropagation()}>
-    <Button variant="ghost" size="sm" className="fleet:h-7 fleet:px-1.5 fleet:text-xs" onClick={() => navigate(fleet.detailPath, { state: { fromList: true } })}>详情</Button>
+  const openDetail = () => navigate(fleet.detailPath, { state: { fromList: true } });
+  return <div className="fleet:flex fleet:items-center fleet:justify-center" onClick={(event) => event.stopPropagation()}>
     <DropdownMenu>
-      <DropdownMenuTrigger render={<Button variant="ghost" size="icon-sm" aria-label={`更多操作 ${fleetServiceName(fleet)}`}><ChevronDown className="fleet:size-3.5" aria-hidden /></Button>} />
-      <DropdownMenuContent align="end">
+      <DropdownMenuTrigger
+        render={
+          <Button variant="ghost" size="icon-sm" aria-label={`更多操作 ${fleetServiceName(fleet)}`}>
+            <MoreHorizontal className="fleet:size-4" aria-hidden />
+          </Button>
+        }
+      />
+      <DropdownMenuContent align="end" onClick={(event) => event.stopPropagation()}>
+        <DropdownMenuItem onClick={openDetail}>
+          <ExternalLink className="fleet:size-3.5" aria-hidden />查看详情
+        </DropdownMenuItem>
         {playgroundUrl && (
           <DropdownMenuItem onClick={() => navigate(playgroundUrl)}>
             <FlaskConical className="fleet:size-3.5" aria-hidden />打开实验场
@@ -276,128 +285,6 @@ function FleetActions({ fleet, actions, playgroundUrl }: { fleet: FleetRow; acti
       </DropdownMenuContent>
     </DropdownMenu>
   </div>;
-}
-
-function FleetCard({ fleet, actions, playgroundUrl }: { fleet: FleetRow; actions: RowAction<FleetRow>[]; playgroundUrl?: string }) {
-  const navigate = useNavigate();
-  const serviceName = fleetServiceName(fleet);
-  const status = publishedStatus(fleet);
-  const hardware = [...new Set(fleet.spec.members.map((member) => member.hardware.model))];
-  const isReady = status.variant === "success";
-  const openDetail = () => navigate(fleet.detailPath, { state: { fromList: true } });
-
-  return (
-    <div
-      role="link"
-      tabIndex={0}
-      onClick={openDetail}
-      onKeyDown={(event) => {
-        if (event.target !== event.currentTarget || (event.key !== "Enter" && event.key !== " ")) return;
-        event.preventDefault();
-        openDetail();
-      }}
-      className="fleet:group fleet:flex fleet:cursor-pointer fleet:flex-col fleet:gap-3.5 fleet:rounded-lg fleet:border fleet:border-border fleet:bg-card fleet:p-4 fleet:transition-colors fleet:hover:border-primary/45 fleet:focus-visible:outline-2 fleet:focus-visible:outline-ring"
-    >
-      <div className="fleet:flex fleet:items-start fleet:gap-3">
-        <span className="fleet:flex fleet:size-9 fleet:shrink-0 fleet:items-center fleet:justify-center fleet:rounded-md fleet:bg-primary/10 fleet:text-primary">
-          <Layers className="fleet:size-4" aria-hidden />
-        </span>
-        <div className="fleet:min-w-0 fleet:flex-1">
-          <div className="fleet:flex fleet:flex-wrap fleet:items-center fleet:gap-2">
-            <Link
-              to={fleet.detailPath}
-              state={{ fromList: true }}
-              onClick={(event) => event.stopPropagation()}
-              title={serviceName}
-              className="fleet:min-w-0 fleet:truncate fleet:text-sm fleet:font-semibold fleet:text-foreground fleet:hover:text-primary fleet:hover:underline"
-            >
-              {serviceName}
-            </Link>
-            {statusIndicator(status)}
-          </div>
-          <p className="fleet:mt-0.5 fleet:truncate fleet:text-xs fleet:text-muted-foreground" title={fleet.models?.names.join(" · ") || fleet.metadata.namespace}>
-            {fleet.models?.names.length ? fleet.models.names.join(" · ") : fleet.modelsLoading ? "正在读取模型…" : fleet.metadata.namespace}
-          </p>
-        </div>
-        <DropdownMenu>
-          <DropdownMenuTrigger
-            render={<Button variant="ghost" size="icon-sm" className="fleet:size-7 fleet:shrink-0" aria-label={`更多操作 ${serviceName}`} />}
-            onClick={(event) => event.stopPropagation()}
-          >
-            <MoreVertical className="fleet:size-4" aria-hidden />
-          </DropdownMenuTrigger>
-          <DropdownMenuContent align="end" onClick={(event) => event.stopPropagation()}>
-            {playgroundUrl && (
-              <DropdownMenuItem onClick={() => navigate(playgroundUrl)}>
-                <FlaskConical className="fleet:size-3.5" aria-hidden />打开实验场
-              </DropdownMenuItem>
-            )}
-            <DropdownMenuItem onClick={openDetail}>
-              <ExternalLink className="fleet:size-3.5" aria-hidden />查看详情
-            </DropdownMenuItem>
-            {actions.map((action) => (
-              <DropdownMenuItem key={action.key} variant={action.danger ? "destructive" : undefined} onClick={() => action.onClick(fleet)}>
-                {action.icon}{action.label}
-              </DropdownMenuItem>
-            ))}
-          </DropdownMenuContent>
-        </DropdownMenu>
-      </div>
-
-      {status.stage && (
-        <p className="fleet:truncate fleet:text-xs fleet:text-muted-foreground">
-          <FleetStatusText label={status.stage} />
-        </p>
-      )}
-
-      <dl className="fleet:grid fleet:grid-cols-3 fleet:gap-2 fleet:rounded-md fleet:bg-muted/40 fleet:px-3 fleet:py-2 fleet:text-xs">
-        <div>
-          <dt className="fleet:text-muted-foreground">推理服务</dt>
-          <dd className="fleet:mt-0.5 fleet:font-medium fleet:tabular-nums fleet:text-foreground">{numberText(fleet.spec.members.length)}</dd>
-        </div>
-        <div>
-          <dt className="fleet:text-muted-foreground">就绪副本</dt>
-          <dd className="fleet:mt-0.5 fleet:font-medium fleet:tabular-nums fleet:text-foreground">{numberText(fleet.status?.totalCapacity?.readyReplicas)}</dd>
-        </div>
-        <div>
-          <dt className="fleet:text-muted-foreground">并发容量</dt>
-          <dd className="fleet:mt-0.5 fleet:font-medium fleet:tabular-nums fleet:text-foreground">{numberText(fleet.status?.totalCapacity?.maxConcurrency)}</dd>
-        </div>
-      </dl>
-
-      <div className="fleet:mt-auto fleet:flex fleet:items-center fleet:justify-between fleet:gap-2 fleet:pt-0.5">
-        <div className="fleet:flex fleet:min-w-0 fleet:flex-wrap fleet:items-center fleet:gap-1.5">
-          {hardware.length > 0 ? (
-            <>
-              {hardware.slice(0, 2).map((model) => (
-                <Badge key={model} variant="outline" className="fleet:max-w-[180px] fleet:truncate fleet:font-normal">
-                  {model}
-                </Badge>
-              ))}
-              {hardware.length > 2 && <Badge variant="outline">+{hardware.length - 2}</Badge>}
-            </>
-          ) : (
-            <Badge variant="outline" className="fleet:font-normal fleet:text-muted-foreground">LLM 服务</Badge>
-          )}
-        </div>
-        {playgroundUrl && isReady && (
-          <Button
-            type="button"
-            variant="outline"
-            size="sm"
-            className="fleet:h-7 fleet:shrink-0 fleet:px-2.5 fleet:text-xs"
-            onClick={(event) => {
-              event.stopPropagation();
-              navigate(playgroundUrl);
-            }}
-          >
-            <FlaskConical className="fleet:size-3.5" aria-hidden />
-            打开实验场
-          </Button>
-        )}
-      </div>
-    </div>
-  );
 }
 
 type FleetColumn = ResourceColumn<FleetRow> & { title: string; titleHelp?: string };
@@ -489,39 +376,39 @@ export function FleetList({
   const afterCreate = Boolean((location.state as { afterCreate?: boolean } | null)?.afterCreate);
   const [view, setView] = useListState("inference-fleets.list", location.state?.listEntry ?? location.key, {
     search: "",
-    statusFilters: [] as string[],
+    statusFilter: DEFAULT_FLEET_STATUS_FILTER as FleetStatusFilterValue,
     hardwareFilter: "",
-    viewMode: "grid" as "grid" | "table",
     page: 1,
     pageSize: 10,
     columns: {} as Record<string, boolean>,
     expanded: [] as string[],
     sort: null as { key: string; order: "asc" | "desc" } | null,
   });
-  const { search, hardwareFilter, viewMode } = view;
-  const statusFilters = normalizeStatusFilters(
-    "statusFilters" in view ? view.statusFilters : (view as { statusFilter?: unknown }).statusFilter,
+  const { search, hardwareFilter } = view;
+  const statusFilter = normalizeStatusFilter(
+    "statusFilter" in view ? view.statusFilter : (view as { statusFilters?: unknown }).statusFilters,
   );
   const setSearch = (search: string) => setView((current) => ({ ...current, search, page: 1 }));
-  const setStatusFilters = (next: string[]) => setView((current) => ({
-    ...current,
-    statusFilters: normalizeStatusFilters(next),
-    page: 1,
-  }));
+  const setStatusFilter = (next: string) => {
+    setView((current) => ({
+      ...current,
+      statusFilter: normalizeStatusFilter(next || DEFAULT_FLEET_STATUS_FILTER),
+      page: 1,
+    }));
+  };
   const setHardwareFilter = (hardwareFilter: string) => setView((current) => ({ ...current, hardwareFilter, page: 1 }));
-  const setViewMode = (viewMode: "grid" | "table") => setView((current) => ({ ...current, viewMode }));
 
   useEffect(() => {
     if (!afterCreate) return;
     setView((current) => {
-      const currentStatuses = normalizeStatusFilters(
-        "statusFilters" in current ? current.statusFilters : (current as { statusFilter?: unknown }).statusFilter,
+      const currentStatus = normalizeStatusFilter(
+        "statusFilter" in current ? current.statusFilter : (current as { statusFilters?: unknown }).statusFilters,
       );
       return {
         ...current,
         search: "",
         hardwareFilter: "",
-        statusFilters: statusFiltersAfterCreate(currentStatuses),
+        statusFilter: statusFilterAfterCreate(currentStatus),
         page: 1,
       };
     });
@@ -568,11 +455,11 @@ export function FleetList({
   });
   const liveStatuses = useMemo(() => allRows.map((fleet) => publishedStatus(fleet)), [allRows]);
   const statusFilterOptions = useMemo(
-    () => buildStatusFilterOptions(liveStatuses, statusFilters, (label) => localizeStatus(label, locale)),
-    [liveStatuses, statusFilters, locale],
+    () => buildStatusFilterOptions(liveStatuses, (label) => localizeStatus(label, locale)),
+    [liveStatuses, locale],
   );
-  const rows: FleetRow[] = allRows.filter((fleet) => {
-    const statusOk = matchesStatusFilter(publishedStatus(fleet).label, statusFilters);
+  const statusRows: FleetRow[] = allRows.filter((fleet) => matchesStatusFilter(publishedStatus(fleet).label, statusFilter));
+  const rows: FleetRow[] = statusRows.filter((fleet) => {
     const hardwareOk = !hardwareFilter || fleet.spec.members.some((member) => member.hardware.model === hardwareFilter);
     const searchOk = !needle || [
       fleet.key,
@@ -580,10 +467,16 @@ export function FleetList({
       ...fleet.models?.names ?? [],
       ...fleet.spec.members.flatMap((member) => [member.name, member.hardware.model, member.hardware.vendor]),
     ].some((value) => value.toLowerCase().includes(needle));
-    return statusOk && hardwareOk && searchOk;
+    return hardwareOk && searchOk;
   });
-  const hasFilters = Boolean(needle || hardwareFilter || statusFilters.length > 0);
-  const clearFilters = () => setView((current) => ({ ...current, search: "", hardwareFilter: "", statusFilters: [], page: 1 }));
+  const hasFilters = Boolean(needle || hardwareFilter || statusFilter !== DEFAULT_FLEET_STATUS_FILTER);
+  const clearFilters = () => setView((current) => ({
+    ...current,
+    search: "",
+    hardwareFilter: "",
+    statusFilter: DEFAULT_FLEET_STATUS_FILTER,
+    page: 1,
+  }));
   const handleRefresh = onRefresh ? () => { setModelReload((value) => value + 1); onRefresh(); } : undefined;
   const playgroundUrlFor = (fleet: FleetRow) => {
     if (!playgroundPath) return undefined;
@@ -634,7 +527,7 @@ export function FleetList({
 
   };
   const actionsColumn: FleetColumn = {
-    key: "actions", title: "操作", width: 104, fixed: "right", hideable: false,
+    key: "actions", title: "操作", width: 72, align: "center", fixed: "right", hideable: false,
     render: (fleet) => <FleetActions fleet={fleet} actions={rowActions(fleet)} playgroundUrl={playgroundUrlFor(fleet)} />,
   };
   const tableColumns = [...columns, actionsColumn].map(({ title, titleHelp, ...column }) => ({
@@ -671,21 +564,26 @@ export function FleetList({
       </div>
       <FilterSelect
         title="状态"
-        multiple
-        maxDisplay={2}
+        clearable={statusFilter !== DEFAULT_FLEET_STATUS_FILTER}
         options={statusFilterOptions}
-        values={statusFilters}
-        onValuesChange={setStatusFilters}
+        value={statusFilter}
+        onValueChange={setStatusFilter}
+        renderValue={(option) => option.value === "all"
+          ? <span className="fleet:font-normal fleet:text-foreground/80">{option.label}</span>
+          : <Badge variant="secondary" className="fleet:rounded-sm fleet:px-1.5">{option.label}</Badge>}
         renderOption={(option) => {
-          const meta = statusOptionByValue.get(option.value);
+          const meta = statusOptionByValue.get(option.value as FleetStatusFilterValue);
           return (
             <span className="fleet:flex fleet:w-full fleet:items-center fleet:justify-between fleet:gap-3">
-              <FleetStatusIndicator
-                label={option.value}
-                variant={meta?.variant ?? "default"}
-                animated={meta?.animated}
-                size="sm"
-              />
+              {meta?.variant ? (
+                <FleetStatusIndicator
+                  label={meta.rawLabel}
+                  variant={meta.variant}
+                  size="sm"
+                />
+              ) : (
+                <span>{option.label}</span>
+              )}
               {option.description && (
                 <span className="fleet:text-xs fleet:tabular-nums fleet:text-muted-foreground">{option.description}</span>
               )}
@@ -709,137 +607,63 @@ export function FleetList({
     </>
   );
 
-  const viewModeSwitch = (
-    <ToggleGroup
-      aria-label="视图切换"
-      variant="outline"
-      spacing={0}
-      multiple={false}
-      value={[viewMode]}
-      onValueChange={(values) => {
-        if (values[0] === "grid" || values[0] === "table") setViewMode(values[0]);
-      }}
-    >
-      <ToggleGroupItem value="grid" aria-label="卡片视图" title="卡片视图">
-        <LayoutGrid className="fleet:size-4" aria-hidden />
-      </ToggleGroupItem>
-      <ToggleGroupItem value="table" aria-label="列表视图" title="列表视图">
-        <List className="fleet:size-4" aria-hidden />
-      </ToggleGroupItem>
-    </ToggleGroup>
-  );
-
   return (
     <FleetHardwareProvider><div className="fleet:flex fleet:h-full fleet:min-h-0 fleet:flex-col fleet:bg-surface-page">
-      {!embedded && <PageBanner title="模型服务" icon={<Layers className="fleet:size-5" />} />}
+      {!embedded && <PageBanner title="部署管理" icon={<Layers className="fleet:size-5" />} />}
       <div className="fleet:flex fleet:min-h-0 fleet:flex-1 fleet:flex-col fleet:overflow-hidden fleet:p-4">
         {error && fleets.length > 0 && (
           <Alert variant="warning" className="fleet:mb-3">
             <AlertDescription>刷新失败，当前显示上次读取的数据。{error}</AlertDescription>
           </Alert>
         )}
-        {viewMode === "grid" ? (
-          <div className="fleet:flex fleet:min-h-0 fleet:flex-1 fleet:flex-col fleet:overflow-hidden fleet:rounded-lg fleet:border fleet:border-border fleet:bg-card">
-            <div className="fleet:flex fleet:flex-wrap fleet:items-center fleet:gap-2.5 fleet:border-b fleet:border-border fleet:px-4 fleet:py-3">
-              {filterControls}
-              <div className="fleet:ml-auto fleet:flex fleet:items-center fleet:gap-2">
-                <span className="fleet:text-xs fleet:tabular-nums fleet:text-muted-foreground">
-                  {`共 ${rows.length} 个服务`}
-                </span>
-                {viewModeSwitch}
-                {canCreate && <Button onClick={onCreate}><Plus className="fleet:size-4" />创建模型服务</Button>}
-                {handleRefresh && (
-                  <Button type="button" variant="outline" size="icon-sm" aria-label="刷新" title="刷新" onClick={handleRefresh}>
-                    <RefreshCw className={`fleet:size-4 ${loading ? "fleet:animate-spin" : ""}`} aria-hidden />
-                  </Button>
-                )}
-              </div>
+        <ResourceTable
+          data={rows}
+          columns={tableColumns}
+          page={Math.min(view.page, Math.max(1, Math.ceil(rows.length / view.pageSize)))}
+          pageSize={view.pageSize}
+          onPageChange={(page) => setView((current) => ({ ...current, page }))}
+          onPageSizeChange={(pageSize) => setView((current) => ({ ...current, pageSize, page: 1 }))}
+          columnVisibility={view.columns}
+          onColumnVisibilityChange={(columns) => setView((current) => ({ ...current, columns }))}
+          sort={view.sort}
+          onSortChange={(sort) => setView((current) => ({ ...current, sort, page: 1 }))}
+          rowKey="key"
+          height="fill"
+          toolbarLayout="inline"
+          loading={loading}
+          error={fleets.length ? null : error || null}
+          onRetry={handleRefresh}
+          showRefresh={!!handleRefresh}
+          onRefresh={handleRefresh}
+          expandable={{
+            trigger: "hover",
+            expandedKeys: view.expanded,
+            onExpandedChange: (expanded) => setView((current) => ({ ...current, expanded })),
+            rowExpandable: (fleet) => fleet.spec.members.length > 0,
+            render: (fleet) => (
+              <MemberTable
+                key={JSON.stringify([
+                  fleet.metadata.uid, fleet.metadata.generation, fleet.creation?.request.members,
+                  fleet.status?.members?.map(({ name, path }) => [name, path]),
+                ])}
+                fleet={fleet}
+                memberApi={memberApi}
+                memberServicePath={memberServicePath}
+              />
+            ),
+          }}
+          filters={filterControls}
+          toolbarLeft={
+            <div className="fleet:flex fleet:items-center fleet:gap-2">
+              <span className="fleet:text-xs fleet:text-muted-foreground">{`共 ${rows.length} 个服务`}</span>
+              {canCreate && <Button onClick={onCreate}><Plus className="fleet:size-4" />创建模型服务</Button>}
             </div>
-            <div className="fleet:relative fleet:min-h-0 fleet:flex-1 fleet:overflow-y-auto fleet:p-4">
-              <LoadingOverlay loading={loading && fleets.length > 0} className="fleet:top-0" />
-              {loading && !fleets.length ? (
-                <LoadingBlock className="fleet:bg-transparent" />
-              ) : error && !fleets.length ? (
-                <div className="fleet:flex fleet:flex-col fleet:items-center fleet:justify-center fleet:gap-3 fleet:py-16 fleet:text-center">
-                  <p className="fleet:text-sm fleet:text-destructive">{error}</p>
-                  {handleRefresh && <Button variant="outline" onClick={handleRefresh}>重试</Button>}
-                </div>
-              ) : rows.length === 0 ? (
-                <Empty className="fleet:py-16">
-                  <EmptyHeader>
-                    <EmptyTitle>{hasFilters ? "未找到匹配的模型服务" : allRows.length > 0 ? "当前状态下暂无模型服务" : "暂无模型服务"}</EmptyTitle>
-                  </EmptyHeader>
-                  {hasFilters ? (
-                    <Button variant="outline" onClick={clearFilters}>清除筛选</Button>
-                  ) : canCreate ? (
-                    <Button onClick={onCreate}><Plus className="fleet:size-4" />创建模型服务</Button>
-                  ) : null}
-                </Empty>
-              ) : (
-                <div className="fleet:grid fleet:gap-4 fleet:sm:grid-cols-2 fleet:lg:grid-cols-3">
-                  {rows.map((fleet) => (
-                    <FleetCard
-                      key={fleet.key}
-                      fleet={fleet}
-                      actions={rowActions(fleet)}
-                      playgroundUrl={playgroundUrlFor(fleet)}
-                    />
-                  ))}
-                </div>
-              )}
-            </div>
-          </div>
-        ) : (
-          <ResourceTable
-            data={rows}
-            columns={tableColumns}
-            page={Math.min(view.page, Math.max(1, Math.ceil(rows.length / view.pageSize)))}
-            pageSize={view.pageSize}
-            onPageChange={(page) => setView((current) => ({ ...current, page }))}
-            onPageSizeChange={(pageSize) => setView((current) => ({ ...current, pageSize, page: 1 }))}
-            columnVisibility={view.columns}
-            onColumnVisibilityChange={(columns) => setView((current) => ({ ...current, columns }))}
-            sort={view.sort}
-            onSortChange={(sort) => setView((current) => ({ ...current, sort, page: 1 }))}
-            rowKey="key"
-            height="fill"
-            toolbarLayout="inline"
-            loading={loading}
-            error={fleets.length ? null : error || null}
-            onRetry={handleRefresh}
-            showRefresh={!!handleRefresh}
-            onRefresh={handleRefresh}
-            expandable={{
-              trigger: "hover",
-              expandedKeys: view.expanded,
-              onExpandedChange: (expanded) => setView((current) => ({ ...current, expanded })),
-              rowExpandable: (fleet) => fleet.spec.members.length > 0,
-              render: (fleet) => (
-                <MemberTable
-                  key={JSON.stringify([
-                    fleet.metadata.uid, fleet.metadata.generation, fleet.creation?.request.members,
-                    fleet.status?.members?.map(({ name, path }) => [name, path]),
-                  ])}
-                  fleet={fleet}
-                  memberApi={memberApi}
-                  memberServicePath={memberServicePath}
-                />
-              ),
-            }}
-            filters={filterControls}
-            toolbarLeft={
-              <div className="fleet:flex fleet:items-center fleet:gap-2">
-                <span className="fleet:text-xs fleet:text-muted-foreground">{`共 ${rows.length} 个服务`}</span>
-                {viewModeSwitch}
-                {canCreate && <Button onClick={onCreate}><Plus className="fleet:size-4" />创建模型服务</Button>}
-              </div>
-            }
-            emptyTitle={hasFilters ? "未找到匹配的模型服务" : allRows.length > 0 ? "当前状态下暂无模型服务" : "暂无模型服务"}
-            emptyAction={hasFilters ? (
-              <Button variant="outline" onClick={clearFilters}>清除筛选</Button>
-            ) : canCreate ? <Button onClick={onCreate}><Plus className="fleet:size-4" />创建模型服务</Button> : undefined}
-          />
-        )}
+          }
+          emptyTitle={hasFilters ? "未找到匹配的模型服务" : allRows.length > 0 ? "当前状态下暂无模型服务" : "暂无模型服务"}
+          emptyAction={hasFilters ? (
+            <Button variant="outline" onClick={clearFilters}>清除筛选</Button>
+          ) : canCreate ? <Button onClick={onCreate}><Plus className="fleet:size-4" />创建模型服务</Button> : undefined}
+        />
       </div>
       {selectedFleet && <FleetInvocationSheet fleet={selectedFleet} withdrawn={gatewayWithdrawn(selectedFleet)} onClose={() => setInvocationFleet(null)} />}
       {shutdownApi && powerFleet && powerAction?.action === "deletion" && (
