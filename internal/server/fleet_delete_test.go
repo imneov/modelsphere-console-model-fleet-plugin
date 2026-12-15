@@ -486,6 +486,46 @@ func TestFleetDeletionPreflightAndIdentity(t *testing.T) {
 	}
 }
 
+func TestFleetDeletionDuringStartup(t *testing.T) {
+	for _, phase := range []string{startupPending, startupRestoring, startupPublishing, startupBlocked, startupCompleted, "unknown"} {
+		t.Run(phase, func(t *testing.T) {
+			f := newDeletionFixture(t)
+			obj, err := f.s.kube.GetModelFleet(t.Context(), fleetTestNamespace, "qwen-dual")
+			if err != nil {
+				t.Fatal(err)
+			}
+			op, err := newFleetShutdownOperation("default", "target-uid", "operator", obj, time.Now().UTC())
+			if err != nil {
+				t.Fatal(err)
+			}
+			op.Phase = shutdownCompleted
+			op.Startup = &fleetStartupOperation{fleetStartupView: fleetStartupView{
+				ID: "startup", FleetUID: op.FleetUID, Phase: phase, GatewayPublished: true,
+			}}
+			if _, err := f.s.fleetShutdown.create(t.Context(), op.TargetID, op.FleetUID, op); err != nil {
+				t.Fatal(err)
+			}
+
+			if phase != startupBlocked && phase != startupCompleted {
+				resp := do(f.handler, "DELETE", fleetDeletionPath, f.token, fleetDeletionBody)
+				if resp.Code != http.StatusConflict || !strings.Contains(resp.Body.String(), "FleetPowerOperationInProgress") {
+					t.Fatalf("delete: %d %s", resp.Code, resp.Body.String())
+				}
+				if saved := f.record(t).Operation; saved.Deleting || saved.Startup == nil || saved.Startup.Phase != phase {
+					t.Fatal("deletion replaced an active startup")
+				}
+				return
+			}
+
+			f.submit(t)
+			if saved := f.record(t).Operation; !saved.Deleting || saved.Startup != nil || saved.Phase != shutdownPending || saved.ID == op.ID {
+				t.Fatal("expected a fresh deletion operation")
+			}
+			f.withdraw(t)
+		})
+	}
+}
+
 func TestFleetDeletionRequiresConfirmationAndEnabledOperations(t *testing.T) {
 	f := newDeletionFixture(t)
 	resp := do(f.handler, "DELETE", fleetDeletionPath, f.token, strings.ReplaceAll(fleetDeletionBody, `"confirmName":"qwen-dual"`, `"confirmName":"wrong"`))

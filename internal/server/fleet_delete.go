@@ -157,7 +157,7 @@ func (s *Server) queueFleetDeletion(ctx context.Context, target, clusterUID, act
 		}
 		if record != nil {
 			op := record.Operation
-			starting := op.Startup != nil && op.Startup.Phase != startupCompleted
+			starting := op.Startup != nil && op.Startup.Phase != startupCompleted && op.Startup.Phase != startupBlocked
 			if starting || op.Phase != shutdownCompleted && op.Phase != shutdownBlocked {
 				return empty, fleetFailure(http.StatusConflict, "FleetPowerOperationInProgress", "finish the Fleet power operation before deletion")
 			}

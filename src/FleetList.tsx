@@ -32,6 +32,7 @@ import { type Fleet, type FleetApi, type ReleaseReference } from "./api";
 import { FleetShutdownDialog, shutdownStatus } from "./FleetShutdownDialog";
 import { fleetOperationMessage } from "./fleetOperationMessage";
 import { FleetDeletionDialog, deletionStatus } from "./FleetDeletionDialog";
+import { fleetOperationActive } from "./useFleetOperation";
 import { FleetStartupDialog, startupStatus } from "./FleetStartupDialog";
 import { fleetModelKey, fleetServiceName, loadFleetModels, loadMemberServices, memberHealth, memberRecipePath, type FleetModels, type MemberService } from "./memberServices";
 import { FleetInvocationSheet } from "./FleetInvocationSheet";
@@ -494,7 +495,9 @@ export function FleetList({
       onClick: () => setInvocationFleet(fleet),
     }];
     if (!shutdownApi) return invocationActions;
-    const deletion: RowAction<FleetRow>[] = fleet.deletion || canDelete && !!fleet.creation?.request.members.length ? [{
+    const powerInProgress = [fleet.startup, fleet.shutdown].some((op) => op && fleetOperationActive(op));
+    const allowNewDeletion = canDelete && !powerInProgress && !!fleet.creation?.request.members.length;
+    const deletion: RowAction<FleetRow>[] = fleet.deletion || allowNewDeletion ? [{
       key: "deletion", label: fleet.deletion ? (fleet.deletion.phase === "blocked" ? "删除受阻" : "查看删除进度") : "删除",
       icon: <Trash2 className="fleet:size-3.5" aria-hidden />, danger: true,
       onClick: () => setPowerAction({ action: "deletion", fleet }),
