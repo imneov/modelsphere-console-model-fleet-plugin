@@ -104,6 +104,13 @@ it("loads inventory in step one and completes all three steps through real compo
   await review();
   expect(test.calls.some(call => call.path.endsWith("/diff"))).toBe(true);
   await click("创建模型服务");
+  await ready(() => {
+    const list = container.querySelector('ol[aria-label="创建执行步骤"]');
+    expect(list).not.toBeNull();
+    const items = [...list!.querySelectorAll("li.fleet-exec-step")];
+    expect(items.length).toBeGreaterThanOrEqual(4);
+    expect(items.every((item) => item.getAttribute("data-state") === "done")).toBe(true);
+  });
   await ready(() => expect(test.completed).toHaveBeenCalledOnce());
   expect(test.state().fleets).toHaveLength(1);
   expect(test.state().fleets[0].creation?.request.members).toHaveLength(1);
@@ -154,6 +161,13 @@ it("keeps independent member card drafts when switching, returning from review a
   await ready(() => expect(field("GPU 卡数")?.value).toBe("2"));
   await review();
   await click("创建模型服务");
+  await ready(() => {
+    const list = container.querySelector('ol[aria-label="创建执行步骤"]');
+    expect(list).not.toBeNull();
+    const items = [...list!.querySelectorAll("li.fleet-exec-step")];
+    expect(items.length).toBeGreaterThanOrEqual(4);
+    expect(items.every((item) => item.getAttribute("data-state") === "done")).toBe(true);
+  });
   await ready(() => expect(test.completed).toHaveBeenCalledOnce());
   const plans = Object.values(test.state().releases).map(release => release.plan);
   expect(plans).toHaveLength(2);
@@ -169,6 +183,13 @@ it("submits append from the review after changing to an existing service name", 
   await input("服务名称", "existing-service");
   await ready(() => expect(button("创建模型服务").disabled).toBe(false));
   await click("创建模型服务");
+  await ready(() => {
+    const list = container.querySelector('ol[aria-label="创建执行步骤"]');
+    expect(list).not.toBeNull();
+    const items = [...list!.querySelectorAll("li.fleet-exec-step")];
+    expect(items.length).toBeGreaterThanOrEqual(4);
+    expect(items.every((item) => item.getAttribute("data-state") === "done")).toBe(true);
+  });
   await ready(() => expect(test.completed).toHaveBeenCalledOnce());
   await act(() => root.unmount());
   root = createRoot(container);
@@ -193,7 +214,7 @@ it("submits append from the review after changing to an existing service name", 
   expect(planValues(test.state().releases["existing-service/existing-service-02"].plan).replicaCount).toBe(2);
   expect(test.calls.slice(before).filter(call => call.method === "POST" && call.path.endsWith("/members"))).toHaveLength(1);
   expect(test.calls.slice(before).filter(call => call.method === "POST" && call.path.endsWith("/model-fleets"))).toHaveLength(0);
-});
+}, 15_000);
 
 it("resolves catalog/model/recipe and retains legacy path, node and model-label hints in the final plan", async () => {
   const test = harness();
@@ -201,6 +222,13 @@ it("resolves catalog/model/recipe and retains legacy path, node and model-label 
   await configure();
   await review();
   await click("创建模型服务");
+  await ready(() => {
+    const list = container.querySelector('ol[aria-label="创建执行步骤"]');
+    expect(list).not.toBeNull();
+    const items = [...list!.querySelectorAll("li.fleet-exec-step")];
+    expect(items.length).toBeGreaterThanOrEqual(4);
+    expect(items.every((item) => item.getAttribute("data-state") === "done")).toBe(true);
+  });
   await ready(() => expect(test.completed).toHaveBeenCalledOnce());
   const plan = Object.values(test.state().releases)[0].plan;
   expect(plan.source).toMatchObject({ catalogName: "models", model: "qwen3-8b", variant: "sglang-tp2-h800" });
@@ -250,6 +278,13 @@ it.each([
   expect(targetHost.getAttribute("aria-pressed")).toBe("true");
   await review();
   await click("创建模型服务");
+  await ready(() => {
+    const list = container.querySelector('ol[aria-label="创建执行步骤"]');
+    expect(list).not.toBeNull();
+    const items = [...list!.querySelectorAll("li.fleet-exec-step")];
+    expect(items.length).toBeGreaterThanOrEqual(4);
+    expect(items.every((item) => item.getAttribute("data-state") === "done")).toBe(true);
+  });
   await ready(() => expect(test.completed).toHaveBeenCalledOnce());
   const plan = Object.values(test.state().releases).map(release => release.plan).find(plan => (planValues(plan).model as { gpuProduct: string }).gpuProduct === target)!;
   expect(plan.source.variant).toBe(target === "H800" ? "sglang-tp2-h800" : "vllm-tp1-a100");
@@ -291,6 +326,13 @@ it("preserves invalid YAML across member switches and step remounts, restores la
   await input("自定义配置", "extraArgs:\n  - --only-h800\n");
   await review();
   await click("创建模型服务");
+  await ready(() => {
+    const list = container.querySelector('ol[aria-label="创建执行步骤"]');
+    expect(list).not.toBeNull();
+    const items = [...list!.querySelectorAll("li.fleet-exec-step")];
+    expect(items.length).toBeGreaterThanOrEqual(4);
+    expect(items.every((item) => item.getAttribute("data-state") === "done")).toBe(true);
+  });
   await ready(() => expect(test.completed).toHaveBeenCalledOnce());
   const plans = Object.values(test.state().releases).map(release => release.plan);
   const a100 = plans.find(plan => plan.source.variant === "vllm-tp1-a100")!;

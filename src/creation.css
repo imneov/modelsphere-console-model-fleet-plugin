@@ -596,3 +596,107 @@
 .fleet-member-sync { flex-shrink: 0; display: flex; align-items: center; gap: 10px; font-size: 12px; color: var(--muted-foreground); }
 .fleet-parameter-panel { position: relative; }
 .fleet-inline-editor-maximized { position: absolute; inset: 0; z-index: 20; }
+
+/* Vertical top-to-bottom execution timeline on /inference-fleets/new. */
+.fleet-exec-steps {
+  display: flex;
+  flex-direction: column;
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.fleet-exec-step {
+  display: flex;
+  align-items: stretch;
+  gap: 0.875rem;
+}
+
+.fleet-exec-step-rail {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  flex-shrink: 0;
+  width: 26px;
+}
+
+.fleet-exec-step-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 26px;
+  height: 26px;
+  border-radius: 9999px;
+  font-size: 0.75rem;
+  font-weight: 600;
+  background: var(--muted);
+  color: var(--muted-foreground);
+  border: 1px solid var(--border);
+  flex-shrink: 0;
+  transition: background-color 180ms ease, border-color 180ms ease, color 180ms ease;
+}
+
+.fleet-exec-step-badge[data-state="done"] {
+  background: #16a34a;
+  border-color: #16a34a;
+  color: #ffffff;
+}
+
+.fleet-exec-step-badge[data-state="active"] {
+  background: color-mix(in oklab, var(--primary) 12%, var(--card));
+  border-color: var(--primary);
+  color: var(--primary);
+}
+
+.fleet-exec-step-badge[data-state="failed"] {
+  background: var(--destructive);
+  border-color: var(--destructive);
+  color: #ffffff;
+}
+
+.fleet-exec-step-line {
+  width: 2px;
+  flex: 1 1 auto;
+  min-height: 20px;
+  margin: 4px 0;
+  border-radius: 9999px;
+  background: var(--border);
+  transition: background-color 180ms ease;
+}
+
+.fleet-exec-step-line[data-done="true"] {
+  background: #16a34a;
+}
+
+.fleet-exec-step-content {
+  flex: 1 1 0%;
+  min-width: 0;
+  padding-top: 2px;
+  padding-bottom: 18px;
+}
+
+.fleet-exec-step-content-last {
+  padding-bottom: 2px;
+}
+
+.fleet-exec-step-title {
+  font-size: 0.875rem;
+  font-weight: 500;
+  line-height: 1.4;
+  color: var(--muted-foreground);
+}
+
+.fleet-exec-step[data-state="done"] .fleet-exec-step-title {
+  color: color-mix(in oklab, #16a34a 85%, var(--foreground));
+  font-weight: 600;
+}
+
+.fleet-exec-step[data-state="active"] .fleet-exec-step-title {
+  color: var(--foreground);
+  font-weight: 600;
+}
+
+.fleet-exec-step[data-state="failed"] .fleet-exec-step-title {
+  color: var(--destructive);
+  font-weight: 600;
+}

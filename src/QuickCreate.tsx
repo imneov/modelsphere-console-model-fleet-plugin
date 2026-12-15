@@ -9,7 +9,8 @@ import {
   InputGroupAddon, InputGroupInput, PropertyList, SectionCard,
   Spinner, Tooltip, TooltipContent, TooltipTrigger,
 } from "@modelsphere/ui";
-import { ArrowUpToLine, Check, GitCompare, CircleHelp, ChevronLeft, ChevronRight, Pencil, Pin, Search } from "lucide-react";
+import { ArrowUpToLine, Check, GitCompare, CircleHelp, ChevronLeft, ChevronRight, Pencil, Pin, Search, X } from "lucide-react";
+import { buildExecutionSteps } from "./executionSteps";
 import { formatApiError, planValues, planWeightPath, type FleetApi, type SwissPlanRequest } from "./api";
 import { bindSingleBackend } from "./singleBackend";
 import { countRange, DeploymentReview, modelTagLabels, ReviewProperties, ReviewRecipeBadges, type SelectionRow } from "./DeploymentReview";
@@ -455,7 +456,7 @@ function DeploymentPreview({ preview, rows, model, loading, error, onRetry, onEd
   </SectionCard>;
 }
 
-function ExecutionProgress({ execution, running, cleaning, onRetry, onRestart, onAbortAndCleanup, onBack, persistenceError, canRun, reading }: {
+function ExecutionProgress({ execution, running, cleaning, onRetry, onRestart, onAbortAndCleanup, onBack, onCompleteNow, persistenceError, canRun, reading }: {
   execution: Execution;
   running: boolean;
   cleaning: boolean;
@@ -463,6 +464,7 @@ function ExecutionProgress({ execution, running, cleaning, onRetry, onRestart, o
   onRestart: () => void;
   onAbortAndCleanup?: () => void;
   onBack: () => void;
+  onCompleteNow: () => void;
   persistenceError: string;
   canRun: boolean;
   reading: boolean;
@@ -477,29 +479,52 @@ function ExecutionProgress({ execution, running, cleaning, onRetry, onRestart, o
     || execution.members.some((member) => member.submitted || member.phase === "ready" || member.phase === "installing" || member.phase === "waiting-route"),
   );
   const busy = running || cleaning;
+  const executionSteps = buildExecutionSteps(execution, running);
+  const doneCount = executionSteps.filter((item) => item.state === "done").length;
   return <div className="fleet:mx-auto fleet:w-full fleet:max-w-5xl fleet:space-y-4 fleet:p-4 fleet:md:p-6">
     <section className="fleet:rounded-lg fleet:border fleet:border-border fleet:bg-card fleet:p-5" aria-live="polite">
       <div className="fleet:flex fleet:flex-wrap fleet:items-center fleet:justify-between fleet:gap-2">
         <div>
           <h2 className="fleet:break-words fleet:text-base fleet:font-semibold">{execution.preview.input.modelName}</h2>
+          <p className="fleet:mt-1 fleet:text-xs fleet:text-muted-foreground">
+            {completed
+              ? `全部 ${executionSteps.length} 步已完成`
+              : `已完成 ${doneCount} / ${executionSteps.length} 步`}
+          </p>
         </div>
-        {completed ? <Badge variant="success">{appending ? "资源已添加到模型服务" : "Fleet 已创建"}</Badge> : <Badge variant={execution.phase === "failed" ? "warning" : "info"}>{execution.phase === "failed" ? appending ? "添加待继续" : "创建待继续" : appending && (publishing || running) ? "正在添加资源…" : publishing ? "正在创建 Fleet" : running ? "正在安装成员" : "可以继续安装"}</Badge>}
+        {completed ? <Badge variant="success">{appending ? "资源已添加到模型服务" : "模型服务已创建"}</Badge> : <Badge variant={execution.phase === "failed" ? "warning" : "info"}>{execution.phase === "failed" ? appending ? "添加待继续" : "创建待继续" : appending && (publishing || running) ? "正在添加资源…" : publishing ? "正在发布模型服务" : running ? "正在执行创建步骤" : "可以继续安装"}</Badge>}
       </div>
-      <ul className="fleet:mt-4 fleet:divide-y fleet:divide-border fleet:border-t fleet:border-border">
-        {execution.preview.members.map((member) => {
-          const status = execution.members.find(({ id }) => id === member.id);
-          const phase = status?.phase ?? "pending";
-          return <li key={member.id} className="fleet:flex fleet:flex-wrap fleet:items-start fleet:justify-between fleet:gap-2 fleet:py-3">
-            <div className="fleet:min-w-0">
-              <p className="fleet:break-words fleet:text-sm fleet:font-medium">{member.release}</p>
-              <p className="fleet:mt-1 fleet:break-words fleet:text-xs fleet:text-muted-foreground">{member.namespace} · {member.device} · {member.variant}{member.version && ` ${member.version}`}</p>
-              {status?.error && <p className="fleet:mt-1 fleet:break-words fleet:text-xs fleet:text-destructive">{status.error}</p>}
-            </div>
-            <Badge variant={phase === "ready" ? "success" : phase === "failed" ? "destructive" : "outline"}>{messages[phase]}</Badge>
-          </li>;
+      <ol aria-label="创建执行步骤" className="fleet-exec-steps fleet:mt-5 fleet:border-t fleet:border-border fleet:pt-5">
+        {executionSteps.map((item, index) => {
+          const isLast = index === executionSteps.length - 1;
+          return (
+            <li key={item.id} className="fleet-exec-step" data-state={item.state}>
+              <div className="fleet-exec-step-rail" aria-hidden="true">
+                <span className="fleet-exec-step-badge" data-state={item.state}>
+                  {item.state === "done" ? <Check className="fleet:size-3.5" />
+                    : item.state === "active" ? <Spinner className="fleet:size-3.5" />
+                    : item.state === "failed" ? <X className="fleet:size-3.5" />
+                    : index + 1}
+                </span>
+                {!isLast && <span className="fleet-exec-step-line" data-done={item.state === "done" ? "true" : undefined} />}
+              </div>
+              <div className={`fleet-exec-step-content${isLast ? " fleet-exec-step-content-last" : ""}`}>
+                <div className="fleet:flex fleet:flex-wrap fleet:items-start fleet:justify-between fleet:gap-2">
+                  <div className="fleet:min-w-0">
+                    <p className="fleet-exec-step-title">{item.title}</p>
+                    {item.description && <p className="fleet:mt-0.5 fleet:break-words fleet:text-xs fleet:text-muted-foreground">{item.description}</p>}
+                    {item.error && <p className="fleet:mt-1 fleet:break-words fleet:text-xs fleet:text-destructive">{item.error}</p>}
+                  </div>
+                  <Badge variant={item.state === "done" ? "success" : item.state === "active" ? "info" : item.state === "failed" ? "destructive" : "outline"}>
+                    {item.statusLabel}
+                  </Badge>
+                </div>
+              </div>
+            </li>
+          );
         })}
-      </ul>
-      {completed && <p className="fleet:border-t fleet:border-border fleet:pt-3 fleet:text-sm fleet:text-muted-foreground">返回列表查看网关同步情况，并通过“调用示例”获取访问地址和请求示例。</p>}
+      </ol>
+      {completed && <p className="fleet:mt-3 fleet:border-t fleet:border-border fleet:pt-3 fleet:text-sm fleet:text-muted-foreground">返回列表查看网关同步情况，并通过“调用示例”获取访问地址和请求示例。</p>}
     </section>
     {execution.error && <ErrorNotice>{execution.error}</ErrorNotice>}
     {persistenceError && <ErrorNotice>{persistenceError}</ErrorNotice>}
@@ -509,8 +534,11 @@ function ExecutionProgress({ execution, running, cleaning, onRetry, onRestart, o
         <MemberPlan key={`${execution.recovery.member.planHash}:${execution.recovery.member.diff.revision}`} member={execution.recovery.member} />
       </div>
     </FormSection>}
-    <div className="fleet:flex fleet:flex-wrap fleet:justify-end fleet:gap-2">
-      {completed ? <p role="status" className="fleet:text-sm fleet:text-muted-foreground">正在返回聚合列表…</p> : <>
+    <div className="fleet:flex fleet:flex-wrap fleet:items-center fleet:justify-end fleet:gap-2">
+      {completed ? <>
+        <p role="status" className="fleet:text-sm fleet:text-muted-foreground">全部步骤已完成，正在返回模型服务列表…</p>
+        <Button type="button" onClick={onCompleteNow}>立即返回模型服务</Button>
+      </> : <>
         {hasAllocatedResources && onAbortAndCleanup ? (
           <Button type="button" variant="destructive" disabled={busy || !canRun} onClick={onAbortAndCleanup}>
             {cleaning ? <><Spinner className="fleet:size-4" />正在清理资源…</> : "放弃并清理已建资源"}
@@ -597,6 +625,8 @@ function QuickCreateWizard({ api, actor, prefill, canCreate, onBack, onComplete,
   const operation = useRef<AbortController>(null);
   const mounted = useRef(false);
   const completedId = useRef<string>(undefined);
+  const onCompleteRef = useRef(onComplete);
+  onCompleteRef.current = onComplete;
   const modelNameEdited = useRef(false);
   const attemptedServiceNames = useRef(new Set<string>());
   const versionRequests = useRef(new Map<string, symbol>());
@@ -795,12 +825,18 @@ function QuickCreateWizard({ api, actor, prefill, canCreate, onBack, onComplete,
 
   useEffect(() => {
     if (execution?.phase !== "complete" || completedId.current === execution.id) return;
-    completedId.current = execution.id;
     try {
       if (executionRecord(recoveryKey)?.id === execution.id) localStorage.removeItem(recoveryKey);
     } catch { /* The persisted completion can be safely ignored on the next visit. */ }
-    onComplete(execution.preview.targetId);
-  }, [execution, onComplete, recoveryKey]);
+    const targetId = execution.preview.targetId;
+    const id = execution.id;
+    const timer = window.setTimeout(() => {
+      if (completedId.current === id) return;
+      completedId.current = id;
+      onCompleteRef.current(targetId);
+    }, 900);
+    return () => window.clearTimeout(timer);
+  }, [execution?.id, execution?.phase, execution?.preview.targetId, recoveryKey]);
 
   const serviceNameError = validateServiceName(fields.modelName, site?.fleetNamespace) || serviceNameConflict;
 
@@ -1180,7 +1216,7 @@ function QuickCreateWizard({ api, actor, prefill, canCreate, onBack, onComplete,
         : saved.error ? <div className="fleet-wizard-body"><ErrorNotice>{saved.error}</ErrorNotice></div>
         : execution ? <div className="fleet-wizard-body">
           {(loadError || contextError || context && !context.allowDeploy) && <div className="fleet:mx-auto fleet:w-full fleet:max-w-5xl fleet:pb-4"><ErrorNotice onRetry={loadError ? () => setReload((value) => value + 1) : undefined}>{loadError || contextError || "当前站点已禁用部署。"}</ErrorNotice></div>}
-          <ExecutionProgress execution={execution} running={working && !cleaning} cleaning={cleaning} reading={reading} canRun={canRun} persistenceError={persistenceError} onBack={() => onBack(execution.preview.targetId)} onRetry={() => void run(execution, !!execution.recovery)} onRestart={() => void restart()} onAbortAndCleanup={execution.mode !== "append" && execution.request.managedNamespaceUID && executionApi?.cleanupFailedCreation ? () => void abortAndCleanup() : undefined} />
+          <ExecutionProgress execution={execution} running={working && !cleaning} cleaning={cleaning} reading={reading} canRun={canRun} persistenceError={persistenceError} onBack={() => onBack(execution.preview.targetId)} onCompleteNow={() => { if (completedId.current !== execution.id) { completedId.current = execution.id; onComplete(execution.preview.targetId); } }} onRetry={() => void run(execution, !!execution.recovery)} onRestart={() => void restart()} onAbortAndCleanup={execution.mode !== "append" && execution.request.managedNamespaceUID && executionApi?.cleanupFailedCreation ? () => void abortAndCleanup() : undefined} />
         </div>
         : reading ? <div className="fleet-wizard-body" data-fill="true"><Spinner size="lg" className="fleet:size-12 fleet:shrink-0" wrapperClassName="fleet:min-h-0 fleet:flex-1 fleet:gap-4 fleet:p-5 fleet:text-center" text="正在读取站点配置…" /></div>
         : loadError || !site?.allowDeploy ? <div className="fleet-wizard-body"><ErrorNotice onRetry={() => setReload((value) => value + 1)}>
