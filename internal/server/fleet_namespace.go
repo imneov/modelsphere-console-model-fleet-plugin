@@ -165,14 +165,22 @@ func prepareFleetNamespace(ctx context.Context, kube *cluster.Kube, name, claim 
 		}
 		return result, true, nil
 	}
-	if !appendToFleet && marked == claim && managed && obj.GetUID() != "" {
+	if marked == claim && managed && obj.GetUID() != "" {
 		if access != nil && access.Automatic {
 			if owner := obj.GetAnnotations()[memberaccess.OwnerAnnotation]; owner != "" && owner != access.Owner() {
 				return result, false, fleetFailure(http.StatusConflict, "NamespaceConflict", "service namespace belongs to a different plugin installation")
 			}
 		}
-		result.ManagedNamespaceUID = string(obj.GetUID())
-		return result, false, nil
+		if !appendToFleet {
+			result.ManagedNamespaceUID = string(obj.GetUID())
+			return result, false, nil
+		}
+		ready, err := fleetMemberAccessReady(ctx, kube, name, access, memberAccessOperate)
+		if err != nil {
+			return result, false, err
+		}
+		result.Reused = true
+		return result, !ready, nil
 	}
 	if appendToFleet && (marked == "" || marked == existingFleetClaim) || !appendToFleet && marked == "" && !managed {
 		ready, err := fleetMemberAccessReady(ctx, kube, name, access, memberAccessOperate)

@@ -1161,12 +1161,12 @@ test("namespace preparation sends append intent explicitly and accepts reuse wit
 test("append members uses the scoped Fleet resource and validates the returned identity", async () => {
   const target = { id: "west", label: "West", swissPrefix: "/api/west", canDeploy: true };
   const fleet = newMockState().fleets[0];
-  const request = { modelName: fleet.spec.modelName, operationId: "append-op", members: [{ name: "member-03", namespace: "qwen", release: "qwen-03", ignored: true }], ignored: true };
+  const request = { modelName: fleet.spec.modelName, operationId: "append-op", expectedUid: fleet.metadata.uid, members: [{ name: "member-03", namespace: "qwen", release: "qwen-03", ignored: true }], ignored: true };
   let returned = fleet;
   const api = createApi(async (path, init) => {
     assert.equal(path, `${fleetDetail(fleet.metadata.namespace, fleet.metadata.name)}/members?target=west`);
     assert.equal(init.method, "POST");
-    assert.deepEqual(JSON.parse(init.body), { modelName: request.modelName, operationId: request.operationId, members: [{ name: "member-03", namespace: "qwen", release: "qwen-03" }] });
+    assert.deepEqual(JSON.parse(init.body), { modelName: request.modelName, operationId: request.operationId, expectedUid: fleet.metadata.uid, members: [{ name: "member-03", namespace: "qwen", release: "qwen-03" }] });
     return Response.json(returned);
   }, target);
   assert.deepEqual(await api.appendFleetMembers(fleet.metadata.namespace, fleet.metadata.name, request), fleet);
@@ -1225,7 +1225,7 @@ for (const recovery of [false, true]) {
     assert.equal(done.request.managedNamespaceUID, undefined);
     assert.deepEqual(writes(prepareNamespace).at(-1), { name: draft.fleetName, operationId: operation.id, appendToFleet: true });
     assert.equal(writes(fleetPath).length, 1);
-    assert.deepEqual(writes(membersPath), [{ modelName: draft.modelName, operationId: operation.id, members: operation.request.members }]);
+    assert.deepEqual(writes(membersPath), [{ modelName: draft.modelName, operationId: operation.id, expectedUid: created.fleetUID, members: operation.request.members }]);
     assert.equal(writes(install).length, 4);
     assert.deepEqual(done.fleet.spec.members.map(({ name }) => name), ["member-01", "member-02", "member-03", "member-04"]);
     assert.ok(done.fleet.creation.appends.some(({ operationId }) => operationId === operation.id));
@@ -1290,6 +1290,26 @@ for (const committed of [false, true]) {
     assert.equal(state().fleets[0].spec.members.length, committed ? 4 : 2);
   });
 }
+
+test("append execution binds POST /members to expectedUid so a replaced Fleet is never mutated", async (t) => {
+  const { api, state, writes, fault } = harness(t);
+  const created = await continueOperation(api, await begin(api));
+  const operation = await begin(api);
+  const membersPath = `${fleetDetail(created.fleet.metadata.namespace, created.fleet.metadata.name)}/members`;
+  let replaced = false;
+  fault(async (call, next) => {
+    if (!replaced && call.path === membersPath && call.method === "POST") {
+      replaced = true;
+      state().fleets[0].metadata.uid = "replacement-fleet-uid";
+    }
+    return next();
+  });
+  const result = await continueOperation(api, operation);
+  assert.equal(result.phase, "failed");
+  assert.match(result.error, /目标模型服务已被替换/);
+  assert.equal(writes(membersPath)[0].expectedUid, created.fleetUID);
+  assert.equal(state().fleets[0].spec.members.length, 2);
+});
 
 test("create recovery rejects a renamed Fleet member even when its route is unchanged", async (t) => {
   const { api, state, writes } = harness(t);

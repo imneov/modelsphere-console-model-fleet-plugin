@@ -7,23 +7,64 @@ import (
 	"io"
 	"net/http"
 	"slices"
+	"strings"
 	"time"
 
+	"github.com/modelsphere/console-inference-fleets/internal/memberaccess"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/util/validation"
 )
 
-// Both persisted shutdown operations and Kubernetes deletion block new members.
+func fleetAllSpecMembersDisabled(obj *unstructured.Unstructured) bool {
+	members, found, err := unstructured.NestedSlice(obj.Object, "spec", "members")
+	if err != nil || !found || len(members) == 0 {
+		return false
+	}
+	for _, item := range members {
+		member, ok := item.(map[string]any)
+		if !ok {
+			return false
+		}
+		disabled, _, err := unstructured.NestedBool(member, "disabled")
+		if err != nil || !disabled {
+			return false
+		}
+	}
+	return true
+}
+
+// Block member appends while the Fleet is deleting, shutting down, starting up, or stopped
+// so lifecycle snapshots and pre-shutdown restart state remain intact.
 func (s *Server) fleetAppendAvailable(ctx context.Context, scope fleetScope, obj *unstructured.Unstructured) error {
 	if obj.GetDeletionTimestamp() != nil {
 		return fleetFailure(http.StatusConflict, "FleetDeleting", "inference fleet is being deleted")
 	}
 	if s.fleetShutdown != nil {
 		record, err := s.fleetShutdown.get(ctx, scope.id, string(obj.GetUID()))
-		if err == nil && record != nil && record.Operation.Deleting && record.Operation.visibleFor(obj) {
-			return fleetFailure(http.StatusConflict, "FleetDeleting", "inference fleet is being deleted")
+		if err != nil && !apierrors.IsNotFound(err) {
+			s.log.Warn("fleet shutdown storage unavailable during append check", "error", err)
+			return fleetFailure(http.StatusServiceUnavailable, "FleetShutdownUnavailable", "could not access fleet shutdown progress")
 		}
+		if err == nil && record != nil {
+			op := record.Operation
+			if op.Deleting && op.visibleFor(obj) {
+				return fleetFailure(http.StatusConflict, "FleetDeleting", "inference fleet is being deleted")
+			}
+			if op.Startup != nil && op.Startup.Phase != startupCompleted {
+				return fleetFailure(http.StatusConflict, "FleetStartupInProgress", "inference fleet is starting up; wait until startup completes before adding members")
+			}
+			if !op.Deleting && op.visibleFor(obj) {
+				if op.Phase == shutdownCompleted {
+					return fleetFailure(http.StatusConflict, "FleetStopped", "inference fleet is stopped; start it before adding members")
+				}
+				return fleetFailure(http.StatusConflict, "FleetShuttingDown", "inference fleet is shutting down")
+			}
+		}
+	}
+	if readFleetShutdownSummary(obj) != nil || fleetAllSpecMembersDisabled(obj) {
+		return fleetFailure(http.StatusConflict, "FleetStopped", "inference fleet is stopped; start it before adding members")
 	}
 	return nil
 }
@@ -42,12 +83,17 @@ func (s *Server) handleAppendInferenceFleetMembers(w http.ResponseWriter, r *htt
 	var input struct {
 		ModelName   *string            `json:"modelName,omitempty"`
 		OperationID *string            `json:"operationId,omitempty"`
+		ExpectedUID *string            `json:"expectedUid,omitempty"`
 		Members     []fleetMemberInput `json:"members"`
 	}
 	decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20))
 	decoder.DisallowUnknownFields()
 	if decoder.Decode(&input) != nil || decoder.Decode(new(any)) != io.EOF {
 		writeFleetError(w, fleetFailure(http.StatusBadRequest, "InvalidRequest", "request must contain one valid JSON object"))
+		return
+	}
+	if input.ExpectedUID != nil && (strings.TrimSpace(*input.ExpectedUID) == "" || len(*input.ExpectedUID) > 128) {
+		writeFleetError(w, fleetFailure(http.StatusBadRequest, "InvalidRequest", "expectedUid must be a non-empty string up to 128 characters"))
 		return
 	}
 	// Use the same member and operation boundary validation as creation. The path
@@ -70,6 +116,10 @@ func (s *Server) handleAppendInferenceFleetMembers(w http.ResponseWriter, r *htt
 	}
 	if err != nil {
 		writeFleetError(w, fleetClusterError(err))
+		return
+	}
+	if input.ExpectedUID != nil && string(obj.GetUID()) != *input.ExpectedUID {
+		writeFleetError(w, fleetFailure(http.StatusConflict, "FleetChanged", "inference fleet was replaced; reload and retry"))
 		return
 	}
 	if err := s.fleetAppendAvailable(ctx, scope, obj); err != nil {
@@ -187,6 +237,18 @@ func (s *Server) handleAppendInferenceFleetMembers(w http.ResponseWriter, r *htt
 	}
 	if record == nil {
 		record = &fleetCreation{Request: fleetRequest{Name: obj.GetName(), ModelName: model}}
+	}
+	if record.NamespaceClaim == "" && input.OperationID != nil && !protectedFleetNamespace(scope, obj.GetName()) &&
+		slices.ContainsFunc(input.Members, func(member fleetMemberInput) bool { return member.Namespace == obj.GetName() }) {
+		claim := fleetNamespaceClaim(scope, identityFrom(ctx).Name, obj.GetName(), *input.OperationID)
+		if ns, nsErr := kube.Dynamic().Resource(fleetNamespacesGVR).Get(ctx, obj.GetName(), metav1.GetOptions{}); nsErr == nil &&
+			ns.GetDeletionTimestamp() == nil && ns.GetLabels()[managedByLabel] == namespaceManager &&
+			ns.GetAnnotations()[namespaceClaimAnnotation] == claim &&
+			(cfg.MemberAccess == nil || !cfg.MemberAccess.Automatic ||
+				ns.GetAnnotations()[memberaccess.OwnerAnnotation] == "" ||
+				ns.GetAnnotations()[memberaccess.OwnerAnnotation] == cfg.MemberAccess.Owner()) {
+			record.NamespaceClaim = claim
+		}
 	}
 	record.Request.Members = append(record.Request.Members, input.Members...)
 	if input.OperationID != nil {

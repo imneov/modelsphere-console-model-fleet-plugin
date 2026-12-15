@@ -377,7 +377,16 @@ export function candidateServiceNames(primary: string, fallbackModel?: string, r
 }
 
 export function isServiceNameConflictError(error: unknown): boolean {
-  return error instanceof ApiError && ["NamespaceConflict", "NamespaceTerminating", "NamespaceUnmanaged", "FleetAlreadyExists"].includes(error.code ?? "");
+  return error instanceof ApiError && [
+    "NamespaceConflict",
+    "NamespaceTerminating",
+    "NamespaceUnmanaged",
+    "FleetAlreadyExists",
+    "FleetDeleting",
+    "FleetShuttingDown",
+    "FleetStartupInProgress",
+    "FleetStopped",
+  ].includes(error.code ?? "");
 }
 
 export function validateServiceName(raw: string, fleetNamespace?: string): string | undefined {
@@ -893,7 +902,10 @@ export async function executeCreation(
       try {
         fleet = appending
           ? await api.appendFleetMembers(preview.fleetNamespace, request.name, {
-            modelName: request.modelName, operationId: request.operationId, members: request.members,
+            modelName: request.modelName,
+            operationId: request.operationId,
+            expectedUid: preview.appendTarget?.uid,
+            members: request.members,
           })
           : await api.createFleet(current.request);
       } catch (error) {

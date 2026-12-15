@@ -280,9 +280,24 @@ export function mockTransport(
         if (options.readOnly) return error(403, "没有创建成员部署的权限", "Forbidden");
         if (!/^[a-z](?:[a-z0-9-]*[a-z0-9])?$/.test(body.name) || body.name.length > 50
           || ["default", "llm-route", fleetNamespace].includes(body.name) || body.name.startsWith("kube-")) return error(400, "服务名称不合法或为保留名称", "InvalidRequest");
+        const appendBlocked = (target?: Fleet) => {
+          if (!target) return undefined;
+          if (target.deletion) return error(409, "模型服务正在删除", "FleetDeleting");
+          if (target.startup && target.startup.phase !== "completed") return error(409, "模型服务正在开机", "FleetStartupInProgress");
+          if (target.shutdown && target.startup?.phase !== "completed") {
+            return target.shutdown.phase === "completed"
+              ? error(409, "模型服务已关闭", "FleetStopped")
+              : error(409, "模型服务正在关机", "FleetShuttingDown");
+          }
+          if (target.spec.members.length > 0 && target.spec.members.every(({ disabled }) => disabled)) {
+            return error(409, "模型服务已关闭", "FleetStopped");
+          }
+          return undefined;
+        };
         const fleet = state.fleets.find((fleet) => fleet.metadata.name === body.name);
-        if (fleet?.deletion) return error(409, "模型服务正在删除", "FleetDeleting");
         if (parts[2] === "validate-name") {
+          const blocked = appendBlocked(fleet);
+          if (blocked) return blocked;
           if (fleet) {
             if (fleet.spec.members.length >= 32) return error(409, "成员数量已达上限", "FleetMemberLimitReached");
             const memberNames = fleet.spec.members.map(({ name }) => name);
@@ -302,8 +317,11 @@ export function mockTransport(
         }
         if (body.appendToFleet === true) {
           if (!fleet) return error(409, "模型服务已变化", "FleetChanged");
+          const blocked = appendBlocked(fleet);
+          if (blocked) return blocked;
           return json({ namespace: body.name, reused: true });
         }
+        if (fleet?.deletion) return error(409, "模型服务正在删除", "FleetDeleting");
         if (fleet) return error(409, "服务名称已存在", "FleetAlreadyExists");
       }
       if (parts.length === 3 && parts[2] === "prepare-namespace" && method === "POST") {
@@ -419,11 +437,21 @@ export function mockTransport(
       const appendMembers = parts.length === 5 && parts[4] === "members" && method === "POST";
       if ((collection && method === "POST") || appendMembers) {
         if (options.readOnly) return error(403, "没有创建 Fleet 的权限", "Forbidden");
-        const request = body as FleetCreateRequest;
+        const request = body as FleetCreateRequest & { expectedUid?: string };
         const existing = appendMembers ? state.fleets.find((fleet) => fleet.metadata.namespace === parts[2] && fleet.metadata.name === parts[3]) : undefined;
         if (appendMembers) {
           if (!existing) return error(404, "模型服务不存在", "FleetNotFound");
+          if (request.expectedUid && existing.metadata.uid !== request.expectedUid) return error(409, "模型服务已变化", "FleetChanged");
           if (existing.deletion) return error(409, "模型服务正在删除", "FleetDeleting");
+          if (existing.startup && existing.startup.phase !== "completed") return error(409, "模型服务正在开机", "FleetStartupInProgress");
+          if (existing.shutdown && existing.startup?.phase !== "completed") {
+            return existing.shutdown.phase === "completed"
+              ? error(409, "模型服务已关闭", "FleetStopped")
+              : error(409, "模型服务正在关机", "FleetShuttingDown");
+          }
+          if (existing.spec.members.length > 0 && existing.spec.members.every(({ disabled }) => disabled)) {
+            return error(409, "模型服务已关闭", "FleetStopped");
+          }
           if (existing.spec.modelName !== request.modelName) return error(409, "模型服务已变化", "FleetChanged");
           if (!request.operationId) return error(400, "缺少操作标识", "InvalidRequest");
           const recorded = existing.creation?.appends?.find(({ operationId }) => operationId === request.operationId);

@@ -52,10 +52,11 @@ async function input(label: string, value: string) {
     element.dispatchEvent(new Event("input", { bubbles: true }));
   });
 }
-function harness(seed = false) {
+function harness(seed = false, wrapBackend?: (base: Transport) => Transport) {
   let state = newMockState(seed ? undefined : []);
   const calls: { path: string; method?: string; body?: Record<string, unknown> }[] = [];
-  const backend = mockTransport(() => state, next => { state = next; });
+  const rawBackend = mockTransport(() => state, next => { state = next; });
+  const backend = wrapBackend ? wrapBackend(rawBackend) : rawBackend;
   const transport: Transport = async (path, init) => {
     calls.push({ path, method: init?.method, body: init?.body ? JSON.parse(String(init.body)) : undefined });
     const response = await backend(path, init);
@@ -397,3 +398,88 @@ it("rejects unsupported shared KV sync without changing either member or reporti
   expect(field("GPU 卡数")?.value).toBe("2");
   expect(test.calls.some(call => call.path.endsWith("/plans") || call.path.endsWith("/install"))).toBe(false);
 });
+
+it("invalidates a stale non-default draft when a hardware group is unchecked and re-added with its default recipe", async () => {
+  const altRecipe = {
+    id: "sglang-alt-a100",
+    version: "1.0.0",
+    engine: "SGLang",
+    servedName: "qwen3-8b",
+    chart: { name: "sglang", version: "0.9.37" },
+    requires: { vendor: "nvidia", gpuProduct: ["A100"], gpus: 1, nodes: 1 },
+  };
+  const test = harness(false, (base) => async (path, init) => {
+    const url = new URL(path, "http://test");
+    if (url.pathname.endsWith("/catalog")) {
+      const response = await base(path, init);
+      const payload = await response.json();
+      payload.models = payload.models.map((model: { name: string; variants: unknown[] }) =>
+        model.name === "qwen3-8b"
+          ? { ...model, variants: [...model.variants, altRecipe] }
+          : model,
+      );
+      return Response.json(payload);
+    }
+    if (url.pathname.includes("/catalog/qwen3-8b") && url.searchParams.get("variant") === altRecipe.id) {
+      const rewritten = new URL(url.toString());
+      rewritten.searchParams.set("variant", "vllm-tp1-a100");
+      rewritten.searchParams.delete("version");
+      const response = await base(`${rewritten.pathname}${rewritten.search}`, init);
+      const payload = await response.json();
+      if (url.pathname.endsWith("/history")) {
+        return Response.json({
+          ...payload,
+          variant: altRecipe.id,
+          revisions: [{ version: altRecipe.version, digest: `preview-${altRecipe.id}-${altRecipe.version}`, current: true }],
+        });
+      }
+      return Response.json({ ...payload, variant: { ...payload.variant, ...altRecipe } });
+    }
+    if (url.pathname.endsWith("/plans") && init?.body) {
+      const body = JSON.parse(String(init.body)) as Record<string, unknown>;
+      if (body.variant === altRecipe.id) {
+        const response = await base(path, {
+          ...init,
+          body: JSON.stringify({ ...body, variant: "vllm-tp1-a100", version: "1.1.0" }),
+        });
+        const plan = await response.json();
+        return Response.json({ ...plan, source: { ...plan.source, variant: altRecipe.id, version: altRecipe.version } });
+      }
+    }
+    return base(path, init);
+  });
+
+  await mount(test);
+  await ready(() => expect(container.querySelector<HTMLInputElement>('[aria-label="选择 A100"]')?.checked).toBe(true));
+  expect(container.querySelector<HTMLInputElement>('[aria-label="选择 H800"]')?.checked).toBe(false);
+  // Switch A100 to the non-default recipe sglang-alt-a100.
+  await act(() => container.querySelector<HTMLButtonElement>('[aria-label="查看 A100 配方"]')!.click());
+  await ready(() => expect(container.textContent).toContain("sglang-alt-a100"));
+  const altButton = [...container.querySelectorAll("button")].find((btn) => btn.textContent?.includes("sglang-alt-a100"))!;
+  await act(() => altButton.click());
+  await configure();
+  // Confirm step 2 saves a customized draft tied to sglang-alt-a100, then return to step 1.
+  await ready(() => expect(container.querySelector(".fleet-member-rail")?.textContent).toContain("sglang-alt-a100"));
+  await ready(() => expect(button("下一步：检查并创建").disabled).toBe(false));
+  await click("编辑 YAML");
+  await input("自定义配置", "staleFromAlt: true\n");
+  await ready(() => expect(container.querySelector(".fleet-member-rail")?.textContent).toContain("已改"));
+  await click("上一步");
+  await ready(() => expect(container.querySelector<HTMLInputElement>('[aria-label="选择 A100"]')?.checked).toBe(true));
+
+  // Uncheck A100, then re-check A100 (which selects the default recipe vllm-tp1-a100).
+  await act(() => container.querySelector<HTMLInputElement>('[aria-label="选择 A100"]')!.click());
+  expect(container.querySelector<HTMLInputElement>('[aria-label="选择 A100"]')?.checked).toBe(false);
+  await act(() => container.querySelector<HTMLInputElement>('[aria-label="选择 A100"]')!.click());
+  expect(container.querySelector<HTMLInputElement>('[aria-label="选择 A100"]')?.checked).toBe(true);
+
+  await configure();
+  await ready(() => expect(container.querySelector(".fleet-member-rail")?.textContent).toContain("vllm-tp1-a100"));
+  expect(container.querySelector(".fleet-member-rail")?.textContent).not.toContain("sglang-alt-a100");
+  expect(container.querySelector(".fleet-member-rail")?.textContent).not.toContain("已改");
+  await review();
+  const planCalls = test.calls.filter((call) => call.path.endsWith("/plans"));
+  expect(planCalls.length).toBeGreaterThan(0);
+  expect(planCalls.at(-1)?.body?.variant).toBe("vllm-tp1-a100");
+  expect(String(planCalls.at(-1)?.body?.editsYAML ?? "")).not.toContain("staleFromAlt");
+}, 15_000);

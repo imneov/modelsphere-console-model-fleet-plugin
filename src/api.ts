@@ -385,7 +385,7 @@ export interface FleetApi {
   releaseRevisions(member: ReleaseReference): Promise<SwissRevisions>;
   revisionPlan(member: ReleaseReference, revision: number): Promise<SwissPlan | null>;
   createFleet(request: FleetCreateRequest): Promise<Fleet>;
-  appendFleetMembers(namespace: string, name: string, request: { modelName: string; operationId: string; members: FleetMemberInput[] }): Promise<Fleet>;
+  appendFleetMembers(namespace: string, name: string, request: { modelName: string; operationId: string; expectedUid?: string; members: FleetMemberInput[] }): Promise<Fleet>;
   getFleetShutdown(fleet: Pick<Fleet["metadata"], "name" | "namespace" | "uid">, signal?: AbortSignal): Promise<FleetShutdownOperation | null>;
   startFleetShutdown(fleet: Fleet["metadata"]): Promise<FleetShutdownOperation>;
   getFleetStartup(fleet: Pick<Fleet["metadata"], "name" | "namespace" | "uid">, signal?: AbortSignal): Promise<FleetStartupOperation | null>;
@@ -415,6 +415,9 @@ export function formatApiError(error: unknown, fallback: string): string {
   if (error instanceof ApiError) {
     const translations: Record<string, string> = {
       FleetDeleting: "该模型服务正在删除，暂不能添加资源。",
+      FleetShuttingDown: "该模型服务正在关机，暂不能添加资源。",
+      FleetStartupInProgress: "该模型服务正在开机，请等待开机完成后再添加资源。",
+      FleetStopped: "该模型服务已关闭，请先开机恢复后再添加资源。",
       FleetMemberLimitReached: "该模型服务成员已达上限（32 个），无法继续添加。",
       MemberAlreadyExists: "成员已存在于该模型服务中，请刷新后重试。",
       FleetChanged: "模型服务在添加期间发生变化，请重试。",
@@ -1374,9 +1377,14 @@ export function createApi(transport: Transport, target: FleetTarget = legacyTarg
       if (result.metadata.name !== body.name) throw new ApiError("Console 返回的 Fleet 与创建请求不一致。", 201);
       return result;
     },
-    async appendFleetMembers(namespace, name, { modelName, operationId, members }) {
+    async appendFleetMembers(namespace, name, { modelName, operationId, expectedUid, members }) {
       const result = fleetObject(await request(scopedFleetPath(`${fleetPath(namespace, name)}/members`), {
-        body: { modelName, operationId, members: members.map(({ name, namespace, release }) => ({ name, namespace, release })) },
+        body: {
+          modelName,
+          operationId,
+          ...(expectedUid ? { expectedUid } : {}),
+          members: members.map(({ name, namespace, release }) => ({ name, namespace, release })),
+        },
         expected: 200,
       }), 200);
       if (result.metadata.name !== name || result.metadata.namespace !== namespace) throw new ApiError("Console 返回的 Fleet 与添加请求不一致。", 200);

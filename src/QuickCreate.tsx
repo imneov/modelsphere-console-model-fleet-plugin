@@ -962,9 +962,10 @@ function QuickCreateWizard({ api, actor, prefill, canCreate, onBack, onComplete,
   }
 
   function editGroup(groupId: string, value?: GroupDraft) {
-    if (value && groups[groupId] && groups[groupId].recipe.id !== value.recipe.id) {
+    const previousRecipeId = groups[groupId]?.recipe.id ?? drafts[groupId]?.selection.recipeId;
+    if (!value || (previousRecipeId && previousRecipeId !== value.recipe.id)) {
       setDrafts((current) => { const next = { ...current }; delete next[groupId]; return next; });
-      setDraftValidity((current) => ({ ...current, [groupId]: false }));
+      setDraftValidity((current) => { const next = { ...current }; delete next[groupId]; return next; });
     }
     setTouched(true);
     versionRequests.current.delete(groupId);

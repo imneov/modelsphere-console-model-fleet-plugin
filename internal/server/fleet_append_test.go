@@ -273,3 +273,246 @@ func TestAppendRequiresOperationalAccessBeforeMutation(t *testing.T) {
 		}
 	}
 }
+
+func TestFleetAppendBlocksShutdownStartupAndStoppedAtAllEntries(t *testing.T) {
+	cases := []struct {
+		name     string
+		wantCode string
+		setup    func(t *testing.T, srv *Server, fleet *unstructured.Unstructured)
+	}{
+		{
+			name:     "shutting-down",
+			wantCode: "FleetShuttingDown",
+			setup: func(t *testing.T, srv *Server, fleet *unstructured.Unstructured) {
+				srv.fleetShutdown = newFleetShutdownStore(srv.kube, "console-test", "console")
+				op := fleetShutdownOperation{
+					fleetShutdownView: fleetShutdownView{FleetUID: string(fleet.GetUID()), Phase: shutdownScaling, Members: []fleetShutdownMemberView{{fleetMemberInput: fleetMemberInput{Name: "h800"}}}},
+					TargetID:          "default", Namespace: fleetTestNamespace, FleetName: fleet.GetName(),
+					MemberStates:      []fleetShutdownMemberState{{}},
+				}
+				if _, err := srv.fleetShutdown.create(t.Context(), "default", string(fleet.GetUID()), op); err != nil {
+					t.Fatal(err)
+				}
+			},
+		},
+		{
+			name:     "stopped-snapshot",
+			wantCode: "FleetStopped",
+			setup: func(t *testing.T, srv *Server, fleet *unstructured.Unstructured) {
+				fleet.SetGeneration(3)
+				srv.fleetShutdown = newFleetShutdownStore(srv.kube, "console-test", "console")
+				op := fleetShutdownOperation{
+					fleetShutdownView:  fleetShutdownView{FleetUID: string(fleet.GetUID()), Phase: shutdownCompleted, Members: []fleetShutdownMemberView{{fleetMemberInput: fleetMemberInput{Name: "h800"}}}},
+					TargetID:           "default", Namespace: fleetTestNamespace, FleetName: fleet.GetName(),
+					WithdrawGeneration: 3,
+					MemberStates:       []fleetShutdownMemberState{{}},
+				}
+				if _, err := srv.fleetShutdown.create(t.Context(), "default", string(fleet.GetUID()), op); err != nil {
+					t.Fatal(err)
+				}
+			},
+		},
+		{
+			name:     "startup-in-progress",
+			wantCode: "FleetStartupInProgress",
+			setup: func(t *testing.T, srv *Server, fleet *unstructured.Unstructured) {
+				fleet.SetGeneration(4)
+				srv.fleetShutdown = newFleetShutdownStore(srv.kube, "console-test", "console")
+				op := fleetShutdownOperation{
+					fleetShutdownView:  fleetShutdownView{FleetUID: string(fleet.GetUID()), Phase: shutdownCompleted, Members: []fleetShutdownMemberView{{fleetMemberInput: fleetMemberInput{Name: "h800"}}}},
+					TargetID:           "default", Namespace: fleetTestNamespace, FleetName: fleet.GetName(),
+					WithdrawGeneration: 3,
+					MemberStates:       []fleetShutdownMemberState{{}},
+					Startup: &fleetStartupOperation{
+						fleetStartupView: fleetStartupView{ID: "start-1", FleetUID: string(fleet.GetUID()), Phase: startupRestoring},
+					},
+				}
+				if _, err := srv.fleetShutdown.create(t.Context(), "default", string(fleet.GetUID()), op); err != nil {
+					t.Fatal(err)
+				}
+			},
+		},
+		{
+			name:     "all-members-disabled",
+			wantCode: "FleetStopped",
+			setup: func(t *testing.T, _ *Server, fleet *unstructured.Unstructured) {
+				_ = unstructured.SetNestedSlice(fleet.Object, []any{map[string]any{"name": "h800", "disabled": true}}, "spec", "members")
+			},
+		},
+		{
+			name:     "shutdown-annotation-summary",
+			wantCode: "FleetStopped",
+			setup: func(t *testing.T, _ *Server, fleet *unstructured.Unstructured) {
+				fleet.SetGeneration(2)
+				_ = unstructured.SetNestedSlice(fleet.Object, []any{map[string]any{"name": "h800", "disabled": true}}, "spec", "members")
+				record, _ := json.Marshal(fleetCreation{Request: fleetRequest{Name: fleet.GetName(), ModelName: "qwen3-8b", Members: []fleetMemberInput{{Name: "h800", Namespace: "models", Release: "qwen-h800"}}}})
+				summary, _ := json.Marshal(fleetShutdownSummary{Generation: 2, Result: fleetShutdownView{FleetUID: string(fleet.GetUID()), Phase: shutdownCompleted}})
+				fleet.SetAnnotations(map[string]string{fleetCreationAnnotation: string(record), fleetShutdownResultAnnotation: string(summary)})
+			},
+		},
+	}
+
+	for _, tc := range cases {
+		for _, entry := range []string{"validate-name", "prepare-namespace", "members"} {
+			t.Run(tc.name+"/"+entry, func(t *testing.T) {
+				srv, dyn := fleetCreateTestServer(t, nil)
+				allowAppendMemberOperations(srv)
+				fleet := fleetTestObject("qwen-dual")
+				fleet.SetResourceVersion("7")
+				tc.setup(t, srv, fleet)
+				if _, err := dyn.Resource(cluster.ModelFleetsGVR).Namespace(fleetTestNamespace).Create(t.Context(), fleet, metav1.CreateOptions{}); err != nil {
+					t.Fatal(err)
+				}
+				path, body := "/api/inference-fleets/"+entry, `{"name":"qwen-dual"}`
+				if entry == "prepare-namespace" {
+					body = `{"name":"qwen-dual","operationId":"append-1","appendToFleet":true}`
+				} else if entry == "members" {
+					path = "/api/inference-fleets/llm-route/qwen-dual/members"
+					body = fleetAppendTestRequest
+				}
+				fleetTestError(t, do(srv.Handler(), "POST", path, "admin", body), 409, tc.wantCode)
+			})
+		}
+	}
+
+	t.Run("allows-append-after-startup-completed", func(t *testing.T) {
+		srv, dyn := fleetCreateTestServer(t, nil)
+		allowAppendMemberOperations(srv)
+		fleet := fleetTestObject("qwen-dual")
+		fleet.SetGeneration(4)
+		fleet.SetResourceVersion("7")
+		if _, err := dyn.Resource(cluster.ModelFleetsGVR).Namespace(fleetTestNamespace).Create(t.Context(), fleet, metav1.CreateOptions{}); err != nil {
+			t.Fatal(err)
+		}
+		srv.fleetShutdown = newFleetShutdownStore(srv.kube, "console-test", "console")
+		op := fleetShutdownOperation{
+			fleetShutdownView:  fleetShutdownView{FleetUID: string(fleet.GetUID()), Phase: shutdownCompleted, Members: []fleetShutdownMemberView{{fleetMemberInput: fleetMemberInput{Name: "h800"}}}},
+			TargetID:           "default", Namespace: fleetTestNamespace, FleetName: fleet.GetName(),
+			WithdrawGeneration: 3,
+			MemberStates:       []fleetShutdownMemberState{{}},
+			Startup: &fleetStartupOperation{
+				fleetStartupView:    fleetStartupView{ID: "start-1", FleetUID: string(fleet.GetUID()), Phase: startupCompleted},
+				CompletedGeneration: 4,
+			},
+		}
+		if _, err := srv.fleetShutdown.create(t.Context(), "default", string(fleet.GetUID()), op); err != nil {
+			t.Fatal(err)
+		}
+		res := do(srv.Handler(), "POST", "/api/inference-fleets/llm-route/qwen-dual/members", "admin", fleetAppendTestRequest)
+		if res.Code != http.StatusOK {
+			t.Fatalf("expected append after completed startup to succeed, got %d %s", res.Code, res.Body)
+		}
+	})
+}
+
+func TestAppendInferenceFleetExpectedUID(t *testing.T) {
+	t.Run("rejects-replaced-fleet-without-mutation", func(t *testing.T) {
+		srv, dyn := fleetCreateTestServer(t, nil)
+		allowAppendMemberOperations(srv)
+		fleet := fleetTestObject("qwen-dual")
+		fleet.SetUID("replacement-uid")
+		fleet.SetResourceVersion("7")
+		if _, err := dyn.Resource(cluster.ModelFleetsGVR).Namespace(fleetTestNamespace).Create(t.Context(), fleet, metav1.CreateOptions{}); err != nil {
+			t.Fatal(err)
+		}
+		dyn.ClearActions()
+		body := `{"modelName":"qwen3-8b","operationId":"append-1","expectedUid":"original-uid","members":[{"name":"member-02","namespace":"models","release":"qwen-02"}]}`
+		fleetTestError(t, do(srv.Handler(), "POST", "/api/inference-fleets/llm-route/qwen-dual/members", "admin", body), 409, "FleetChanged")
+		stored, err := dyn.Resource(cluster.ModelFleetsGVR).Namespace(fleetTestNamespace).Get(t.Context(), fleet.GetName(), metav1.GetOptions{})
+		if err != nil || !reflect.DeepEqual(stored.Object, fleet.Object) {
+			t.Fatalf("expectedUid mismatch mutated replacement fleet: %v", err)
+		}
+	})
+
+	t.Run("accepts-matching-uid", func(t *testing.T) {
+		srv, dyn := fleetCreateTestServer(t, nil)
+		allowAppendMemberOperations(srv)
+		fleet := fleetTestObject("qwen-dual")
+		fleet.SetUID("approved-uid")
+		fleet.SetResourceVersion("7")
+		if _, err := dyn.Resource(cluster.ModelFleetsGVR).Namespace(fleetTestNamespace).Create(t.Context(), fleet, metav1.CreateOptions{}); err != nil {
+			t.Fatal(err)
+		}
+		body := `{"modelName":"qwen3-8b","operationId":"append-1","expectedUid":"approved-uid","members":[{"name":"member-02","namespace":"models","release":"qwen-02"}]}`
+		res := do(srv.Handler(), "POST", "/api/inference-fleets/llm-route/qwen-dual/members", "admin", body)
+		if res.Code != http.StatusOK {
+			t.Fatalf("matching expectedUid failed: %d %s", res.Code, res.Body)
+		}
+	})
+
+	t.Run("rejects-empty-expectedUid", func(t *testing.T) {
+		srv, dyn := fleetTestServer(t, nil)
+		body := `{"modelName":"qwen3-8b","operationId":"append-1","expectedUid":"   ","members":[{"name":"member-02","namespace":"models","release":"qwen-02"}]}`
+		fleetTestError(t, do(srv.Handler(), "POST", "/api/inference-fleets/llm-route/qwen-dual/members", "admin", body), 400, "InvalidRequest")
+		if len(dyn.Actions()) != 0 {
+			t.Fatal("invalid expectedUid reached API")
+		}
+	})
+}
+
+func TestAppendCreatedNamespaceSupportsRetryAndSubsequentNameChecks(t *testing.T) {
+	srv, dyn := fleetCreateTestServer(t, func(path string, body map[string]any) {
+		if strings.HasSuffix(path, "/objects") {
+			ref := body["objects"].([]any)[0].(map[string]any)["ref"].(map[string]any)
+			ref["namespace"] = "qwen-dual"
+		}
+	})
+	srv.cfg.InferenceFleets.MemberAccess = &config.MemberAccess{Automatic: true, Name: "fleetd", ServiceAccount: "fleetd", ServiceAccountNamespace: "console", ListAllNamespaceResources: true, NamespaceVerbs: []string{"patch", "delete"}}
+	typed := kfake.NewClientset()
+	typed.PrependReactor("create", "selfsubjectaccessreviews", func(ktesting.Action) (bool, runtime.Object, error) {
+		return true, &authv1.SelfSubjectAccessReview{Status: authv1.SubjectAccessReviewStatus{Allowed: true}}, nil
+	})
+	srv.kube.WithTyped(typed)
+	dyn.PrependReactor("create", "namespaces", func(a ktesting.Action) (bool, runtime.Object, error) {
+		obj := a.(ktesting.CreateAction).GetObject().(*unstructured.Unstructured)
+		if obj.GetUID() == "" {
+			obj.SetUID("append-created-ns-uid")
+		}
+		return false, nil, nil
+	})
+	// Existing Fleet without a same-named namespace or namespaceClaim.
+	fleet := fleetTestObject("qwen-dual")
+	fleet.SetResourceVersion("7")
+	if _, err := dyn.Resource(cluster.ModelFleetsGVR).Namespace(fleetTestNamespace).Create(t.Context(), fleet, metav1.CreateOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	h := srv.Handler()
+
+	// 1) Initial prepare creates namespace qwen-dual with append-1 claim.
+	prep1 := do(h, "POST", "/api/inference-fleets/prepare-namespace", "admin", `{"name":"qwen-dual","operationId":"append-1","appendToFleet":true}`)
+	if prep1.Code != http.StatusOK {
+		t.Fatalf("first append prepare failed: %d %s", prep1.Code, prep1.Body)
+	}
+	// 2) Retrying the SAME append operation succeeds instead of NamespaceConflict.
+	prepRetry := do(h, "POST", "/api/inference-fleets/prepare-namespace", "admin", `{"name":"qwen-dual","operationId":"append-1","appendToFleet":true}`)
+	if prepRetry.Code != http.StatusOK {
+		t.Fatalf("retry append prepare failed: %d %s", prepRetry.Code, prepRetry.Body)
+	}
+	// 3) Another append operation cannot steal the uncommitted namespace.
+	fleetTestError(t, do(h, "POST", "/api/inference-fleets/prepare-namespace", "admin", `{"name":"qwen-dual","operationId":"append-other","appendToFleet":true}`), 409, "NamespaceConflict")
+
+	// 4) Committing append-1 persists the append-created namespace claim on the Fleet.
+	appendBody := `{"modelName":"qwen3-8b","operationId":"append-1","expectedUid":"` + string(fleet.GetUID()) + `","members":[{"name":"member-02","namespace":"qwen-dual","release":"qwen-dual-02"}]}`
+	pub := do(h, "POST", "/api/inference-fleets/llm-route/qwen-dual/members", "admin", appendBody)
+	if pub.Code != http.StatusOK {
+		t.Fatalf("append publish failed: %d %s", pub.Code, pub.Body)
+	}
+	stored, err := dyn.Resource(cluster.ModelFleetsGVR).Namespace(fleetTestNamespace).Get(t.Context(), "qwen-dual", metav1.GetOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	gotRecord := fleetCreationRecord(stored)
+	if gotRecord == nil || gotRecord.NamespaceClaim == "" {
+		t.Fatalf("expected append-created namespaceClaim to be recorded on Fleet, got %+v", gotRecord)
+	}
+
+	// 5) Subsequent name checks and follow-up appends recognize the persisted claim.
+	check := do(h, "POST", "/api/inference-fleets/validate-name", "admin", `{"name":"qwen-dual"}`)
+	if check.Code != http.StatusOK {
+		t.Fatalf("subsequent validate-name failed: %d %s", check.Code, check.Body)
+	}
+	prep2 := do(h, "POST", "/api/inference-fleets/prepare-namespace", "admin", `{"name":"qwen-dual","operationId":"append-2","appendToFleet":true}`)
+	if prep2.Code != http.StatusOK {
+		t.Fatalf("subsequent append prepare failed: %d %s", prep2.Code, prep2.Body)
+	}
+}
