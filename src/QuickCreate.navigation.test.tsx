@@ -549,7 +549,9 @@ it("filters models by downloaded model-store files and lets step two pick a down
 
   await mount(test);
   await ready(() => expect(container.textContent).toContain("本地已下载 (1)"));
-  expect(container.textContent).toContain("已下载");
+  const qwenCard = [...container.querySelectorAll("button.fleet-wizard-choice-card")].find((btn) => btn.textContent?.includes("Qwen3-8B"))!;
+  expect(qwenCard.textContent).toContain("本集群显卡可用");
+  expect(qwenCard.textContent).toContain("本地已下载");
   await click("本地已下载 (1)");
   expect(container.textContent).toContain("Qwen3-8B");
   expect(container.textContent).not.toContain("GLM-5.3");

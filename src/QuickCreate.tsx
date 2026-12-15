@@ -166,14 +166,21 @@ function ModelPicker({ catalogs, catalog, models, inventory, downloadedModels, e
   const selectedCard = useRef<HTMLButtonElement>(null);
   const gridRef = useRef<HTMLDivElement>(null);
   const tags = useMemo(() => [...new Set(models?.flatMap((model) => model.tags))].sort(), [models]);
-  const compatibleModelIds = useMemo(() => {
+  const compatibleProductsByModelId = useMemo(() => {
     if (!models || !inventory?.length) return undefined;
-    return new Set(
-      models
-        .filter((model) => inventory.some((group) => matchingRecipes(model, group).length > 0))
-        .map((model) => model.id),
-    );
+    const map = new Map<string, string[]>();
+    for (const model of models) {
+      const products = inventory
+        .filter((group) => matchingRecipes(model, group).length > 0)
+        .map((group) => group.product);
+      if (products.length) map.set(model.id, products);
+    }
+    return map;
   }, [models, inventory]);
+  const compatibleModelIds = useMemo(
+    () => (compatibleProductsByModelId ? new Set(compatibleProductsByModelId.keys()) : undefined),
+    [compatibleProductsByModelId],
+  );
   const downloadedByModelId = useMemo(() => {
     const map = new Map<string, DownloadedModelFile[]>();
     if (!models || !downloadedModels.length) return map;
@@ -282,7 +289,8 @@ function ModelPicker({ catalogs, catalog, models, inventory, downloadedModels, e
               {visible.map((model) => {
                 const isSelected = selected?.id === model.id;
                 const matchedFiles = downloadedByModelId.get(model.id);
-                const compatible = !compatibleModelIds || compatibleModelIds.has(model.id);
+                const compatibleProducts = compatibleProductsByModelId?.get(model.id);
+                const compatible = !compatibleModelIds || Boolean(compatibleProducts?.length);
                 return <button
                   key={model.id}
                   ref={isSelected ? selectedCard : undefined}
@@ -293,17 +301,37 @@ function ModelPicker({ catalogs, catalog, models, inventory, downloadedModels, e
                 >
                   <div className="fleet:flex fleet:items-start fleet:justify-between fleet:gap-2">
                     <span className="fleet:min-w-0 fleet:truncate fleet:text-sm fleet:font-semibold fleet:text-foreground" title={model.label}>{model.label}</span>
-                    <span className="fleet:flex fleet:shrink-0 fleet:items-center fleet:gap-1">
-                      {matchedFiles && <Badge variant="success" className="fleet:h-5 fleet:px-1.5 fleet:text-[11px]" title={matchedFiles.map((f) => `${f.node}: ${f.fullPath}`).join("\n")}>已下载</Badge>}
-                      <Badge variant={isSelected ? "info" : "outline"} className="fleet:shrink-0">
-                        {model.variants.length} 个配方
-                      </Badge>
-                    </span>
+                    <Badge variant={isSelected ? "info" : "outline"} className="fleet:shrink-0">
+                      {model.variants.length} 个配方
+                    </Badge>
                   </div>
                   <span className="fleet:truncate fleet:font-mono fleet:text-xs fleet:text-muted-foreground" title={model.source?.hf || model.catalog}>
                     {model.source?.hf || model.catalog}
                   </span>
-                  {!compatible && <span className="fleet:text-[11px] fleet:text-muted-foreground">当前集群显卡暂无兼容配方</span>}
+                  {(compatibleProducts?.length || matchedFiles) ? (
+                    <div className="fleet:flex fleet:flex-wrap fleet:items-center fleet:gap-1">
+                      {compatibleProducts?.length && (
+                        <Badge
+                          variant="info"
+                          className="fleet:h-5 fleet:px-1.5 fleet:text-[11px]"
+                          title={`适配本集群显卡：${compatibleProducts.join("、")}`}
+                        >
+                          本集群显卡可用
+                        </Badge>
+                      )}
+                      {matchedFiles && (
+                        <Badge
+                          variant="success"
+                          className="fleet:h-5 fleet:px-1.5 fleet:text-[11px]"
+                          title={matchedFiles.map((f) => `${f.node}: ${f.fullPath}`).join("\n")}
+                        >
+                          本地已下载
+                        </Badge>
+                      )}
+                    </div>
+                  ) : !compatible ? (
+                    <span className="fleet:text-[11px] fleet:text-muted-foreground">当前集群显卡暂无兼容配方</span>
+                  ) : null}
                   {model.description && <p className="fleet:line-clamp-2 fleet:text-xs fleet:leading-5 fleet:text-muted-foreground">{model.description}</p>}
                   {!!model.tags.length && <div className="fleet:mt-0.5 fleet:flex fleet:flex-wrap fleet:gap-1">
                     {[...new Set(model.tags)].slice(0, 3).map((item) => <Badge key={item} variant="secondary" className="fleet:h-5 fleet:px-1.5 fleet:text-[11px] fleet:font-normal">{modelTagLabels[item] ?? item}</Badge>)}
