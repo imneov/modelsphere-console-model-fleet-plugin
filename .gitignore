@@ -1,5 +1,7 @@
 node_modules/
-frontend/
+frontend/metafile-*.json
+frontend/*.map
+frontend/candidates.json
 dist/
 preview/dist/
 .vite/
