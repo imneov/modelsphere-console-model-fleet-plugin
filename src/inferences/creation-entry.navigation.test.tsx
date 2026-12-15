@@ -9,7 +9,7 @@ import { ModuleProvider } from "@inferences/test-support/module";
 import { CatalogPage } from "./CatalogPage";
 import { InferencesOverview } from "./Dashboard";
 import { SetupPage } from "./SetupPage";
-import { buildFleetCreatePath, INSTANCES_TAB_PATH } from "./path";
+import { API_KEYS_PATH, buildFleetCreatePath, FLEETS_DEPLOYMENTS_PATH, INSTANCES_TAB_PATH, MODEL_FILES_PATH } from "./path";
 
 let allowCreate = true;
 let saveComplete: () => void;
@@ -53,6 +53,9 @@ beforeEach(() => {
   client.setQueryData(["profile"], { profile: {} });
   client.setQueryData(["nodes"], { nodes: [], summary: { gpus: 0, gpusUsed: 0 } });
   client.setQueryData(["deployments", "dashboard", "all"], { deployments: [], summary: { total: 0 } });
+  client.setQueryData(["fleets", "dashboard", "list"], { namespace: "llm-route", items: [] });
+  client.setQueryData(["model-files", "dashboard", "overview"], { items: [], nodes: [] });
+  client.setQueryData(["router", "dashboard", "access"], { callableModels: 0, activeKeys: 0, totalKeys: 0, gatewayHealthy: true });
   client.setQueryData(["runs", "dashboard"], { runs: [] });
   client.setQueryData(["profile-template"], { profile: {}, yaml: "" });
 });
@@ -98,13 +101,19 @@ it.each(["permission", "allowDeploy"])("catalog hides deployment without %s", as
   expect([...container.querySelectorAll("button")].some((button) => button.textContent === "Deploy")).toBe(false);
 });
 
-it("dashboard links its four runtime metrics and list action to instances and its empty action to creation", async () => {
+it("dashboard links its six overview metrics and model services table to the upgraded destinations and empty action to creation", async () => {
   await mount("/overview?range=day#inferences", <InferencesOverview session={null} />);
   const metricLinks = [...container.querySelectorAll("a")].filter((link) => link.querySelector('[role="group"]'));
   expect(metricLinks).toHaveLength(6);
-  expect(metricLinks.slice(0, 2).map((link) => link.getAttribute("href"))).toEqual(["/inferences/catalog", "/inferences/catalog"]);
-  expect(metricLinks.slice(2).map((link) => link.getAttribute("href"))).toEqual(Array(4).fill(INSTANCES_TAB_PATH));
-  expect(container.querySelector('[data-table] a')?.getAttribute("href")).toBe(INSTANCES_TAB_PATH);
+  expect(metricLinks.map((link) => link.getAttribute("href"))).toEqual([
+    FLEETS_DEPLOYMENTS_PATH,
+    INSTANCES_TAB_PATH,
+    MODEL_FILES_PATH,
+    "/inferences/gpus",
+    API_KEYS_PATH,
+    "/inferences/catalog",
+  ]);
+  expect(container.querySelector(`[data-table] a[href="${FLEETS_DEPLOYMENTS_PATH}"]`)).not.toBeNull();
   const create = container.querySelector<HTMLAnchorElement>('[data-table] a[href="/inference-fleets/new"]');
   expect(create).not.toBeNull();
   await act(() => create!.click());
