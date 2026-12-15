@@ -65,6 +65,21 @@ function ModelServicesPage() {
   );
 }
 
+export function resolveCreateBackNavigation(
+  state: unknown,
+  historyIdx: number,
+  fallbackPath = deploymentsPath,
+): { delta: -1 } | { to: string; replace: true; state?: unknown } {
+  const record = state && typeof state === "object" ? (state as Record<string, unknown>) : undefined;
+  const from = record?.from;
+  const hasOriginState = Boolean(record && Object.prototype.hasOwnProperty.call(record, "originState"));
+  if (hasOriginState && historyIdx > 0) {
+    return { delta: -1 };
+  }
+  const target = typeof from === "string" && from.startsWith("/") && !from.startsWith("//") ? from : fallbackPath;
+  return { to: target, replace: true, state: record?.originState };
+}
+
 function DeploymentsPage() {
   const location = useLocation();
   const navigate = useNavigate();
@@ -105,8 +120,10 @@ function DeploymentsPage() {
           recoveryKey={recoveryKey}
           prefill={Object.fromEntries(["catalog", "model", "variant", "localPath", "node", "modelKey", "labelPrefix"].flatMap((key) => search.has(key) ? [[key, search.get(key)!]] : []))}
           onBack={() => {
-            const from = location.state?.from;
-            navigate(typeof from === "string" && from.startsWith("/") && !from.startsWith("//") ? from : deploymentsPath, { state: location.state?.originState });
+            const historyIdx = typeof window !== "undefined" && typeof window.history.state?.idx === "number" ? window.history.state.idx : 0;
+            const action = resolveCreateBackNavigation(location.state, historyIdx, deploymentsPath);
+            if ("delta" in action) navigate(action.delta);
+            else navigate(action.to, { replace: action.replace, state: action.state });
           }}
           onComplete={() => {
             setListVersion((value) => value + 1);

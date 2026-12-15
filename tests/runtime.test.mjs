@@ -36,7 +36,7 @@ const Page = () => null; export {Page as Link, Page as useNavigate, Page as useP
     });
   } }],
 });
-await import(`data:text/javascript;base64,${Buffer.from(result.outputFiles[0].text).toString("base64")}`);
+const runtimeMod = await import(`data:text/javascript;base64,${Buffer.from(result.outputFiles[0].text).toString("base64")}`);
 const definition = globalThis.__fleetRegistration;
 delete globalThis.__fleetRegistration;
 
@@ -134,6 +134,30 @@ test("catalog topbar, overview and Playground provider are registered once", () 
   assert.equal(typeof definition.overviewWidgets[0].component, "function");
   assert.equal(definition.playgroundTargets.length, 1);
   assert.equal(typeof definition.components.MemberConfigEditor, "function");
+});
+
+test("create wizard back pops in-app history instead of pushing a loop back to /inference-fleets/new", () => {
+  const { resolveCreateBackNavigation } = runtimeMod;
+  assert.deepEqual(
+    resolveCreateBackNavigation({ from: "/inferences/catalog/deepseek-v4-flash?catalog=upstreamv2", originState: { fromList: true } }, 2),
+    { delta: -1 },
+  );
+  assert.deepEqual(
+    resolveCreateBackNavigation({ from: "/inferences/catalog/deepseek-v4-flash?catalog=upstreamv2", originState: { fromList: true } }, 0),
+    { to: "/inferences/catalog/deepseek-v4-flash?catalog=upstreamv2", replace: true, state: { fromList: true } },
+  );
+  assert.deepEqual(
+    resolveCreateBackNavigation({ from: "/inference-fleets/deployments?tab=instances" }, 2),
+    { to: "/inference-fleets/deployments?tab=instances", replace: true, state: undefined },
+  );
+  assert.deepEqual(
+    resolveCreateBackNavigation(null, 2),
+    { to: "/inference-fleets/deployments", replace: true, state: undefined },
+  );
+  assert.deepEqual(
+    resolveCreateBackNavigation({ from: "//evil.example/phish" }, 0),
+    { to: "/inference-fleets/deployments", replace: true, state: undefined },
+  );
 });
 
 test("standalone and draft editing import the native editor without host capability probing or a review drawer", async () => {
