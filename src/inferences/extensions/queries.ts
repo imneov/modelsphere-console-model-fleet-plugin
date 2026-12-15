@@ -1,6 +1,7 @@
 import { useQueries } from "@tanstack/react-query";
 import type { LoadedResourceData } from "./data";
-import { evaluateResourceAction, extensions } from "./registry";
+import { evaluateResourceAction, extensions, localEvaluateResourceAction } from "./registry";
+import { hostResourceExtensions } from "./host";
 import type { ResourceDataExtension, ServicePolicy, ServicePolicySLO } from "./types";
 
 interface ExtensionResource {
@@ -21,7 +22,7 @@ export function resourceDataQueryKey(
   return ["extension-data", extension.plugin, extension.id, resourceType, resourceKey, resource];
 }
 
-export function useResourceExtensionData(
+export function localUseResourceExtensionData(
   resourceType: string,
   resources: readonly ExtensionResource[],
 ): Map<string, LoadedResourceData> {
@@ -56,7 +57,24 @@ export function useResourceExtensionData(
   );
 }
 
+export function useResourceExtensionData(
+  resourceType: string,
+  resources: readonly ExtensionResource[],
+): Map<string, LoadedResourceData> {
+  const host = hostResourceExtensions();
+  if (host) return host.useResourceExtensionData(resourceType, resources);
+  return localUseResourceExtensionData(resourceType, resources);
+}
+
+export function localUseResourceActions(resourceType: string, resources: readonly ExtensionResource[]) {
+  const loaded = localUseResourceExtensionData(resourceType, resources);
+  return (resourceKey: string, resource: unknown, action: string) =>
+    localEvaluateResourceAction(resourceType, resourceKey, resource, action, loaded.get(resourceKey));
+}
+
 export function useResourceActions(resourceType: string, resources: readonly ExtensionResource[]) {
+  const host = hostResourceExtensions();
+  if (host) return host.useResourceActions(resourceType, resources);
   const loaded = useResourceExtensionData(resourceType, resources);
   return (resourceKey: string, resource: unknown, action: string) =>
     evaluateResourceAction(resourceType, resourceKey, resource, action, loaded.get(resourceKey));

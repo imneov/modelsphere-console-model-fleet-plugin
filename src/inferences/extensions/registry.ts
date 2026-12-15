@@ -6,6 +6,7 @@ import type {
   ResourceVisibilityExtension,
 } from "./types";
 import { dataForPlugin, type LoadedResourceData } from "./data";
+import { hostResourceExtensions } from "./host";
 
 export const extensions: ConsoleExtensions = {
   data: [],
@@ -38,7 +39,7 @@ export function registerActionExtension(extension: ResourceActionExtension): () 
   return add(extensions.actions, extension);
 }
 
-export function evaluateResourceAction<T>(
+export function localEvaluateResourceAction<T>(
   resourceType: string,
   resourceKey: string,
   resource: T,
@@ -58,4 +59,16 @@ export function evaluateResourceAction<T>(
     }
   }
   return false;
+}
+
+export function evaluateResourceAction<T>(
+  resourceType: string,
+  resourceKey: string,
+  resource: T,
+  action: string,
+  loaded: LoadedResourceData = { extensions: [], values: [] },
+): false | string {
+  const host = hostResourceExtensions();
+  if (host) return host.evaluateResourceAction(resourceType, resourceKey, resource, action, loaded);
+  return localEvaluateResourceAction(resourceType, resourceKey, resource, action, loaded);
 }

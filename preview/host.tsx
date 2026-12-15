@@ -24,6 +24,11 @@ const runtime: ConsoleRuntime = {
   },
   PermissionGuard: ({ children }) => children,
   CopyButton: ({ text, label, className }) => <Button type="button" variant="ghost" size="sm" className={className} onClick={() => void navigator.clipboard.writeText(typeof text === "function" ? text() : text)}>{label ?? "复制"}</Button>,
+  useResourceExtensionData: () => new Map(),
+  useResourceActions: () => () => false,
+  evaluateResourceAction: () => false,
+  useResourcePresentations: () => [],
+  ResourceExtensionSurface: ({ fallback = null }) => fallback,
   ...i18n,
 };
 

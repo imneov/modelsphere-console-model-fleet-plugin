@@ -5,6 +5,9 @@ import { useAuth } from "./auth";
 import { useModulePath } from "./module";
 import { PermissionGuard, usePermissions } from "./permissions";
 import * as i18n from "./i18n";
+import { localEvaluateResourceAction } from "../extensions/registry";
+import { localUseResourceActions, localUseResourceExtensionData } from "../extensions/queries";
+import { LocalResourceExtensionSurface, localUseResourcePresentations } from "../extensions/surface";
 
 vi.mock("@inferences/extensions/capabilities", async () => {
   const fixture = await import("./capabilities");
@@ -34,6 +37,11 @@ const runtime: ConsoleRuntime = {
   tNodes: i18n.tNodes,
   formatDateTime: i18n.formatDateTime,
   formatNumber: i18n.formatNumber,
+  useResourceExtensionData: localUseResourceExtensionData,
+  useResourceActions: localUseResourceActions,
+  evaluateResourceAction: localEvaluateResourceAction,
+  useResourcePresentations: localUseResourcePresentations,
+  ResourceExtensionSurface: LocalResourceExtensionSurface,
 };
 
 // The migrated code exercises actual SDK wrappers against this host boundary.

@@ -4,6 +4,7 @@ import { useCapabilities } from "./capabilities";
 import { useConsolePermissions } from "@modelsphere/plugin-sdk";
 import { dataForPlugin } from "./data";
 import { extensions } from "./registry";
+import { hostResourceExtensions } from "./host";
 import type { ResourceExtensionContext, ResourcePresentationExtension, ResourceVisibilityExtension } from "./types";
 
 type ResourceContext<T> = Omit<ResourceExtensionContext<T>, "data">;
@@ -29,7 +30,7 @@ function evaluateVisibility(rule: ResourceVisibilityExtension, context: Resource
   }
 }
 
-export function useResourcePresentations<T>(
+export function localUseResourcePresentations<T>(
   context: ResourceContext<T> | null,
   placement: string,
   requireBackendRead = placement === "resource.tabs",
@@ -77,6 +78,27 @@ export function useResourcePresentations<T>(
   });
 }
 
+export function useResourcePresentations<T>(
+  context: ResourceContext<T> | null,
+  placement: string,
+  requireBackendRead = placement === "resource.tabs",
+): ResourcePresentation[] {
+  const host = hostResourceExtensions();
+  if (host) return host.useResourcePresentations(context, placement, requireBackendRead);
+  return localUseResourcePresentations(context, placement, requireBackendRead);
+}
+
+export function LocalResourceExtensionSurface<T>({
+  resourceType,
+  resourceKey,
+  resource,
+  placement,
+  fallback = null,
+}: ResourceExtensionSurfaceProps<T>) {
+  const presentations = localUseResourcePresentations({ resourceType, resourceKey, resource }, placement);
+  return presentations.length ? <>{presentations.map((presentation) => presentation.content)}</> : fallback;
+}
+
 export function ResourceExtensionSurface<T>({
   resourceType,
   resourceKey,
@@ -84,6 +106,11 @@ export function ResourceExtensionSurface<T>({
   placement,
   fallback = null,
 }: ResourceExtensionSurfaceProps<T>) {
+  const host = hostResourceExtensions();
+  if (host) {
+    const HostSurface = host.ResourceExtensionSurface;
+    return <HostSurface resourceType={resourceType} resourceKey={resourceKey} resource={resource} placement={placement} fallback={fallback} />;
+  }
   const presentations = useResourcePresentations({ resourceType, resourceKey, resource }, placement);
   return presentations.length ? <>{presentations.map((presentation) => presentation.content)}</> : fallback;
 }
