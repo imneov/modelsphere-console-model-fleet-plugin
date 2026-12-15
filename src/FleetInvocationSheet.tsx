@@ -1,6 +1,6 @@
-import { useEffect, useState } from "react";
-import { ExternalLink, FlaskConical, KeyRound, Wrench } from "lucide-react";
-import { Link, useNavigate } from "react-router";
+import { useEffect, useState, type ReactNode } from "react";
+import { FlaskConical, KeyRound, Wrench } from "lucide-react";
+import { useNavigate } from "react-router";
 import {
   Alert, AlertDescription, Button, CodeBlock, CopyButton, LoadingBlock,
   Sheet, SheetBody, SheetContent, SheetHeader, SheetTitle,
@@ -90,7 +90,6 @@ export interface FleetInvocationSheetProps {
   ready?: boolean;
   playgroundUrl?: string;
   detailPath?: string;
-  apiKeysPath?: string;
   onClose: () => void;
 }
 
@@ -101,7 +100,6 @@ export function FleetInvocationSheet({
   ready = true,
   playgroundUrl,
   detailPath,
-  apiKeysPath = "/api-keys",
   onClose,
 }: FleetInvocationSheetProps) {
   const navigate = useNavigate();
@@ -114,35 +112,37 @@ export function FleetInvocationSheet({
     ? { site: scope.site, namespace: fleet.metadata.namespace, name: fleet.metadata.name, uid: fleet.metadata.uid }
     : undefined;
 
+  const banner = <StatusBanner withdrawn={withdrawn} ready={ready} detailPath={detailPath} onNavigate={go} />;
+  const trialUrl = ready && !withdrawn ? playgroundUrl : undefined;
+  const endpoint = withdrawn || scope ? undefined : consoleOpenAIEndpoint(fleet.status?.endpoint);
+
   return (
     <Sheet open onOpenChange={(open) => { if (!open) onClose(); }} dismissible>
       <SheetContent side="right" size="md" className="fleet:gap-0">
         <SheetHeader className="fleet:border-b fleet:border-border">
           <SheetTitle>调用示例</SheetTitle>
         </SheetHeader>
-        <SheetBody className="fleet:space-y-5 fleet:p-4">
-          <StatusBanner withdrawn={withdrawn} ready={ready} detailPath={detailPath} onNavigate={go} />
-          {scope && ref ? (
-            // Discard the previous account's key list when the host or Fleet changes.
-            <ScopedInvocationBody
-              key={JSON.stringify([scope.account, ref])}
-              api={scope.api}
-              fleet={ref}
-              ready={ready}
-              playgroundUrl={playgroundUrl}
-              onNavigate={go}
-            />
-          ) : (
-            <FallbackInvocationBody
-              fleet={fleet}
-              withdrawn={withdrawn}
-              ready={ready}
-              playgroundUrl={playgroundUrl}
-              apiKeysPath={apiKeysPath}
-              onNavigate={go}
-            />
-          )}
-        </SheetBody>
+        {scope && ref ? (
+          // Discard the previous account's key list when the host or Fleet changes.
+          <ScopedInvocationBody
+            key={JSON.stringify([scope.account, ref])}
+            api={scope.api}
+            fleet={ref}
+            banner={banner}
+            playgroundUrl={trialUrl}
+            onNavigate={go}
+          />
+        ) : (
+          <SheetBody className="fleet:space-y-5 fleet:p-4">
+            {banner}
+            {endpoint ? (
+              <FallbackInvocationBody fleet={fleet} endpoint={endpoint} />
+            ) : !withdrawn && (
+              <Alert><AlertDescription>暂未获取到模型服务的访问地址。</AlertDescription></Alert>
+            )}
+            {endpoint && <InvocationActions showKeys playgroundUrl={trialUrl} onNavigate={go} />}
+          </SheetBody>
+        )}
       </SheetContent>
     </Sheet>
   );
@@ -195,13 +195,13 @@ function StatusBanner({
 function ScopedInvocationBody({
   api,
   fleet: { site, namespace, name, uid },
-  ready,
+  banner,
   playgroundUrl,
   onNavigate,
 }: {
   api: InvocationAccess;
   fleet: FleetRef;
-  ready: boolean;
+  banner: ReactNode;
   playgroundUrl?: string;
   onNavigate: (path: string) => void;
 }) {
@@ -226,15 +226,17 @@ function ScopedInvocationBody({
     return () => request.abort();
   }, [api, site, namespace, name, uid, reload]);
 
-  if (error) {
+  if (error || !data) {
     return (
-      <>
-        <Alert variant="destructive"><AlertDescription>{error}</AlertDescription></Alert>
-        <Button variant="outline" onClick={() => setReload((value) => value + 1)}>重试</Button>
-      </>
+      <SheetBody className="fleet:space-y-5 fleet:p-4">
+        {banner}
+        {error ? <>
+          <Alert variant="destructive"><AlertDescription>{error}</AlertDescription></Alert>
+          <Button variant="outline" onClick={() => setReload((value) => value + 1)}>重试</Button>
+        </> : <LoadingBlock />}
+      </SheetBody>
     );
   }
-  if (!data) return <LoadingBlock />;
 
   const curl = invocationCurl(data);
   const snippet = curl
@@ -245,15 +247,8 @@ function ScopedInvocationBody({
     : undefined;
 
   return (
-    <>
-      {playgroundUrl && ready && (
-        <div className="fleet:flex fleet:flex-wrap fleet:items-center fleet:gap-2">
-          <Button type="button" variant="default" size="sm" onClick={() => onNavigate(playgroundUrl)}>
-            <FlaskConical className="fleet:size-3.5" aria-hidden />
-            去 Playground 试跑
-          </Button>
-        </div>
-      )}
+    <SheetBody className="fleet:space-y-5 fleet:p-4">
+      {banner}
       <CopyField label="Console API 地址" value={data.baseURL} />
       <CopyField label="默认调用名" value={data.defaultName} />
       {data.keys.length ? (
@@ -269,81 +264,52 @@ function ScopedInvocationBody({
         <Alert><AlertDescription>尚无可调用此模型池的 API Key。请新建 Key 或修改已有 Key 的范围。</AlertDescription></Alert>
       )}
       {snippet && <SnippetTabs lang={lang} setLang={setLang} snippet={snippet} />}
-      <p className="fleet:text-xs fleet:text-muted-foreground">
-        {data.keys.length > 0 && "将其中一把 Key 的密钥值设为环境变量 MODELSPHERE_API_KEY。"}{" "}
-        {data.managementPath && <Link className="fleet:text-primary fleet:hover:underline" to={data.managementPath}>管理 API Key</Link>}
-      </p>
-    </>
+      {data.keys.length > 0 && (
+        <p className="fleet:text-xs fleet:text-muted-foreground">将其中一把 Key 的密钥值设为环境变量 MODELSPHERE_API_KEY。</p>
+      )}
+      <InvocationActions showKeys={!!data.managementPath} playgroundUrl={playgroundUrl} onNavigate={onNavigate} />
+    </SheetBody>
   );
 }
 
-function FallbackInvocationBody({
-  fleet,
-  withdrawn,
-  ready,
-  playgroundUrl,
-  apiKeysPath,
-  onNavigate,
-}: {
-  fleet: Fleet;
-  withdrawn: boolean;
-  ready: boolean;
+function InvocationActions({ showKeys, playgroundUrl, onNavigate }: {
+  showKeys: boolean;
   playgroundUrl?: string;
-  apiKeysPath: string;
   onNavigate: (path: string) => void;
 }) {
+  if (!showKeys && !playgroundUrl) return null;
+  return (
+    <div className="fleet:flex fleet:flex-wrap fleet:items-center fleet:justify-end fleet:gap-2">
+      {showKeys && (
+        <Button type="button" variant="outline" size="sm" onClick={() => onNavigate("/router/api-keys")}>
+          <KeyRound className="fleet:size-3.5" aria-hidden />
+          获取 API 密钥
+        </Button>
+      )}
+      {playgroundUrl && (
+        <Button type="button" variant="default" size="sm" onClick={() => onNavigate(playgroundUrl)}>
+          <FlaskConical className="fleet:size-3.5" aria-hidden />
+          去 Playground 试跑
+        </Button>
+      )}
+    </div>
+  );
+}
+
+function FallbackInvocationBody({ fleet, endpoint }: { fleet: Fleet; endpoint: string }) {
   const [lang, setLang] = useState<CodeLang>("curl");
-  const internalEndpoint = withdrawn ? undefined : fleet.status?.endpoint?.trim().replace(/\/+$/, "");
-  const endpoint = withdrawn ? undefined : consoleOpenAIEndpoint(internalEndpoint);
   const model = fleet.spec.modelName?.trim() || fleet.metadata.name;
-  const snippet = endpoint ? buildSnippet(lang, endpoint, model) : undefined;
-  const showInternalGateway = Boolean(internalEndpoint && endpoint && internalEndpoint !== endpoint);
-
-  if (!endpoint || !snippet) {
-    return withdrawn ? null : (
-      <Alert><AlertDescription>暂未获取到模型服务的访问地址。</AlertDescription></Alert>
-    );
-  }
-
+  const snippet = buildSnippet(lang, endpoint, model);
   return (
     <>
-      <div className="fleet:flex fleet:flex-wrap fleet:items-center fleet:gap-2">
-        <Button type="button" variant="outline" size="sm" onClick={() => onNavigate(apiKeysPath)}>
-          <KeyRound className="fleet:size-3.5" aria-hidden />
-          获取 / 管理 API 密钥
-          <ExternalLink className="fleet:size-3 fleet:text-muted-foreground" aria-hidden />
-        </Button>
-        {playgroundUrl && ready && (
-          <Button type="button" variant="default" size="sm" onClick={() => onNavigate(playgroundUrl)}>
-            <FlaskConical className="fleet:size-3.5" aria-hidden />
-            去 Playground 试跑
-          </Button>
-        )}
-      </div>
-      <CopyField label="API Base URL（OpenAI 兼容）" value={endpoint} copyLabel="复制访问地址" />
-      <CopyField label="模型名称（model 参数）" value={model} copyLabel="复制模型名称" />
+      <CopyField label="API Base URL" value={endpoint} copyLabel="复制访问地址" />
+      <CopyField label="模型名称" value={model} copyLabel="复制模型名称" />
       <div className="fleet:space-y-2">
         <SnippetTabs lang={lang} setLang={setLang} snippet={snippet} />
         <p className="fleet:text-xs fleet:text-muted-foreground">
-          将 <code>&lt;API_KEY&gt;</code> 替换为在「访问控制 → API 密钥」创建的平台密钥（<code>ms_...</code>）。
+          将 <code>&lt;API_KEY&gt;</code> 替换为在「获取 API 密钥」中创建的平台密钥。
         </p>
       </div>
-      {showInternalGateway && (
-        <details className="fleet:rounded-md fleet:border fleet:border-border fleet:bg-muted/20 fleet:p-3 fleet:text-xs">
-          <summary className="fleet:cursor-pointer fleet:font-medium fleet:text-muted-foreground">
-            高级：集群内推理网关直连地址（需 APIConsumer 密钥）
-          </summary>
-          <div className="fleet:mt-2 fleet:space-y-2">
-            <div className="fleet:flex fleet:items-center fleet:gap-2 fleet:rounded fleet:border fleet:border-border fleet:bg-background fleet:p-2">
-              <code className="fleet:min-w-0 fleet:flex-1 fleet:break-all">{internalEndpoint}</code>
-              <CopyButton text={internalEndpoint!} aria-label="复制集群网关地址" />
-            </div>
-            <p className="fleet:text-muted-foreground">
-              此地址直连底层推理网关，仅接受通过 Secret 和 APIConsumer 签发的网关密钥，与 Console 的 <code>ms_...</code> API 密钥不通用。
-            </p>
-          </div>
-        </details>
-      )}
     </>
   );
 }

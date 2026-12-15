@@ -43,7 +43,7 @@ afterEach(async () => {
   vi.restoreAllMocks();
 });
 
-it("defaults to Console /v1 proxy endpoint, supports cURL/Python/Node.js tabs, and hides internal gateway under advanced details", async () => {
+it("defaults to Console /v1 proxy endpoint, supports cURL/Python/Node.js tabs, and omits the internal gateway", async () => {
   const onClose = vi.fn();
   await act(() =>
     root.render(
@@ -70,10 +70,15 @@ it("defaults to Console /v1 proxy endpoint, supports cURL/Python/Node.js tabs, a
 
   const expectedOrigin = `${window.location.origin}/v1`;
   expect(document.body.textContent).toContain(expectedOrigin);
-  expect(document.body.textContent).toContain("ms_...");
-  expect(document.body.textContent).toContain("获取 / 管理 API 密钥");
-  expect(document.body.textContent).toContain("去 Playground 试跑");
-  expect(document.body.textContent).toContain("高级：集群内推理网关直连地址");
+  expect(document.body.textContent).not.toContain("ms_...");
+  expect(document.body.querySelector('[data-slot="sheet-footer"]')).toBeNull();
+  const body = document.body.querySelector('[data-slot="sheet-body"]');
+  expect([...body!.querySelectorAll("p")].slice(0, 2).map((label) => label.textContent)).toEqual(["API Base URL", "模型名称"]);
+  expect(body?.lastElementChild?.previousElementSibling?.textContent).toContain("将 <API_KEY> 替换为在「获取 API 密钥」中创建的平台密钥。");
+  const actions = [...body!.lastElementChild!.querySelectorAll("button")];
+  expect(actions.map((button) => button.textContent?.trim())).toEqual(["获取 API 密钥", "去 Playground 试跑"]);
+  expect(document.body.textContent).not.toContain("集群内推理网关直连地址");
+  expect(document.body.textContent).not.toContain(baseFleet.status!.endpoint);
   expect(document.body.textContent).toContain(`${expectedOrigin}/chat/completions`);
 
   const pythonTab = [...document.body.querySelectorAll('button[role="tab"]')].find((b) => b.textContent === "Python") as HTMLButtonElement;
@@ -85,10 +90,9 @@ it("defaults to Console /v1 proxy endpoint, supports cURL/Python/Node.js tabs, a
   await act(() => nodeTab.click());
   expect(document.body.textContent).toContain('import OpenAI from "openai"');
 
-  const apiKeyBtn = [...document.body.querySelectorAll("button")].find((b) => b.textContent?.includes("获取 / 管理 API 密钥")) as HTMLButtonElement;
-  await act(() => apiKeyBtn.click());
+  await act(() => actions[0].click());
   expect(onClose).toHaveBeenCalledOnce();
-  expect(lastLocation).toBe("/api-keys");
+  expect(lastLocation).toBe("/router/api-keys");
 });
 
 it("warns when a fleet is not ready and provides a direct troubleshoot link without playground CTA", async () => {
@@ -147,6 +151,7 @@ it("uses managed Console Model Access scope when provided and supports cURL/Pyth
   expect(document.body.textContent).toContain("https://console.example/v1");
   expect(document.body.textContent).toContain("qwen3-chat");
   expect(document.body.textContent).toContain("MODELSPHERE_API_KEY");
+  expect(document.body.querySelector('[data-slot="sheet-body"]')?.lastElementChild?.textContent).toContain("获取 API 密钥");
 
   const pythonTab = [...document.body.querySelectorAll('button[role="tab"]')].find((b) => b.textContent === "Python") as HTMLButtonElement;
   await act(() => pythonTab.click());

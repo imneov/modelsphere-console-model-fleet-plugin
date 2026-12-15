@@ -486,14 +486,6 @@
   .fleet\:bg-muted {
     background-color: var(--muted);
   }
-  .fleet\:bg-muted\/20 {
-    background-color: var(--muted);
-  }
-  @supports (color: color-mix(in lab, red, red)) {
-    .fleet\:bg-muted\/20 {
-      background-color: color-mix(in oklab, var(--muted) 20%, transparent);
-    }
-  }
   .fleet\:bg-muted\/30 {
     background-color: var(--muted);
   }
@@ -542,9 +534,6 @@
   }
   .fleet\:p-0\.5 {
     padding: calc(var(--spacing, 0.25rem) * 0.5);
-  }
-  .fleet\:p-2 {
-    padding: calc(var(--spacing, 0.25rem) * 2);
   }
   .fleet\:p-3 {
     padding: calc(var(--spacing, 0.25rem) * 3);
