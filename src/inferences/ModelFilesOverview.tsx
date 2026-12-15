@@ -43,13 +43,13 @@ export function ModelFilesOverview({
     <section aria-label={t("dashboard.modelFiles.title")}>
       <SectionCard
         title={t("dashboard.modelFiles.title")}
-        icon={<FolderKanban className="size-4" />}
+        icon={<FolderKanban className="fleet:size-4" />}
         actions={
           <div className="fleet:flex fleet:items-center fleet:gap-2.5">
             {headerTabs}
-            <Link to={MODEL_FILES_PATH} className="inline-flex items-center gap-1 whitespace-nowrap text-xs text-primary hover:underline">
+            <Link to={MODEL_FILES_PATH} className="fleet:inline-flex fleet:items-center fleet:gap-1 fleet:whitespace-nowrap fleet:text-xs fleet:text-primary fleet:hover:underline">
               {t("actions.viewAll")}
-              <ArrowRight className="size-3.5" />
+              <ArrowRight className="fleet:size-3.5" />
             </Link>
           </div>
         }
@@ -59,40 +59,40 @@ export function ModelFilesOverview({
         onRetry={() => void modelFiles.refetch()}
       >
         {summary ? (
-          <div className="space-y-3 p-4">
+          <div className="fleet:space-y-3 fleet:p-4">
             {summary.offlineNodes.length > 0 && (
               <div className="fleet:flex fleet:items-center fleet:justify-between fleet:gap-2 fleet:rounded-md fleet:border fleet:border-warning/40 fleet:bg-warning/10 fleet:px-3 fleet:py-2 fleet:text-xs">
                 <span className="fleet:flex fleet:min-w-0 fleet:items-center fleet:gap-1.5 fleet:text-foreground">
-                  <TriangleAlert className="size-3.5 shrink-0 text-warning" />
-                  <span className="truncate">
+                  <TriangleAlert className="fleet:size-3.5 fleet:shrink-0 fleet:text-warning" />
+                  <span className="fleet:truncate">
                     {t("dashboard.modelFiles.agentOfflineBanner", {
                       nodes: summary.offlineNodes.map((n) => n.name).join(", "),
                     })}
                   </span>
                 </span>
-                <Link to={inferencePath("nodes")} className="shrink-0 font-medium text-primary hover:underline">
+                <Link to={inferencePath("nodes")} className="fleet:shrink-0 fleet:font-medium fleet:text-primary fleet:hover:underline">
                   {t("dashboard.modelFiles.inspectNode")}
                 </Link>
               </div>
             )}
 
             <dl className="fleet:grid fleet:grid-cols-3 fleet:gap-3 fleet:border-b fleet:border-border/60 fleet:pb-3">
-              <div className="min-w-0">
-                <dt className="text-xs text-muted-foreground">{t("dashboard.modelFiles.readyWeights")}</dt>
-                <dd className="fleet:mt-1 fleet:text-base fleet:font-semibold tabular-nums">
+              <div className="fleet:min-w-0">
+                <dt className="fleet:text-xs fleet:text-muted-foreground">{t("dashboard.modelFiles.readyWeights")}</dt>
+                <dd className="fleet:mt-1 fleet:text-base fleet:font-semibold fleet:tabular-nums">
                   {summary.readyEntries}
-                  <span className="fleet:ml-1 text-xs font-normal text-muted-foreground">
+                  <span className="fleet:ml-1 fleet:text-xs fleet:font-normal fleet:text-muted-foreground">
                     {t("dashboard.modelFiles.uniqueCount", { n: summary.uniqueModels })}
                   </span>
                 </dd>
               </div>
-              <div className="min-w-0">
-                <dt className="text-xs text-muted-foreground">{t("dashboard.modelFiles.activeTasks")}</dt>
-                <dd className="fleet:mt-1 fleet:text-base fleet:font-semibold tabular-nums">{activeCount}</dd>
+              <div className="fleet:min-w-0">
+                <dt className="fleet:text-xs fleet:text-muted-foreground">{t("dashboard.modelFiles.activeTasks")}</dt>
+                <dd className="fleet:mt-1 fleet:text-base fleet:font-semibold fleet:tabular-nums">{activeCount}</dd>
               </div>
-              <div className="min-w-0">
-                <dt className="text-xs text-muted-foreground">{t("dashboard.modelFiles.diskAvailable")}</dt>
-                <dd className="fleet:mt-1 truncate fleet:text-base fleet:font-semibold tabular-nums" title={diskText}>
+              <div className="fleet:min-w-0">
+                <dt className="fleet:text-xs fleet:text-muted-foreground">{t("dashboard.modelFiles.diskAvailable")}</dt>
+                <dd className="fleet:mt-1 fleet:truncate fleet:text-base fleet:font-semibold fleet:tabular-nums" title={diskText}>
                   {diskAvail}
                 </dd>
               </div>
@@ -112,15 +112,15 @@ export function ModelFilesOverview({
                 ))}
               </ul>
             ) : (
-              <div className="flex flex-col items-center justify-center gap-1.5 py-6 text-xs text-muted-foreground">
-                <HardDrive className="size-5" />
+              <div className="fleet:flex fleet:flex-col fleet:items-center fleet:justify-center fleet:gap-1.5 fleet:py-6 fleet:text-xs fleet:text-muted-foreground">
+                <HardDrive className="fleet:size-5" />
                 <span>{t("dashboard.modelFiles.empty")}</span>
               </div>
             )}
           </div>
         ) : (
-          <div className="flex items-center justify-center gap-2 px-4 py-8 text-xs text-muted-foreground">
-            <HardDrive className="size-4" />
+          <div className="fleet:flex fleet:items-center fleet:justify-center fleet:gap-2 fleet:px-4 fleet:py-8 fleet:text-xs fleet:text-muted-foreground">
+            <HardDrive className="fleet:size-4" />
             <span>{t("dashboard.modelFiles.empty")}</span>
           </div>
         )}
@@ -169,9 +169,9 @@ function ModelFileRow({
 
   return (
     <li className="fleet:flex fleet:items-center fleet:justify-between fleet:gap-3 fleet:py-2.5 fleet:first:pt-0 fleet:last:pb-0">
-      <div className="min-w-0 flex-1 space-y-1">
-        <div className="flex min-w-0 items-center gap-2">
-          <Link to={MODEL_FILES_PATH} className="truncate text-xs font-medium text-foreground hover:text-primary hover:underline" title={entry.name}>
+      <div className="fleet:min-w-0 fleet:flex-1 fleet:space-y-1">
+        <div className="fleet:flex fleet:min-w-0 fleet:items-center fleet:gap-2">
+          <Link to={MODEL_FILES_PATH} className="fleet:truncate fleet:text-xs fleet:font-medium fleet:text-foreground fleet:hover:text-primary fleet:hover:underline" title={entry.name}>
             {entry.name}
           </Link>
           {entry.state !== "ready" && (
@@ -184,10 +184,10 @@ function ModelFileRow({
             <Badge variant="outline">{t("dashboard.modelFiles.noGpuNode")}</Badge>
           )}
         </div>
-        <div className="fleet:flex fleet:flex-wrap fleet:items-center fleet:gap-x-2 fleet:gap-y-0.5 text-xs text-muted-foreground">
-          <span className="truncate">{nodeText}</span>
+        <div className="fleet:flex fleet:flex-wrap fleet:items-center fleet:gap-x-2 fleet:gap-y-0.5 fleet:text-xs fleet:text-muted-foreground">
+          <span className="fleet:truncate">{nodeText}</span>
           <span>·</span>
-          <span className="tabular-nums">
+          <span className="fleet:tabular-nums">
             {entry.state === "downloading" && entry.expectedBytes > 0
               ? `${formatBytes(entry.downloadedBytes)} / ${formatBytes(entry.expectedBytes)}`
               : entry.sizeBytes > 0
@@ -202,17 +202,17 @@ function ModelFileRow({
           ) : null}
         </div>
         {entry.state === "downloading" && entry.progressPct !== null && (
-          <div className="h-1.5 overflow-hidden rounded-full bg-muted">
-            <div className="h-full bg-info" style={{ width: `${entry.progressPct}%` }} />
+          <div className="fleet:h-1.5 fleet:overflow-hidden fleet:rounded-full fleet:bg-muted">
+            <div className="fleet:h-full fleet:bg-info" style={{ width: `${entry.progressPct}%` }} />
           </div>
         )}
       </div>
       {deployTo ? (
-        <Link to={deployTo} state={{ from, originState }} className="shrink-0 text-xs font-medium text-primary hover:underline">
+        <Link to={deployTo} state={{ from, originState }} className="fleet:shrink-0 fleet:text-xs fleet:font-medium fleet:text-primary fleet:hover:underline">
           {t("dashboard.modelFiles.deploy")}
         </Link>
       ) : (
-        <Link to={MODEL_FILES_PATH} className="shrink-0 text-xs text-muted-foreground hover:text-primary hover:underline">
+        <Link to={MODEL_FILES_PATH} className="fleet:shrink-0 fleet:text-xs fleet:text-muted-foreground fleet:hover:text-primary fleet:hover:underline">
           {t("actions.detail")}
         </Link>
       )}

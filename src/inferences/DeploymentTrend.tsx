@@ -54,74 +54,74 @@ export function DeploymentTrend({ showRequestTab = true }: { showRequestTab?: bo
       )}
       <Link
         to={isRequests ? API_KEYS_PATH : p("runs")}
-        className="inline-flex items-center gap-1 whitespace-nowrap text-xs text-primary hover:underline"
+        className="fleet:inline-flex fleet:items-center fleet:gap-1 fleet:whitespace-nowrap fleet:text-xs fleet:text-primary fleet:hover:underline"
       >
-        {isRequests ? t("dashboard.requests.apiKeys") : t("dashboard.trend.records")} <ArrowRight className="size-3.5" />
+        {isRequests ? t("dashboard.requests.apiKeys") : t("dashboard.trend.records")} <ArrowRight className="fleet:size-3.5" />
       </Link>
     </div>
   );
 
   return (
-    <section className="min-w-0" aria-label={isRequests ? t("dashboard.requests.title") : t("dashboard.trend.title")}>
+    <section className="fleet:min-w-0" aria-label={isRequests ? t("dashboard.requests.title") : t("dashboard.trend.title")}>
       <SectionCard
-        className="min-w-0 [&>header]:flex-wrap sm:[&>header]:flex-nowrap"
+        className="fleet:min-w-0 fleet:[&>header]:flex-wrap fleet:sm:[&>header]:flex-nowrap"
         title={isRequests ? t("dashboard.requests.title") : t("dashboard.trend.title")}
-        icon={isRequests ? <Activity className="size-4" /> : <ChartNoAxesCombined className="size-4" />}
+        icon={isRequests ? <Activity className="fleet:size-4" /> : <ChartNoAxesCombined className="fleet:size-4" />}
         summary={t("dashboard.trend.rangeShort")}
         actions={actions}
         padded={false}
         loading={isRequests ? requests.isPending : history.isPending}
         error={isRequests ? requests.error : history.error}
         onRetry={() => void (isRequests ? requests.refetch() : history.refetch())}
-        contentClassName="min-h-[288px]"
+        contentClassName="fleet:min-h-[288px]"
       >
         {isRequests ? (
           !requests.data?.available ? (
-            <div className="flex min-h-[288px] flex-col items-center justify-center gap-2 p-6 text-center text-sm text-muted-foreground">
-              <Activity className="size-6" />
-              <span className="font-medium text-foreground">{t("dashboard.requests.unconfigured")}</span>
-              <span className="fleet:max-w-md text-xs">{t("dashboard.requests.unconfiguredHint")}</span>
+            <div className="fleet:flex fleet:min-h-[288px] fleet:flex-col fleet:items-center fleet:justify-center fleet:gap-2 fleet:p-6 fleet:text-center fleet:text-sm fleet:text-muted-foreground">
+              <Activity className="fleet:size-6" />
+              <span className="fleet:font-medium fleet:text-foreground">{t("dashboard.requests.unconfigured")}</span>
+              <span className="fleet:max-w-md fleet:text-xs">{t("dashboard.requests.unconfiguredHint")}</span>
             </div>
           ) : (
-            <div className="space-y-3 p-4">
-              <dl className="grid grid-cols-3 gap-4 border-b border-border/60 pb-3">
+            <div className="fleet:space-y-3 fleet:p-4">
+              <dl className="fleet:grid fleet:grid-cols-3 fleet:gap-4 fleet:border-b fleet:border-border/60 fleet:pb-3">
                 {(["total", "succeeded", "failed"] as const).map((key) => (
-                  <div key={key} className="min-w-0">
-                    <dt className="text-xs text-muted-foreground">{t(`dashboard.requests.${key}`)}</dt>
-                    <dd className="mt-1 text-xl font-semibold tabular-nums">{requestTotals?.[key] ?? "-"}</dd>
+                  <div key={key} className="fleet:min-w-0">
+                    <dt className="fleet:text-xs fleet:text-muted-foreground">{t(`dashboard.requests.${key}`)}</dt>
+                    <dd className="fleet:mt-1 fleet:text-xl fleet:font-semibold fleet:tabular-nums">{requestTotals?.[key] ?? "-"}</dd>
                   </div>
                 ))}
               </dl>
-              <div className="h-[200px] min-w-0" role="img" aria-label={t("dashboard.requests.chartLabel")}>
-                <Suspense fallback={<Skeleton className="h-full w-full" />}>
+              <div className="fleet:h-[200px] fleet:min-w-0" role="img" aria-label={t("dashboard.requests.chartLabel")}>
+                <Suspense fallback={<Skeleton className="fleet:h-full fleet:w-full" />}>
                   <RequestTrendPlot buckets={requests.data.buckets} />
                 </Suspense>
               </div>
             </div>
           )
         ) : !history.data?.hasStore ? (
-          <div className="flex min-h-[288px] flex-col items-center justify-center gap-3 p-4 text-sm text-muted-foreground">
-            <Clock className="size-6" />
+          <div className="fleet:flex fleet:min-h-[288px] fleet:flex-col fleet:items-center fleet:justify-center fleet:gap-3 fleet:p-4 fleet:text-sm fleet:text-muted-foreground">
+            <Clock className="fleet:size-6" />
             <span>{t("dashboard.trend.noHistory")}</span>
           </div>
         ) : (
-          <div className="space-y-3 p-4">
+          <div className="fleet:space-y-3 fleet:p-4">
             {!history.data.complete && (
-              <p className="flex items-center gap-1.5 text-xs text-warning" role="status">
-                <TriangleAlert className="size-3.5 shrink-0" />
+              <p className="fleet:flex fleet:items-center fleet:gap-1.5 fleet:text-xs fleet:text-warning" role="status">
+                <TriangleAlert className="fleet:size-3.5 fleet:shrink-0" />
                 {t("dashboard.trend.incomplete")}
               </p>
             )}
-            <dl className="grid grid-cols-3 gap-4 border-b border-border/60 pb-3">
+            <dl className="fleet:grid fleet:grid-cols-3 fleet:gap-4 fleet:border-b fleet:border-border/60 fleet:pb-3">
               {(["started", "updated", "failed"] as const).map((key) => (
-                <div key={key} className="min-w-0">
-                  <dt className="text-xs text-muted-foreground">{t(`dashboard.trend.${key}`)}</dt>
-                  <dd className="mt-1 text-xl font-semibold tabular-nums">{totals?.[key] ?? "-"}</dd>
+                <div key={key} className="fleet:min-w-0">
+                  <dt className="fleet:text-xs fleet:text-muted-foreground">{t(`dashboard.trend.${key}`)}</dt>
+                  <dd className="fleet:mt-1 fleet:text-xl fleet:font-semibold fleet:tabular-nums">{totals?.[key] ?? "-"}</dd>
                 </div>
               ))}
             </dl>
-            <div className="h-[200px] min-w-0" role="img" aria-label={t("dashboard.trend.chartLabel")}>
-              <Suspense fallback={<Skeleton className="h-full w-full" />}>
+            <div className="fleet:h-[200px] fleet:min-w-0" role="img" aria-label={t("dashboard.trend.chartLabel")}>
+              <Suspense fallback={<Skeleton className="fleet:h-full fleet:w-full" />}>
                 <TrendPlot buckets={history.data.buckets} />
               </Suspense>
             </div>

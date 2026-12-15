@@ -41,7 +41,7 @@ export function ClusterOverview({
     {
       label: label("kubernetes"),
       value: versions.length ? (
-        <span className="flex flex-wrap gap-1">
+        <span className="fleet:flex fleet:flex-wrap fleet:gap-1">
           {versions.map((version) => (
             <Badge key={version} variant="outline">
               {version}
@@ -65,7 +65,7 @@ export function ClusterOverview({
             ),
           },
           ...(storeSummary.rootDir
-            ? [{ label: label("modelRoot"), value: <span className="font-mono text-xs">{storeSummary.rootDir}</span> }]
+            ? [{ label: label("modelRoot"), value: <span className="fleet:font-mono fleet:text-xs">{storeSummary.rootDir}</span> }]
             : []),
         ]
       : [{ label: label("namespace"), value: data?.namespace || "-" }]),
@@ -97,13 +97,13 @@ export function ClusterOverview({
     <section aria-label={label("title")}>
       <SectionCard
         title={label("title")}
-        icon={<Server className="size-4" />}
+        icon={<Server className="fleet:size-4" />}
         actions={
           <Link
             to={p("site-profile")}
-            className="inline-flex items-center gap-1 whitespace-nowrap text-sm text-primary hover:underline"
+            className="fleet:inline-flex fleet:items-center fleet:gap-1 fleet:whitespace-nowrap fleet:text-sm fleet:text-primary fleet:hover:underline"
           >
-            {label("config")} <ArrowRight className="size-4" />
+            {label("config")} <ArrowRight className="fleet:size-4" />
           </Link>
         }
         loading={cluster.isPending}
@@ -112,9 +112,9 @@ export function ClusterOverview({
       >
         <PropertyList
           columns={1}
-          className="gap-y-4"
-          labelClassName="w-24"
-          valueClassName="min-w-0 flex-1 whitespace-normal break-words"
+          className="fleet:gap-y-4"
+          labelClassName="fleet:w-24"
+          valueClassName="fleet:min-w-0 fleet:flex-1 fleet:whitespace-normal fleet:break-words"
           items={items}
         />
       </SectionCard>

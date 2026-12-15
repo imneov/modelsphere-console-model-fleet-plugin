@@ -25,7 +25,27 @@ for (const [source, output] of [
   ['gpus-page.css', 'inferences-gpus-page.css'],
   ['site-profile.css', 'inferences-site-profile.css'],
 ]) assert.equal(await readFile(`frontend/${output}`, 'utf8'), await readFile(`src/inferences/${source}`, 'utf8'));
-assert.ok((await readFile('frontend/inference-fleets.css', 'utf8')).includes(await readFile('src/creation.css', 'utf8')));
+const css = await readFile('frontend/inference-fleets.css', 'utf8');
+const overviewLayoutRules = [
+  ['fleet:col-span-full', /grid-column:\s*1\s*\/\s*-1\s*;/],
+  ['fleet:xl:grid-cols-6', /grid-template-columns:\s*repeat\(6,/],
+  ['fleet:lg:grid-cols-[minmax(0,1fr)_280px]', /grid-template-columns:\s*minmax\(0,\s*1fr\)\s+280px\s*;/],
+  ['fleet:xl:grid-cols-[minmax(0,1fr)_320px]', /grid-template-columns:\s*minmax\(0,\s*1fr\)\s+320px\s*;/],
+  ['fleet:2xl:grid-cols-[minmax(0,1fr)_minmax(360px,20%)]', /grid-template-columns:\s*minmax\(0,\s*1fr\)\s+minmax\(360px,\s*20%\)\s*;/],
+  ['fleet:min-[120rem]:grid-cols-[minmax(0,1fr)_minmax(320px,30%)]', /grid-template-columns:\s*minmax\(0,\s*1fr\)\s+minmax\(320px,\s*30%\)\s*;/],
+  ['fleet:max-w-24', /max-width:[^;]*\*\s*24\)\s*;/],
+  ['fleet:2xl:max-w-28', /max-width:[^;]*\*\s*28\)\s*;/],
+  ['fleet:min-h-[96px]', /min-height:\s*96px\s*;/],
+  ['fleet:min-h-[288px]', /min-height:\s*288px\s*;/],
+  ['fleet:h-[200px]', /height:\s*200px\s*;/],
+];
+for (const [candidate, declaration] of overviewLayoutRules) {
+  assert.ok(candidates.includes(candidate), candidate);
+  const selector = `.${candidate.replace(/[^a-zA-Z0-9_-]/g, char => `\\${char}`)}`;
+  const pattern = new RegExp(`${selector.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\s*\\{([^}]+)\\}`);
+  assert.match(css.match(pattern)?.[1] ?? '', declaration, `overview CSS missing ${candidate}`);
+}
+assert.ok(css.includes(await readFile('src/creation.css', 'utf8')));
 
 // Load the complete remote bundle against host boundaries. This verifies module
 // initialization and registration, not visual rendering of the host UI components.

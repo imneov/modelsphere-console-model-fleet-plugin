@@ -21,6 +21,9 @@
   .fleet\:relative {
     position: relative;
   }
+  .fleet\:inset-1\.5 {
+    inset: calc(var(--spacing, 0.25rem) * 1.5);
+  }
   .fleet\:top-0 {
     top: 0px;
   }
@@ -35,6 +38,9 @@
   }
   .fleet\:left-2\.5 {
     left: calc(var(--spacing, 0.25rem) * 2.5);
+  }
+  .fleet\:col-span-full {
+    grid-column: 1 / -1;
   }
   .fleet\:m-4 {
     margin: calc(var(--spacing, 0.25rem) * 4);
@@ -105,6 +111,9 @@
   .fleet\:inline-flex {
     display: inline-flex;
   }
+  .fleet\:aspect-square {
+    aspect-ratio: 1 / 1;
+  }
   .fleet\:size-3 {
     width: calc(var(--spacing, 0.25rem) * 3);
     height: calc(var(--spacing, 0.25rem) * 3);
@@ -121,6 +130,10 @@
     width: calc(var(--spacing, 0.25rem) * 5);
     height: calc(var(--spacing, 0.25rem) * 5);
   }
+  .fleet\:size-6 {
+    width: calc(var(--spacing, 0.25rem) * 6);
+    height: calc(var(--spacing, 0.25rem) * 6);
+  }
   .fleet\:size-9 {
     width: calc(var(--spacing, 0.25rem) * 9);
     height: calc(var(--spacing, 0.25rem) * 9);
@@ -132,6 +145,9 @@
   .fleet\:size-12 {
     width: calc(var(--spacing, 0.25rem) * 12);
     height: calc(var(--spacing, 0.25rem) * 12);
+  }
+  .fleet\:h-1\.5 {
+    height: calc(var(--spacing, 0.25rem) * 1.5);
   }
   .fleet\:h-4 {
     height: calc(var(--spacing, 0.25rem) * 4);
@@ -147,6 +163,9 @@
   }
   .fleet\:h-9 {
     height: calc(var(--spacing, 0.25rem) * 9);
+  }
+  .fleet\:h-\[200px\] {
+    height: 200px;
   }
   .fleet\:h-auto {
     height: auto;
@@ -169,6 +188,9 @@
   .fleet\:min-h-\[96px\] {
     min-height: 96px;
   }
+  .fleet\:min-h-\[288px\] {
+    min-height: 288px;
+  }
   .fleet\:w-24 {
     width: calc(var(--spacing, 0.25rem) * 24);
   }
@@ -183,6 +205,9 @@
   }
   .fleet\:max-w-5xl {
     max-width: var(--container-5xl, 64rem);
+  }
+  .fleet\:max-w-24 {
+    max-width: calc(var(--spacing, 0.25rem) * 24);
   }
   .fleet\:max-w-\[140px\] {
     max-width: 140px;
@@ -251,6 +276,9 @@
   .fleet\:flex-wrap {
     flex-wrap: wrap;
   }
+  .fleet\:place-items-center {
+    place-items: center;
+  }
   .fleet\:content-start {
     align-content: flex-start;
   }
@@ -262,6 +290,9 @@
   }
   .fleet\:items-start {
     align-items: flex-start;
+  }
+  .fleet\:items-stretch {
+    align-items: stretch;
   }
   .fleet\:justify-between {
     justify-content: space-between;
@@ -441,6 +472,9 @@
   .fleet\:bg-card {
     background-color: var(--card);
   }
+  .fleet\:bg-info {
+    background-color: var(--info);
+  }
   .fleet\:bg-muted {
     background-color: var(--muted);
   }
@@ -524,6 +558,9 @@
   .fleet\:p-5 {
     padding: calc(var(--spacing, 0.25rem) * 5);
   }
+  .fleet\:p-6 {
+    padding: calc(var(--spacing, 0.25rem) * 6);
+  }
   .fleet\:px-1 {
     padding-inline: var(--spacing, 0.25rem);
   }
@@ -545,6 +582,9 @@
   .fleet\:px-6 {
     padding-inline: calc(var(--spacing, 0.25rem) * 6);
   }
+  .fleet\:py-0 {
+    padding-block: 0px;
+  }
   .fleet\:py-0\.5 {
     padding-block: calc(var(--spacing, 0.25rem) * 0.5);
   }
@@ -562,6 +602,15 @@
   }
   .fleet\:py-3 {
     padding-block: calc(var(--spacing, 0.25rem) * 3);
+  }
+  .fleet\:py-4 {
+    padding-block: calc(var(--spacing, 0.25rem) * 4);
+  }
+  .fleet\:py-6 {
+    padding-block: calc(var(--spacing, 0.25rem) * 6);
+  }
+  .fleet\:py-8 {
+    padding-block: calc(var(--spacing, 0.25rem) * 8);
   }
   .fleet\:py-16 {
     padding-block: calc(var(--spacing, 0.25rem) * 16);
@@ -613,6 +662,10 @@
   }
   .fleet\:font-mono {
     font-family: var(--font-inter, Inter), -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif, "Apple Color Emoji", "Segoe UI Emoji";
+  }
+  .fleet\:text-2xl {
+    font-size: var(--text-2xl, 1.5rem);
+    line-height: var(--tw-leading, var(--text-2xl--line-height, calc(2 / 1.5)));
   }
   .fleet\:text-base {
     font-size: var(--text-base, 1rem);
@@ -765,6 +818,9 @@
     .fleet\:hover\:text-foreground:hover {
       color: var(--foreground);
     }
+    .fleet\:hover\:text-primary:hover {
+      color: var(--primary);
+    }
     .fleet\:hover\:underline:hover {
       text-decoration-line: underline;
     }
@@ -825,6 +881,9 @@
     }
   }
   @media (width >= 48rem) {
+    .fleet\:md\:grid-cols-2 {
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
     .fleet\:md\:p-6 {
       padding: calc(var(--spacing, 0.25rem) * 6);
     }
@@ -839,14 +898,41 @@
     .fleet\:lg\:grid-cols-\[minmax\(0\,1fr\)_22rem\] {
       grid-template-columns: minmax(0,1fr) 22rem;
     }
+    .fleet\:lg\:grid-cols-\[minmax\(0\,1fr\)_280px\] {
+      grid-template-columns: minmax(0,1fr) 280px;
+    }
   }
   @media (width >= 80rem) {
     .fleet\:xl\:grid-cols-6 {
       grid-template-columns: repeat(6, minmax(0, 1fr));
     }
+    .fleet\:xl\:grid-cols-\[minmax\(0\,1fr\)_320px\] {
+      grid-template-columns: minmax(0,1fr) 320px;
+    }
+  }
+  @media (width >= 96rem) {
+    .fleet\:2xl\:max-w-28 {
+      max-width: calc(var(--spacing, 0.25rem) * 28);
+    }
+    .fleet\:2xl\:grid-cols-\[minmax\(0\,1fr\)_minmax\(360px\,20\%\)\] {
+      grid-template-columns: minmax(0,1fr) minmax(360px,20%);
+    }
+  }
+  @media (width >= 120rem) {
+    .fleet\:min-\[120rem\]\:grid-cols-\[minmax\(0\,1fr\)_minmax\(320px\,30\%\)\] {
+      grid-template-columns: minmax(0,1fr) minmax(320px,30%);
+    }
   }
   .fleet\:\[\&_\[data-slot\=panel-tabs-sticky\]\]\:bg-card [data-slot=panel-tabs-sticky] {
     background-color: var(--card);
+  }
+  .fleet\:\[\&\>header\]\:flex-wrap > header {
+    flex-wrap: wrap;
+  }
+  @media (width >= 40rem) {
+    .fleet\:sm\:\[\&\>header\]\:flex-nowrap > header {
+      flex-wrap: nowrap;
+    }
   }
 }
 @property --tw-translate-x {

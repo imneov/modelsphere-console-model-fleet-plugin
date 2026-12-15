@@ -80,7 +80,7 @@ type FleetRow = Fleet & { key: string };
 
 export function InferencesOverview({ session }: ModuleOverviewProps) {
   return (
-    <PermissionGuard permission="swiss.view" fallback={<div className="col-span-full">{session}</div>}>
+    <PermissionGuard permission="swiss.view" fallback={<div className="fleet:col-span-full">{session}</div>}>
       <Dashboard session={session} />
     </PermissionGuard>
   );
@@ -259,11 +259,11 @@ function Dashboard({ session }: ModuleOverviewProps) {
           ? fleet.spec.modelName
           : fleet.metadata.namespace;
         return (
-          <div className="min-w-0">
-            <Link to={detailTo} className="block truncate font-medium text-primary hover:underline" title={serviceName}>
+          <div className="fleet:min-w-0">
+            <Link to={detailTo} className="fleet:block fleet:truncate fleet:font-medium fleet:text-primary fleet:hover:underline" title={serviceName}>
               {serviceName}
             </Link>
-            <span className="block truncate text-xs text-muted-foreground" title={subtitle}>
+            <span className="fleet:block fleet:truncate fleet:text-xs fleet:text-muted-foreground" title={subtitle}>
               {subtitle}
             </span>
           </div>
@@ -278,10 +278,10 @@ function Dashboard({ session }: ModuleOverviewProps) {
         const status = publishedStatus(fleet);
         const hint = status.stage || status.message;
         return (
-          <div className="min-w-0 space-y-0.5">
+          <div className="fleet:min-w-0 fleet:space-y-0.5">
             <FleetStatusIndicator label={status.label} variant={status.variant} animated={status.animated} size="sm" />
             {hint && (
-              <span className="block truncate text-xs text-muted-foreground" title={hint}>
+              <span className="fleet:block fleet:truncate fleet:text-xs fleet:text-muted-foreground" title={hint}>
                 {hint}
               </span>
             )}
@@ -295,9 +295,9 @@ function Dashboard({ session }: ModuleOverviewProps) {
       width: 176,
       render: (fleet) => {
         const hardware = [...new Set(fleet.spec.members.map((m) => m.hardware.model).filter(Boolean))];
-        if (!hardware.length) return <span className="text-muted-foreground">-</span>;
+        if (!hardware.length) return <span className="fleet:text-muted-foreground">-</span>;
         return (
-          <div className="flex flex-wrap gap-1">
+          <div className="fleet:flex fleet:flex-wrap fleet:gap-1">
             {hardware.slice(0, 2).map((hw) => (
               <Badge key={hw} variant="outline">
                 {hw}
@@ -312,7 +312,7 @@ function Dashboard({ session }: ModuleOverviewProps) {
       key: "members",
       title: t("dashboard.fleets.members"),
       width: 68,
-      render: (fleet) => <span className="tabular-nums">{fleet.spec.members.length}</span>,
+      render: (fleet) => <span className="fleet:tabular-nums">{fleet.spec.members.length}</span>,
     },
     {
       key: "capacity",
@@ -322,7 +322,7 @@ function Dashboard({ session }: ModuleOverviewProps) {
         const readyReplicas = fleet.status?.totalCapacity?.readyReplicas ?? 0;
         const maxConcurrency = fleet.status?.totalCapacity?.maxConcurrency ?? 0;
         return (
-          <span className="tabular-nums">
+          <span className="fleet:tabular-nums">
             {readyReplicas} · {maxConcurrency}
           </span>
         );
@@ -337,13 +337,13 @@ function Dashboard({ session }: ModuleOverviewProps) {
         const status = publishedStatus(fleet);
         const ready = status.variant === "success";
         return (
-          <div className="flex items-center gap-3 text-xs">
+          <div className="fleet:flex fleet:items-center fleet:gap-3 fleet:text-xs">
             {ready && canUsePlayground && (
-              <Link to={playgroundModelPath(serviceName)} className="text-primary hover:underline">
+              <Link to={playgroundModelPath(serviceName)} className="fleet:text-primary fleet:hover:underline">
                 {t("dashboard.fleets.chat")}
               </Link>
             )}
-            <Link to={fleetDetailPath(fleet.metadata.name, fleet.metadata.namespace)} className="text-primary hover:underline">
+            <Link to={fleetDetailPath(fleet.metadata.name, fleet.metadata.namespace)} className="fleet:text-primary fleet:hover:underline">
               {t("actions.detail")}
             </Link>
           </div>
@@ -359,15 +359,15 @@ function Dashboard({ session }: ModuleOverviewProps) {
       width: 240,
       hideable: false,
       render: (row) => (
-        <div className="min-w-0">
+        <div className="fleet:min-w-0">
           <Link
             to={p(detailPath(row.release, row.namespace))}
-            className="block truncate font-medium text-primary hover:underline"
+            className="fleet:block fleet:truncate fleet:font-medium fleet:text-primary fleet:hover:underline"
             title={row.release}
           >
             {row.release}
           </Link>
-          <span className="block truncate text-xs text-muted-foreground" title={modelLine(row)}>
+          <span className="fleet:block fleet:truncate fleet:text-xs fleet:text-muted-foreground" title={modelLine(row)}>
             {modelLine(row) || t("list.untracked")}
           </span>
         </div>
@@ -380,7 +380,7 @@ function Dashboard({ session }: ModuleOverviewProps) {
       render: (row) =>
         row.live.error ? (
           <Button variant="ghost" size="sm" onClick={() => void row.live.refetch()} title={row.live.error.message}>
-            <TriangleAlert className="size-3.5 text-warning" />
+            <TriangleAlert className="fleet:size-3.5 fleet:text-warning" />
             {t("dashboard.statusError")}
           </Button>
         ) : (
@@ -392,7 +392,7 @@ function Dashboard({ session }: ModuleOverviewProps) {
       title: t("dashboard.instances"),
       width: 96,
       render: (row) => (
-        <span className="tabular-nums">{row.live.data ? `${row.live.data.ready} / ${row.live.data.total}` : "-"}</span>
+        <span className="fleet:tabular-nums">{row.live.data ? `${row.live.data.ready} / ${row.live.data.total}` : "-"}</span>
       ),
     },
     { key: "namespace", title: t("list.columns.namespace"), width: 180 },
@@ -400,7 +400,7 @@ function Dashboard({ session }: ModuleOverviewProps) {
       key: "route",
       title: t("list.columns.route"),
       width: 160,
-      render: (row) => <span className="font-mono text-xs">{row.route ? `/${row.route}/` : "-"}</span>,
+      render: (row) => <span className="fleet:font-mono fleet:text-xs">{row.route ? `/${row.route}/` : "-"}</span>,
     },
   ];
 
@@ -410,7 +410,7 @@ function Dashboard({ session }: ModuleOverviewProps) {
       render={<Link to={FLEET_CREATE_PATH} state={createState} />}
       nativeButton={false}
     >
-      <Plus className="size-3.5" />
+      <Plus className="fleet:size-3.5" />
       {t("list.createFleet")}
     </Button>
   ) : undefined;
@@ -420,20 +420,20 @@ function Dashboard({ session }: ModuleOverviewProps) {
       {createFleetButton}
       <Link
         to={fleetsAvailable ? FLEETS_DEPLOYMENTS_PATH : INSTANCES_TAB_PATH}
-        className="inline-flex items-center gap-1 whitespace-nowrap text-xs text-primary hover:underline"
+        className="fleet:inline-flex fleet:items-center fleet:gap-1 fleet:whitespace-nowrap fleet:text-xs fleet:text-primary fleet:hover:underline"
       >
         {t("actions.viewAll")}
-        <ArrowRight className="size-3.5" />
+        <ArrowRight className="fleet:size-3.5" />
       </Link>
     </div>
   );
 
   return (
     <FleetStatusLocale.Provider value={locale}>
-      <section className="col-span-full min-w-0 space-y-4" aria-label={t("dashboard.title")}>
+      <section className="fleet:col-span-full fleet:min-w-0 fleet:space-y-4" aria-label={t("dashboard.title")}>
         <div className="fleet:grid fleet:grid-cols-2 fleet:gap-3 fleet:sm:grid-cols-3 fleet:xl:grid-cols-6">
           {metrics.map((metric) => (
-            <Link key={metric.label} to={metric.to} className="min-w-0 rounded-lg focus-visible:outline-2 focus-visible:outline-ring">
+            <Link key={metric.label} to={metric.to} className="fleet:min-w-0 fleet:rounded-lg fleet:focus-visible:outline-2 fleet:focus-visible:outline-ring">
               <Metric {...metric} />
             </Link>
           ))}
@@ -459,21 +459,21 @@ function Dashboard({ session }: ModuleOverviewProps) {
           <QueryWarning message={t("nodes.usageError", { error: nodes.data.usageError })} retry={() => void nodes.refetch()} />
         )}
 
-        <div className="grid items-start gap-4 xl:grid-cols-[minmax(0,1fr)_320px] 2xl:grid-cols-[minmax(0,1fr)_minmax(360px,20%)]">
-          <div className="min-w-0 space-y-4">
-            <div className="grid min-w-0 grid-cols-1 items-stretch gap-4 lg:grid-cols-[minmax(0,1fr)_280px] min-[120rem]:grid-cols-[minmax(0,1fr)_minmax(320px,30%)]">
+        <div className="fleet:grid fleet:items-start fleet:gap-4 fleet:xl:grid-cols-[minmax(0,1fr)_320px] fleet:2xl:grid-cols-[minmax(0,1fr)_minmax(360px,20%)]">
+          <div className="fleet:min-w-0 fleet:space-y-4">
+            <div className="fleet:grid fleet:min-w-0 fleet:grid-cols-1 fleet:items-stretch fleet:gap-4 fleet:lg:grid-cols-[minmax(0,1fr)_280px] fleet:min-[120rem]:grid-cols-[minmax(0,1fr)_minmax(320px,30%)]">
               <DeploymentTrend />
               <CapacityGauges nodes={nodes} modelFiles={modelFiles} />
             </div>
 
             <section
-              className="min-w-0 overflow-hidden rounded-lg border border-border bg-card"
+              className="fleet:min-w-0 fleet:overflow-hidden fleet:rounded-lg fleet:border fleet:border-border fleet:bg-card"
               aria-label={fleetsAvailable ? t("dashboard.modelServices") : t("list.title")}
             >
               {fleetsAvailable ? (
                 <ResourceTable<FleetRow>
                   title={t("dashboard.modelServices")}
-                  titleIcon={<Layers className="size-4" />}
+                  titleIcon={<Layers className="fleet:size-4" />}
                   titleSummary={t("dashboard.fleets.preview", { shown: shownFleets.length, total: fleetRows.length })}
                   titleActions={serviceTableActions}
                   toolbarLayout="inline"
@@ -492,13 +492,13 @@ function Dashboard({ session }: ModuleOverviewProps) {
               ) : (
                 <>
                   {list.isPending && (
-                    <span role="status" className="sr-only">
+                    <span role="status" className="fleet:sr-only">
                       {t("common:status.loading")}
                     </span>
                   )}
                   <ResourceTable<Row>
                     title={t("list.title")}
-                    titleIcon={<Bot className="size-4" />}
+                    titleIcon={<Bot className="fleet:size-4" />}
                     titleSummary={list.data && t("dashboard.preview", { shown: shownInstances.length, total: list.data.summary.total })}
                     titleActions={serviceTableActions}
                     toolbarLayout="inline"
@@ -521,7 +521,7 @@ function Dashboard({ session }: ModuleOverviewProps) {
             <RecentActivityCard runs={runs} />
 
             {(modelFilesAvailable || fleetsAvailable) && (
-              <div className={modelFilesAvailable && fleetsAvailable ? "grid min-w-0 gap-4 md:grid-cols-2" : "min-w-0"}>
+              <div className={modelFilesAvailable && fleetsAvailable ? "fleet:grid fleet:min-w-0 fleet:gap-4 fleet:md:grid-cols-2" : "fleet:min-w-0"}>
                 {modelFilesAvailable && (
                   <ModelFilesOverview modelFiles={modelFiles} canCreateFleet={canCreateFleet} />
                 )}
@@ -538,7 +538,7 @@ function Dashboard({ session }: ModuleOverviewProps) {
             )}
           </div>
 
-          <aside className="min-w-0 space-y-4">
+          <aside className="fleet:min-w-0 fleet:space-y-4">
             <ClusterOverview cluster={cluster} nodes={nodes} modelFiles={modelFiles} apiAccess={apiAccess} />
             <ResourceOverview nodes={nodes} modelFiles={modelFilesAvailable ? modelFiles : undefined} />
             {session}
@@ -564,11 +564,11 @@ function RecentActivityCard({
     <section aria-label={t("dashboard.activity")}>
       <SectionCard
         title={t("dashboard.activity")}
-        icon={<Activity className="size-4" />}
+        icon={<Activity className="fleet:size-4" />}
         actions={
-          <Link to={p("runs")} className="inline-flex items-center gap-1 whitespace-nowrap text-xs text-primary hover:underline">
+          <Link to={p("runs")} className="fleet:inline-flex fleet:items-center fleet:gap-1 fleet:whitespace-nowrap fleet:text-xs fleet:text-primary fleet:hover:underline">
             {t("actions.viewAll")}
-            <ArrowRight className="size-3.5" />
+            <ArrowRight className="fleet:size-3.5" />
           </Link>
         }
         padded={false}
@@ -577,32 +577,32 @@ function RecentActivityCard({
         onRetry={() => void runs.refetch()}
       >
         {shown.length ? (
-          <ol className="divide-y divide-border">
+          <ol className="fleet:divide-y fleet:divide-border">
             {shown.map((run) => (
-              <li key={run.id} className="fleet:flex fleet:flex-wrap fleet:items-center fleet:justify-between fleet:gap-x-3 fleet:gap-y-1 px-4 fleet:py-2.5">
-                <div className="flex min-w-0 items-center gap-2.5">
+              <li key={run.id} className="fleet:flex fleet:flex-wrap fleet:items-center fleet:justify-between fleet:gap-x-3 fleet:gap-y-1 fleet:px-4 fleet:py-2.5">
+                <div className="fleet:flex fleet:min-w-0 fleet:items-center fleet:gap-2.5">
                   <Link
                     to={p(runsPath(run.release, run.namespace))}
-                    className="truncate text-sm font-medium text-primary hover:underline"
+                    className="fleet:truncate fleet:text-sm fleet:font-medium fleet:text-primary fleet:hover:underline"
                   >
                     {run.release}
                   </Link>
-                  <span className="shrink-0 text-xs text-muted-foreground">
+                  <span className="fleet:shrink-0 fleet:text-xs fleet:text-muted-foreground">
                     {t(`runsPage.actions.${run.action}`, { defaultValue: run.action })}
                   </span>
                 </div>
-                <div className="flex shrink-0 items-center gap-3 text-xs text-muted-foreground">
+                <div className="fleet:flex fleet:shrink-0 fleet:items-center fleet:gap-3 fleet:text-xs fleet:text-muted-foreground">
                   <Badge variant={run.error ? "destructive" : run.changed ? "success" : "secondary"}>
                     {t(run.error ? "runs.failed" : run.changed ? "runs.changed" : "runs.unchanged")}
                   </Badge>
-                  <time className="tabular-nums" dateTime={run.startedAt}>{formatDateTime(run.startedAt)}</time>
+                  <time className="fleet:tabular-nums" dateTime={run.startedAt}>{formatDateTime(run.startedAt)}</time>
                 </div>
               </li>
             ))}
           </ol>
         ) : (
-          <div className="flex items-center justify-center gap-2 px-4 py-8 text-xs text-muted-foreground">
-            <Activity className="size-4" />
+          <div className="fleet:flex fleet:items-center fleet:justify-center fleet:gap-2 fleet:px-4 fleet:py-8 fleet:text-xs fleet:text-muted-foreground">
+            <Activity className="fleet:size-4" />
             <span>{t(runs.data?.hasStore === false ? "overview.noStore" : "runs.empty")}</span>
           </div>
         )}
@@ -654,17 +654,17 @@ function CapacityGauges({
     },
   ];
   return (
-    <section className="min-w-0 h-full" aria-label={t("dashboard.capacity")}>
+    <section className="fleet:min-w-0 fleet:h-full" aria-label={t("dashboard.capacity")}>
       <SectionCard
-        className="flex h-full flex-col"
-        contentClassName="flex flex-1 items-center justify-center"
+        className="fleet:flex fleet:h-full fleet:flex-col"
+        contentClassName="fleet:flex fleet:flex-1 fleet:items-center fleet:justify-center"
         title={t("dashboard.capacity")}
-        icon={<Cpu className="size-4" />}
+        icon={<Cpu className="fleet:size-4" />}
         loading={nodes.isPending}
         error={nodes.error}
         onRetry={() => void nodes.refetch()}
       >
-        <div className="grid w-full grid-cols-2 gap-4 p-4">
+        <div className="fleet:grid fleet:w-full fleet:grid-cols-2 fleet:gap-4 fleet:p-4">
           {gauges.map((gauge) => {
             const value = gauge.value;
             const total = gauge.total;
@@ -672,19 +672,19 @@ function CapacityGauges({
             const percent = measured ? Math.min(100, Math.max(0, Math.round((value / total) * 100))) : null;
             const angle = Math.min(100, percent ?? 0) * 3.6;
             return (
-              <div key={gauge.label} className="flex min-w-0 flex-col items-center gap-2 text-center">
+              <div key={gauge.label} className="fleet:flex fleet:min-w-0 fleet:flex-col fleet:items-center fleet:gap-2 fleet:text-center">
                 <div
                   role={measured ? "meter" : "img"}
                   aria-label={gauge.label}
                   aria-valuetext={measured ? `${value} / ${total}` : undefined}
-                  className="relative grid aspect-square w-full max-w-24 place-items-center rounded-full 2xl:max-w-28"
+                  className="fleet:relative fleet:grid fleet:aspect-square fleet:w-full fleet:max-w-24 fleet:place-items-center fleet:rounded-full fleet:2xl:max-w-28"
                   style={{ background: `conic-gradient(${gauge.color} 0deg ${angle}deg, var(--muted) ${angle}deg 360deg)` }}
                 >
-                  <div className="absolute inset-1.5 rounded-full bg-card" />
-                  <span className="relative text-xl font-semibold tabular-nums">{percent === null ? "-" : `${percent}%`}</span>
+                  <div className="fleet:absolute fleet:inset-1.5 fleet:rounded-full fleet:bg-card" />
+                  <span className="fleet:relative fleet:text-xl fleet:font-semibold fleet:tabular-nums">{percent === null ? "-" : `${percent}%`}</span>
                 </div>
-                <div className="break-words text-xs font-medium">{gauge.label}</div>
-                <div className="break-words text-xs text-muted-foreground">{gauge.detail}</div>
+                <div className="fleet:break-words fleet:text-xs fleet:font-medium">{gauge.label}</div>
+                <div className="fleet:break-words fleet:text-xs fleet:text-muted-foreground">{gauge.detail}</div>
               </div>
             );
           })}
@@ -706,15 +706,15 @@ function Metric({
   detail?: string;
 }) {
   return (
-    <Card role="group" aria-label={`${label}: ${value}`} className="fleet:min-h-[96px] rounded-lg py-0">
+    <Card role="group" aria-label={`${label}: ${value}`} className="fleet:min-h-[96px] fleet:rounded-lg fleet:py-0">
       <CardContent className="fleet:flex fleet:flex-1 fleet:flex-col fleet:justify-center fleet:gap-1.5 fleet:p-3.5">
-        <div className="flex min-w-0 items-center justify-between gap-2">
-          <span className="break-words text-xs text-muted-foreground">{label}</span>
-          <Icon className="size-3.5 shrink-0 text-muted-foreground" />
+        <div className="fleet:flex fleet:min-w-0 fleet:items-center fleet:justify-between fleet:gap-2">
+          <span className="fleet:break-words fleet:text-xs fleet:text-muted-foreground">{label}</span>
+          <Icon className="fleet:size-3.5 fleet:shrink-0 fleet:text-muted-foreground" />
         </div>
-        <div className="text-2xl font-semibold tabular-nums">{value}</div>
+        <div className="fleet:text-2xl fleet:font-semibold fleet:tabular-nums">{value}</div>
         {detail && (
-          <div className="truncate text-xs text-muted-foreground" title={detail}>
+          <div className="fleet:truncate fleet:text-xs fleet:text-muted-foreground" title={detail}>
             {detail}
           </div>
         )}
@@ -728,11 +728,11 @@ function QueryWarning({ message, retry }: { message: string; retry?: () => void 
   return (
     <Alert variant="warning">
       <TriangleAlert />
-      <AlertDescription className="flex min-w-0 flex-wrap items-center gap-2 break-words">
-        <span className="min-w-0 flex-1 break-words">{message}</span>
+      <AlertDescription className="fleet:flex fleet:min-w-0 fleet:flex-wrap fleet:items-center fleet:gap-2 fleet:break-words">
+        <span className="fleet:min-w-0 fleet:flex-1 fleet:break-words">{message}</span>
         {retry && (
           <Button variant="ghost" size="sm" onClick={retry}>
-            <RefreshCw className="size-3.5" />
+            <RefreshCw className="fleet:size-3.5" />
             {t("dashboard.retry")}
           </Button>
         )}

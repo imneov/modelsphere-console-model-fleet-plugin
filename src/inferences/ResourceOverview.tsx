@@ -33,11 +33,11 @@ export function ResourceOverview({
     <section aria-label={t("dashboard.resources.title")}>
       <SectionCard
         title={t("dashboard.resources.title")}
-        icon={<Cpu className="size-4" />}
+        icon={<Cpu className="fleet:size-4" />}
         actions={
-          <Link to={p("nodes")} className="inline-flex items-center gap-1 text-xs text-primary hover:underline">
+          <Link to={p("nodes")} className="fleet:inline-flex fleet:items-center fleet:gap-1 fleet:text-xs fleet:text-primary fleet:hover:underline">
             {t("nodes.title")}
-            <ArrowRight className="size-3.5" />
+            <ArrowRight className="fleet:size-3.5" />
           </Link>
         }
         loading={nodes.isPending}
@@ -45,7 +45,7 @@ export function ResourceOverview({
         onRetry={() => void nodes.refetch()}
       >
         {gpuNodes.length ? (
-          <ul className="space-y-4">
+          <ul className="fleet:space-y-4">
             {gpuNodes.slice(0, 4).map((node) => {
               const state = nodeState(node);
               const measured = known && node.gpusUsed !== undefined;
@@ -57,12 +57,12 @@ export function ResourceOverview({
               const diskAvail = (storeNode?.disks ?? []).reduce((sum, d) => sum + Math.max(0, d.availableBytes), 0);
 
               return (
-                <li key={node.Name} className="space-y-2">
-                  <div className="flex min-w-0 flex-wrap items-center justify-between gap-2">
-                    <span className="truncate text-xs font-medium" title={node.Name}>
+                <li key={node.Name} className="fleet:space-y-2">
+                  <div className="fleet:flex fleet:min-w-0 fleet:flex-wrap fleet:items-center fleet:justify-between fleet:gap-2">
+                    <span className="fleet:truncate fleet:text-xs fleet:font-medium" title={node.Name}>
                       {node.Name}
                     </span>
-                    <div className="flex items-center gap-2">
+                    <div className="fleet:flex fleet:items-center fleet:gap-2">
                       {agentReady === false && (
                         <Badge variant="destructive">{t("dashboard.resources.agentOffline")}</Badge>
                       )}
@@ -76,22 +76,22 @@ export function ResourceOverview({
                     aria-valuemax={measured ? node.GPUs : undefined}
                     aria-valuenow={measured ? Math.min(node.GPUs, Math.max(0, used!)) : undefined}
                     aria-valuetext={measured ? `${used} / ${node.GPUs}` : undefined}
-                    className="h-1.5 overflow-hidden rounded-full bg-muted"
+                    className="fleet:h-1.5 fleet:overflow-hidden fleet:rounded-full fleet:bg-muted"
                   >
-                    <div className="h-full bg-info" style={{ width: `${percentage}%` }} />
+                    <div className="fleet:h-full fleet:bg-info" style={{ width: `${percentage}%` }} />
                   </div>
-                  <div className="flex min-w-0 items-center justify-between gap-3 text-xs text-muted-foreground">
-                    <span className="truncate" title={node.GPUProduct || node.GPUResource}>
+                  <div className="fleet:flex fleet:min-w-0 fleet:items-center fleet:justify-between fleet:gap-3 fleet:text-xs fleet:text-muted-foreground">
+                    <span className="fleet:truncate" title={node.GPUProduct || node.GPUResource}>
                       {node.GPUProduct || node.GPUResource || "GPU"}
                     </span>
-                    <span className="shrink-0 tabular-nums">
+                    <span className="fleet:shrink-0 fleet:tabular-nums">
                       {used ?? "-"} / {node.GPUs}
                     </span>
                   </div>
                   {storeNode && (
-                    <div className="flex min-w-0 items-center justify-between gap-3 text-xs text-muted-foreground">
+                    <div className="fleet:flex fleet:min-w-0 fleet:items-center fleet:justify-between fleet:gap-3 fleet:text-xs fleet:text-muted-foreground">
                       <span>{t("dashboard.resources.modelFilesCount", { n: fileStats?.ready ?? storeNode.readyCount })}</span>
-                      <span className="shrink-0 tabular-nums">
+                      <span className="fleet:shrink-0 fleet:tabular-nums">
                         {diskAvail > 0
                           ? t("dashboard.resources.diskFree", { size: formatBytes(diskAvail) })
                           : t("dashboard.resources.diskUnknown")}
@@ -103,7 +103,7 @@ export function ResourceOverview({
             })}
           </ul>
         ) : (
-          <p className="py-4 text-center text-xs text-muted-foreground">{t("dashboard.resources.noNodes")}</p>
+          <p className="fleet:py-4 fleet:text-center fleet:text-xs fleet:text-muted-foreground">{t("dashboard.resources.noNodes")}</p>
         )}
       </SectionCard>
     </section>
