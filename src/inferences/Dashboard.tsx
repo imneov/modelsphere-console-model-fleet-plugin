@@ -56,6 +56,7 @@ import { ResourceOverview } from "@inferences/ResourceOverview";
 import { ClusterOverview } from "@inferences/ClusterOverview";
 import { DeploymentTrend } from "@inferences/DeploymentTrend";
 import { ModelFilesOverview } from "@inferences/ModelFilesOverview";
+import { ModelInstancesOverview } from "@inferences/ModelInstancesOverview";
 import { useSupportedTotals } from "@inferences/useSupportedTotals";
 import {
   allDeploymentsQuery,
@@ -77,8 +78,7 @@ export const DASHBOARD_PAGE_SIZE = 6;
 
 type Row = Deployment & { key: string; live: UseQueryResult<ReleaseStatus, Error> };
 type FleetRow = Fleet & { key: string };
-type ServiceTab = "fleets" | "instances";
-type SecondaryTab = "files" | "activity";
+type SecondaryTab = "instances" | "activity";
 
 export function InferencesOverview({ session }: ModuleOverviewProps) {
   return (
@@ -94,8 +94,7 @@ function Dashboard({ session }: ModuleOverviewProps) {
   const location = useLocation();
   const { locale } = useShellLocale();
   const { hasPermission } = usePermissions();
-  const [selectedServiceTab, setSelectedServiceTab] = useState<ServiceTab | null>(null);
-  const [selectedSecondaryTab, setSelectedSecondaryTab] = useState<SecondaryTab | null>(null);
+  const [selectedSecondaryTab, setSelectedSecondaryTab] = useState<SecondaryTab>("instances");
 
   const canViewFleets = hasPermission("inference-fleets.view");
   const canViewModelFiles = hasPermission("model-files.view");
@@ -147,10 +146,10 @@ function Dashboard({ session }: ModuleOverviewProps) {
   const rows: Row[] = deployments.map((d, i) => ({ ...d, key: `${d.namespace}/${d.release}`, live: statuses[i] }));
   const settled = rows.every((_, i) => statuses[i] && (statuses[i].data || statuses[i].error));
   const health = settled ? serviceHealth(rows, statuses) : null;
-  const shownInstances = rows
+  const sortedInstances = rows
     .slice()
-    .sort((a, b) => healthRank(a, a.live) - healthRank(b, b.live) || a.release.localeCompare(b.release))
-    .slice(0, DASHBOARD_PAGE_SIZE);
+    .sort((a, b) => healthRank(a, a.live) - healthRank(b, b.live) || a.release.localeCompare(b.release));
+  const shownInstances = sortedInstances.slice(0, DASHBOARD_PAGE_SIZE);
 
   const fleetsAvailable = canViewFleets && fleetsQuery.data !== null && fleetsQuery.data !== undefined;
   const fleetRows: FleetRow[] = (fleetsQuery.data?.items ?? []).map((f) => ({
@@ -163,9 +162,7 @@ function Dashboard({ session }: ModuleOverviewProps) {
     .sort((a, b) => fleetRank(a) - fleetRank(b) || fleetServiceName(a).localeCompare(fleetServiceName(b)))
     .slice(0, DASHBOARD_PAGE_SIZE);
 
-  const activeServiceTab: ServiceTab = selectedServiceTab ?? (fleetsAvailable ? "fleets" : "instances");
   const modelFilesAvailable = canViewModelFiles && modelFiles.data !== null && modelFiles.data !== undefined;
-  const activeSecondaryTab: SecondaryTab = selectedSecondaryTab ?? (modelFilesAvailable ? "files" : "activity");
   const fileSummary = modelFilesAvailable ? summarizeModelFiles(modelFiles.data!) : null;
   const canCreateFleet = hasPermission("inference-fleets.create") && Boolean(cluster.data?.allowDeploy);
   const createState = { from: location.pathname + location.search + location.hash, originState: location.state };
@@ -428,19 +425,9 @@ function Dashboard({ session }: ModuleOverviewProps) {
 
   const serviceTableActions = (
     <div className="fleet:flex fleet:items-center fleet:gap-2.5">
-      {fleetsAvailable && (
-        <div role="tablist" aria-label={t("dashboard.fleets.viewSwitch")} className="fleet:inline-flex fleet:rounded-md fleet:bg-muted fleet:p-0.5">
-          <button type="button" role="tab" aria-selected={activeServiceTab === "fleets"} className={tabClass(activeServiceTab === "fleets")} onClick={() => setSelectedServiceTab("fleets")}>
-            {t("dashboard.modelServices")}
-          </button>
-          <button type="button" role="tab" aria-selected={activeServiceTab === "instances"} className={tabClass(activeServiceTab === "instances")} onClick={() => setSelectedServiceTab("instances")}>
-            {t("list.title")}
-          </button>
-        </div>
-      )}
       {createFleetButton}
       <Link
-        to={activeServiceTab === "fleets" ? FLEETS_DEPLOYMENTS_PATH : INSTANCES_TAB_PATH}
+        to={fleetsAvailable ? FLEETS_DEPLOYMENTS_PATH : INSTANCES_TAB_PATH}
         className="inline-flex items-center gap-1 whitespace-nowrap text-xs text-primary hover:underline"
       >
         {t("actions.viewAll")}
@@ -449,16 +436,16 @@ function Dashboard({ session }: ModuleOverviewProps) {
     </div>
   );
 
-  const secondaryTabs = modelFilesAvailable ? (
-    <div role="tablist" aria-label={t("dashboard.modelFiles.viewSwitch")} className="fleet:inline-flex fleet:rounded-md fleet:bg-muted fleet:p-0.5">
-      <button type="button" role="tab" aria-selected={activeSecondaryTab === "files"} className={tabClass(activeSecondaryTab === "files")} onClick={() => setSelectedSecondaryTab("files")}>
-        {t("dashboard.modelFiles.tab")}
+  const instanceActivityTabs = (
+    <div role="tablist" aria-label={t("dashboard.modelInstances.viewSwitch")} className="fleet:inline-flex fleet:rounded-md fleet:bg-muted fleet:p-0.5">
+      <button type="button" role="tab" aria-selected={selectedSecondaryTab === "instances"} className={tabClass(selectedSecondaryTab === "instances")} onClick={() => setSelectedSecondaryTab("instances")}>
+        {t("dashboard.modelInstances.tab")}
       </button>
-      <button type="button" role="tab" aria-selected={activeSecondaryTab === "activity"} className={tabClass(activeSecondaryTab === "activity")} onClick={() => setSelectedSecondaryTab("activity")}>
+      <button type="button" role="tab" aria-selected={selectedSecondaryTab === "activity"} className={tabClass(selectedSecondaryTab === "activity")} onClick={() => setSelectedSecondaryTab("activity")}>
         {t("dashboard.activityTab")}
       </button>
     </div>
-  ) : null;
+  );
 
   return (
     <FleetStatusLocale.Provider value={locale}>
@@ -500,9 +487,9 @@ function Dashboard({ session }: ModuleOverviewProps) {
 
             <section
               className="min-w-0 overflow-hidden rounded-lg border border-border bg-card"
-              aria-label={activeServiceTab === "fleets" ? t("dashboard.modelServices") : t("list.title")}
+              aria-label={fleetsAvailable ? t("dashboard.modelServices") : t("list.title")}
             >
-              {activeServiceTab === "fleets" ? (
+              {fleetsAvailable ? (
                 <ResourceTable<FleetRow>
                   title={t("dashboard.modelServices")}
                   titleIcon={<Layers className="size-4" />}
@@ -551,17 +538,47 @@ function Dashboard({ session }: ModuleOverviewProps) {
             </section>
 
             <div className="grid min-w-0 gap-4 md:grid-cols-2">
-              <ResourceOverview nodes={nodes} modelFiles={modelFilesAvailable ? modelFiles : undefined} />
-              {activeSecondaryTab === "files" && modelFilesAvailable ? (
-                <ModelFilesOverview modelFiles={modelFiles} canCreateFleet={canCreateFleet} headerTabs={secondaryTabs} />
+              {modelFilesAvailable && fleetsAvailable ? (
+                <>
+                  <ModelFilesOverview modelFiles={modelFiles} canCreateFleet={canCreateFleet} />
+                  {selectedSecondaryTab === "instances" ? (
+                    <ModelInstancesOverview
+                      rows={sortedInstances}
+                      health={health}
+                      loading={list.isPending}
+                      error={list.error}
+                      onRetry={() => void list.refetch()}
+                      headerTabs={instanceActivityTabs}
+                    />
+                  ) : (
+                    <RecentActivityCard runs={runs} headerTabs={instanceActivityTabs} />
+                  )}
+                </>
+              ) : fleetsAvailable ? (
+                <>
+                  <ModelInstancesOverview
+                    rows={sortedInstances}
+                    health={health}
+                    loading={list.isPending}
+                    error={list.error}
+                    onRetry={() => void list.refetch()}
+                  />
+                  <RecentActivityCard runs={runs} />
+                </>
+              ) : modelFilesAvailable ? (
+                <>
+                  <ModelFilesOverview modelFiles={modelFiles} canCreateFleet={canCreateFleet} />
+                  <RecentActivityCard runs={runs} />
+                </>
               ) : (
-                <RecentActivityCard runs={runs} headerTabs={secondaryTabs} />
+                <RecentActivityCard runs={runs} />
               )}
             </div>
           </div>
 
           <aside className="min-w-0 space-y-4">
             <ClusterOverview cluster={cluster} nodes={nodes} modelFiles={modelFiles} apiAccess={apiAccess} />
+            <ResourceOverview nodes={nodes} modelFiles={modelFilesAvailable ? modelFiles : undefined} />
             {session}
           </aside>
         </div>

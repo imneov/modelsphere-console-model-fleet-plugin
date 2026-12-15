@@ -85,6 +85,14 @@
         "ready": "已就绪"
       }
     },
+    "modelInstances": {
+      "title": "模型实例",
+      "tab": "模型实例",
+      "viewSwitch": "切换模型实例与最近操作",
+      "running": "运行中",
+      "abnormal": "异常 / 变更",
+      "readyReplicas": "就绪副本"
+    },
     "trend": {
       "title": "模型部署动态",
       "tab": "部署动态",

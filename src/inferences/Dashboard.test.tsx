@@ -127,15 +127,18 @@ describe("upgraded Dashboard overview blocks", () => {
     expect(text).toContain("节点 h800-36 下载代理未就绪");
     expect(text).toContain("代理离线");
 
-    // API Access KPI & Cluster Info (aside keeps Cluster Info only, matching original layout)
+    // API Access KPI & Right Aside (Cluster Info + Compute Resources)
     expect(text).toContain("API 接入");
     expect(text).toContain("活跃密钥 3 个");
     expect(text).toContain("Console /v1 正常");
     const aside = container.querySelector("aside");
     expect(aside?.textContent ?? "").toContain("集群信息");
+    expect(aside?.textContent ?? "").toContain("算力资源");
+    expect(aside?.textContent ?? "").toContain("代理离线");
     expect(aside?.textContent ?? "").not.toContain("最近操作");
 
-    // Switching Row 4 right card to Recent activity filters ephemeral canary noise
+    // Model Instances sits beside Model Files in Row 4, and switches to Recent activity cleanly
+    expect(text).toContain("模型实例");
     const activityTab = Array.from(container.querySelectorAll('[role="tab"]')).find((el) => el.textContent === "最近操作") as HTMLButtonElement | undefined;
     expect(activityTab).toBeDefined();
     await act(() => {

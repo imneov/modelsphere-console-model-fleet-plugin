@@ -85,6 +85,14 @@
         "ready": "Ready"
       }
     },
+    "modelInstances": {
+      "title": "Model Instances",
+      "tab": "Instances",
+      "viewSwitch": "Switch between model instances and recent activity",
+      "running": "Running",
+      "abnormal": "Unhealthy / changing",
+      "readyReplicas": "Ready replicas"
+    },
     "trend": {
       "title": "Model Deployment Activity",
       "tab": "Deployments",
