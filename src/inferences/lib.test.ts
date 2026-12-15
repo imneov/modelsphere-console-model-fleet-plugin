@@ -6,6 +6,7 @@ import {
   ofRelease,
   warnings,
   detailPath,
+  instanceRowState,
   installSteps,
   modelLine,
   parseTab,
@@ -85,6 +86,26 @@ describe("releaseState", () => {
   });
   it("is noPods when the release exists but nothing is scheduled", () => {
     expect(releaseState(status({ ready: 0, total: 0 })).key).toBe("noPods");
+  });
+});
+
+describe("instanceRowState", () => {
+  it("uses live ReleaseStatus so a helm-deployed release with stalled pods reports stalled (error), not green applied", () => {
+    const pod = { name: "qwen-distilled-k3-01-957cc798-cqd6k", phase: "Pending", ready: false, restarts: 0, ageSeconds: 3 * 86400 };
+    expect(instanceRowState({ status: "deployed", phase: "applied" }, status({ helmStatus: "deployed", ready: 0, total: 1, pods: [pod] })))
+      .toEqual({ key: "stalled", tone: "error" });
+  });
+  it("reports serving (success) when live pods are ready", () => {
+    expect(instanceRowState({ status: "deployed", phase: "applied" }, status({ ready: 1, total: 1 })))
+      .toEqual({ key: "serving", tone: "success" });
+  });
+  it("never shows green applied while live pod readiness is unavailable", () => {
+    expect(instanceRowState({ status: "deployed", phase: "applied" }))
+      .toEqual({ key: "applied", tone: "muted" });
+  });
+  it("keeps uninstalling ahead of stale live status", () => {
+    expect(instanceRowState({ status: "deployed", phase: "uninstalling" }, status({ ready: 1, total: 1 })))
+      .toEqual({ key: "uninstalling", tone: "warning" });
   });
 });
 

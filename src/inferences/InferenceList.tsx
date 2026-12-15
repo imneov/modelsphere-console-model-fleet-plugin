@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { Link, useLocation, useNavigate, useSearchParams } from "react-router";
-import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useQueries, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   Badge,
   Button,
@@ -18,12 +18,12 @@ import {
   type ResourceRowAction,
 } from "@modelsphere/ui";
 import { formatDateTime, usePermissions } from "@modelsphere/plugin-sdk";
-import { api, type Deployment } from "@swiss/lib/api";
+import { api, type Deployment, type ReleaseStatus } from "@swiss/lib/api";
 import { isUninstalling } from "@swiss/lib/phase";
 import { pollOptions, usePollingPaused } from "@swiss/lib/polling";
 import { useT } from "@inferences/i18n";
 import { allDeploymentsQuery } from "./dashboard-api";
-import { detailPath, modelLine, rowState } from "@inferences/lib";
+import { detailPath, instanceRowState, modelLine, type State } from "@inferences/lib";
 import { useResourceActions } from "@inferences/extensions/queries";
 import { ResourceExtensionSurface } from "@inferences/extensions/surface";
 import { serviceRelationship } from "./service-relationship";
@@ -36,7 +36,8 @@ import { inferencePath, FLEET_CREATE_PATH, INSTANCES_TAB_PATH } from "./path";
 import { UninstallDialog, type UninstallTarget } from "@inferences/components/UninstallDialog";
 
 // swissd caps a page at 100.
-const LIST_STATES = ["applied", "applying", "uninstalling", "failed", "unknown", "other"];
+const FILTER_STATES = ["serving", "loading", "stalled", "noPods", "applying", "uninstalling", "failed", "unknown", "other"];
+const LIST_STATES = [...FILTER_STATES, "applied"];
 const PAGE_SIZES = [10, 25, 50, 100];
 
 type Row = Deployment & { key: string };
@@ -102,9 +103,24 @@ export function InferenceList({ embedded = false, fleets, membershipApi, onRefre
     ...pollOptions(!upgrading && !paused, filtered ? 15_000 : false),
   });
   const list = filtered ? inventory : paged;
-  const rows: Row[] = (list.data?.deployments ?? [])
+  const deployments = list.data?.deployments ?? [];
+  const statusQueries = useQueries({
+    queries: deployments.map((d) => ({
+      queryKey: ["status", d.namespace, d.release],
+      queryFn: () => api.status(d.namespace, d.release),
+      ...pollOptions(!upgrading && !paused, 15_000),
+    })),
+  });
+  const statusByKey = new Map(
+    deployments.map((d, i) => [`${d.namespace}/${d.release}`, statusQueries[i]?.data]),
+  );
+  const rowLiveState = (d: Deployment): { state: State; live?: ReleaseStatus } => {
+    const live = statusByKey.get(`${d.namespace}/${d.release}`);
+    return { state: instanceRowState(d, live), live };
+  };
+  const rows: Row[] = deployments
     .filter((d) => (!namespace || d.namespace === namespace)
-      && (!states.length || states.includes(rowState(d).key))
+      && (!states.length || states.includes(rowLiveState(d).state.key))
       && (!ownership || (ownership === "fleet" ? Boolean(ownerships?.byRelease.get(`${d.namespace}/${d.release}`)?.length) : Boolean(ownerships?.complete && !ownerships.byRelease.has(`${d.namespace}/${d.release}`))))
       && (!needle || [d.release, d.model, d.route && `/${d.route}/`, ...(ownerships?.byRelease.get(`${d.namespace}/${d.release}`) ?? []).map(({ fleet }) => fleet.metadata.name)].some((v) => v?.toLowerCase().includes(needle))))
     .map((d) => ({ ...d, key: `${d.namespace}/${d.release}` }));
@@ -115,7 +131,8 @@ export function InferenceList({ embedded = false, fleets, membershipApi, onRefre
   const namespaces = new Set(namespaceData?.deployments.map((d) => d.namespace));
   const namespaceError = loadNamespaces && !namespaceData ? inventory.error : null;
   if (namespace) namespaces.add(namespace);
-  const stateOptions = LIST_STATES.map((value) => ({
+  const visibleStates = states.includes("applied") ? LIST_STATES : FILTER_STATES;
+  const stateOptions = visibleStates.map((value) => ({
     value,
     label: value === "other" ? t("list.otherStates") : t(`state.${value}`),
   }));
@@ -165,7 +182,18 @@ export function InferenceList({ embedded = false, fleets, membershipApi, onRefre
         )}</div> : <span className="text-muted-foreground">{t(ownerships?.complete ? "list.ownershipStandalone" : "list.ownershipUnknown")}</span>;
       },
     },
-    { key: "state", title: t("list.columns.state"), width: 88, render: (d) => <StatusDot state={rowState(d)} /> },
+    {
+      key: "state",
+      title: t("list.columns.state"),
+      width: 112,
+      render: (d) => {
+        const { state, live } = rowLiveState(d);
+        const suffix = live && live.total > 0 && (state.key === "serving" || state.key === "loading" || state.key === "stalled")
+          ? `${live.ready}/${live.total}`
+          : undefined;
+        return <StatusDot state={state} suffix={suffix} />;
+      },
+    },
     {
       key: "model",
       title: t("list.columns.model"),
@@ -287,6 +315,7 @@ export function InferenceList({ embedded = false, fleets, membershipApi, onRefre
           showRefresh
           onRefresh={() => {
             void qc.invalidateQueries({ queryKey: ["deployments"] });
+            void qc.invalidateQueries({ queryKey: ["status"] });
             void qc.invalidateQueries({ queryKey: ["inference-fleet-membership"] });
             onRefreshMembership?.();
           }}

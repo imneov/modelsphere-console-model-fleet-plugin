@@ -165,3 +165,35 @@ it("keeps version actions in the inference namespace under the Fleet module", as
   expect(container.textContent).toBe("true");
   expect(currentSearch).toBe("?namespace=models&tab=versions");
 });
+
+it("displays and filters by live pod readiness instead of green applied when status is loaded", async () => {
+  client.setQueryData(["status", "models", "support"], {
+    release: "support",
+    namespace: "models",
+    exists: true,
+    revision: 1,
+    helmStatus: "deployed",
+    ready: 0,
+    total: 1,
+    pods: [{ name: "support-0", phase: "Pending", ready: false, restarts: 0, ageSeconds: 7200 }],
+  });
+  client.setQueryData(["status", "staging", "support-copy"], {
+    release: "support-copy",
+    namespace: "staging",
+    exists: true,
+    revision: 1,
+    helmStatus: "deployed",
+    ready: 1,
+    total: 1,
+    pods: [{ name: "support-copy-0", phase: "Running", ready: true, restarts: 0, ageSeconds: 300 }],
+  });
+  await mount("?state=stalled");
+  expect(table.data.map((row) => row.release)).toEqual(["support"]);
+  const stateCol = table.columns.find(({ key }) => key === "state")!;
+  const cellHost = document.createElement("div");
+  const cellRoot = createRoot(cellHost);
+  await act(() => cellRoot.render(stateCol.render!(table.data[0], 0)));
+  expect(cellHost.textContent).toMatch(/未就绪 0\/1|Not ready 0\/1/);
+  expect(cellHost.innerHTML).toContain("bg-destructive");
+  await act(() => cellRoot.unmount());
+});

@@ -49,6 +49,22 @@ export function releaseState(s: ReleaseStatus): State {
   return { key: "serving", tone: "success" };
 }
 
+// Combine a list row with its live ReleaseStatus so the instance list matches
+// InferenceDetail (e.g. a helm-deployed release whose pods are unready/stalled
+// never renders as a green "applied" status).
+export function instanceRowState(
+  d: Pick<Deployment, "status" | "phase">,
+  live?: ReleaseStatus,
+): State {
+  if (isUninstalling(d)) return { key: "uninstalling", tone: "warning" };
+  if (live) return releaseState(live);
+  const fallback = rowState(d);
+  if (fallback.key === "applied") {
+    return { key: "applied", tone: "muted" };
+  }
+  return fallback;
+}
+
 // A cold load takes 20-40 minutes; a pod still not ready after an hour is stuck.
 export const STALL_SECONDS = 3600;
 
