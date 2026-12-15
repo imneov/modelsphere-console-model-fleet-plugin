@@ -288,7 +288,7 @@ func TestFleetAppendBlocksShutdownStartupAndStoppedAtAllEntries(t *testing.T) {
 				op := fleetShutdownOperation{
 					fleetShutdownView: fleetShutdownView{FleetUID: string(fleet.GetUID()), Phase: shutdownScaling, Members: []fleetShutdownMemberView{{fleetMemberInput: fleetMemberInput{Name: "h800"}}}},
 					TargetID:          "default", Namespace: fleetTestNamespace, FleetName: fleet.GetName(),
-					MemberStates:      []fleetShutdownMemberState{{}},
+					MemberStates: []fleetShutdownMemberState{{}},
 				}
 				if _, err := srv.fleetShutdown.create(t.Context(), "default", string(fleet.GetUID()), op); err != nil {
 					t.Fatal(err)
@@ -302,8 +302,8 @@ func TestFleetAppendBlocksShutdownStartupAndStoppedAtAllEntries(t *testing.T) {
 				fleet.SetGeneration(3)
 				srv.fleetShutdown = newFleetShutdownStore(srv.kube, "console-test", "console")
 				op := fleetShutdownOperation{
-					fleetShutdownView:  fleetShutdownView{FleetUID: string(fleet.GetUID()), Phase: shutdownCompleted, Members: []fleetShutdownMemberView{{fleetMemberInput: fleetMemberInput{Name: "h800"}}}},
-					TargetID:           "default", Namespace: fleetTestNamespace, FleetName: fleet.GetName(),
+					fleetShutdownView: fleetShutdownView{FleetUID: string(fleet.GetUID()), Phase: shutdownCompleted, Members: []fleetShutdownMemberView{{fleetMemberInput: fleetMemberInput{Name: "h800"}}}},
+					TargetID:          "default", Namespace: fleetTestNamespace, FleetName: fleet.GetName(),
 					WithdrawGeneration: 3,
 					MemberStates:       []fleetShutdownMemberState{{}},
 				}
@@ -319,8 +319,8 @@ func TestFleetAppendBlocksShutdownStartupAndStoppedAtAllEntries(t *testing.T) {
 				fleet.SetGeneration(4)
 				srv.fleetShutdown = newFleetShutdownStore(srv.kube, "console-test", "console")
 				op := fleetShutdownOperation{
-					fleetShutdownView:  fleetShutdownView{FleetUID: string(fleet.GetUID()), Phase: shutdownCompleted, Members: []fleetShutdownMemberView{{fleetMemberInput: fleetMemberInput{Name: "h800"}}}},
-					TargetID:           "default", Namespace: fleetTestNamespace, FleetName: fleet.GetName(),
+					fleetShutdownView: fleetShutdownView{FleetUID: string(fleet.GetUID()), Phase: shutdownCompleted, Members: []fleetShutdownMemberView{{fleetMemberInput: fleetMemberInput{Name: "h800"}}}},
+					TargetID:          "default", Namespace: fleetTestNamespace, FleetName: fleet.GetName(),
 					WithdrawGeneration: 3,
 					MemberStates:       []fleetShutdownMemberState{{}},
 					Startup: &fleetStartupOperation{
@@ -386,8 +386,8 @@ func TestFleetAppendBlocksShutdownStartupAndStoppedAtAllEntries(t *testing.T) {
 		}
 		srv.fleetShutdown = newFleetShutdownStore(srv.kube, "console-test", "console")
 		op := fleetShutdownOperation{
-			fleetShutdownView:  fleetShutdownView{FleetUID: string(fleet.GetUID()), Phase: shutdownCompleted, Members: []fleetShutdownMemberView{{fleetMemberInput: fleetMemberInput{Name: "h800"}}}},
-			TargetID:           "default", Namespace: fleetTestNamespace, FleetName: fleet.GetName(),
+			fleetShutdownView: fleetShutdownView{FleetUID: string(fleet.GetUID()), Phase: shutdownCompleted, Members: []fleetShutdownMemberView{{fleetMemberInput: fleetMemberInput{Name: "h800"}}}},
+			TargetID:          "default", Namespace: fleetTestNamespace, FleetName: fleet.GetName(),
 			WithdrawGeneration: 3,
 			MemberStates:       []fleetShutdownMemberState{{}},
 			Startup: &fleetStartupOperation{
