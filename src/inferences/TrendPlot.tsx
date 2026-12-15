@@ -1,10 +1,9 @@
 import { Area, CartesianGrid, ComposedChart, Legend, Line, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
 import { useShellLocale as useLocale } from "@modelsphere/plugin-sdk";
-import type { DeploymentBucket } from "@inferences/dashboard-lib";
+import type { DeploymentBucket, RequestMetricBucket } from "@inferences/dashboard-lib";
 import { useT } from "@inferences/i18n";
 
-export function TrendPlot({ buckets }: { buckets: DeploymentBucket[] }) {
-  const t = useT();
+function useTimeFormatters() {
   const { locale } = useLocale();
   const hour = new Intl.DateTimeFormat(locale, { hour: "2-digit", minute: "2-digit", hour12: false });
   const full = new Intl.DateTimeFormat(locale, {
@@ -14,9 +13,15 @@ export function TrendPlot({ buckets }: { buckets: DeploymentBucket[] }) {
     minute: "2-digit",
     hour12: false,
   });
+  return { hour, full };
+}
+
+export function TrendPlot({ buckets }: { buckets: DeploymentBucket[] }) {
+  const t = useT();
+  const { hour, full } = useTimeFormatters();
   const data = buckets.map((bucket) => ({ ...bucket, stamp: Date.parse(bucket.at) }));
   return (
-    <ResponsiveContainer width="100%" height="100%" minWidth={0}>
+    <ResponsiveContainer width="100%" height={200} minWidth={0}>
       <ComposedChart data={data} margin={{ top: 12, right: 12, bottom: 8, left: -20 }} accessibilityLayer>
         <CartesianGrid vertical={false} stroke="var(--border)" strokeDasharray="3 4" />
         <XAxis
@@ -42,7 +47,11 @@ export function TrendPlot({ buckets }: { buckets: DeploymentBucket[] }) {
           labelFormatter={(label) => full.format(new Date(Number(label)))}
           contentStyle={{ background: "var(--card)", border: "1px solid var(--border)", borderRadius: 6, fontSize: 12 }}
         />
-        <Legend iconType="plainline" itemSorter={(item) => item.dataKey === "started" ? 0 : item.dataKey === "updated" ? 1 : 2} wrapperStyle={{ fontSize: 12, paddingTop: 12 }} />
+        <Legend
+          iconType="plainline"
+          itemSorter={(item) => (item.dataKey === "started" ? 0 : item.dataKey === "updated" ? 1 : 2)}
+          wrapperStyle={{ fontSize: 12, paddingTop: 12 }}
+        />
         <Area
           type="linear"
           dataKey="started"
@@ -69,6 +78,79 @@ export function TrendPlot({ buckets }: { buckets: DeploymentBucket[] }) {
           dataKey="failed"
           name={t("dashboard.trend.failed")}
           unit={t("dashboard.trend.unit")}
+          stroke="var(--destructive)"
+          strokeWidth={1.5}
+          strokeDasharray="4 4"
+          dot={false}
+          isAnimationActive={false}
+        />
+      </ComposedChart>
+    </ResponsiveContainer>
+  );
+}
+
+export function RequestTrendPlot({ buckets }: { buckets: RequestMetricBucket[] }) {
+  const t = useT();
+  const { hour, full } = useTimeFormatters();
+  const data = buckets.map((bucket) => ({ ...bucket, stamp: Date.parse(bucket.at) }));
+  return (
+    <ResponsiveContainer width="100%" height={200} minWidth={0}>
+      <ComposedChart data={data} margin={{ top: 12, right: 12, bottom: 8, left: -20 }} accessibilityLayer>
+        <CartesianGrid vertical={false} stroke="var(--border)" strokeDasharray="3 4" />
+        <XAxis
+          dataKey="stamp"
+          type="number"
+          scale="time"
+          domain={["dataMin", "dataMax"]}
+          tickFormatter={(value) => hour.format(new Date(value))}
+          minTickGap={70}
+          tick={{ fill: "var(--muted-foreground)", fontSize: 11 }}
+          tickLine={false}
+          axisLine={false}
+        />
+        <YAxis
+          allowDecimals={false}
+          domain={[0, (max: number) => Math.max(4, max)]}
+          tick={{ fill: "var(--muted-foreground)", fontSize: 11 }}
+          tickLine={false}
+          axisLine={false}
+          width={46}
+        />
+        <Tooltip
+          labelFormatter={(label) => full.format(new Date(Number(label)))}
+          contentStyle={{ background: "var(--card)", border: "1px solid var(--border)", borderRadius: 6, fontSize: 12 }}
+        />
+        <Legend
+          iconType="plainline"
+          itemSorter={(item) => (item.dataKey === "total" ? 0 : item.dataKey === "succeeded" ? 1 : 2)}
+          wrapperStyle={{ fontSize: 12, paddingTop: 12 }}
+        />
+        <Area
+          type="monotone"
+          dataKey="total"
+          name={t("dashboard.requests.total")}
+          unit={t("dashboard.requests.unit")}
+          stroke="var(--info)"
+          strokeWidth={2}
+          fill="var(--info)"
+          fillOpacity={0.12}
+          isAnimationActive={false}
+        />
+        <Line
+          type="monotone"
+          dataKey="succeeded"
+          name={t("dashboard.requests.succeeded")}
+          unit={t("dashboard.requests.unit")}
+          stroke="var(--success)"
+          strokeWidth={2}
+          dot={false}
+          isAnimationActive={false}
+        />
+        <Line
+          type="monotone"
+          dataKey="failed"
+          name={t("dashboard.requests.failed")}
+          unit={t("dashboard.requests.unit")}
           stroke="var(--destructive)"
           strokeWidth={1.5}
           strokeDasharray="4 4"

@@ -1,6 +1,20 @@
 import { describe, expect, it } from "vitest";
 import type { CatalogResponse, Deployment, ReleaseStatus, Run } from "@swiss/lib/api";
-import { currentState, healthBucket, HISTORY_LIMIT, recordedTimeline, supportedTotals, timelineTotals } from "./dashboard-lib";
+import type { Fleet } from "../api";
+import {
+  currentState,
+  fleetHealth,
+  fleetRank,
+  formatBytes,
+  healthBucket,
+  HISTORY_LIMIT,
+  isEphemeralCanaryRelease,
+  isModelStoreAgentReady,
+  recordedTimeline,
+  summarizeModelFiles,
+  supportedTotals,
+  timelineTotals,
+} from "./dashboard-lib";
 
 const from = "2026-10-10T12:15:00.000Z";
 const to = "2026-10-11T12:15:00.000Z";
@@ -149,4 +163,125 @@ describe("recorded deployment timeline", () => {
     expect(() => recordedTimeline([run(1, "bad-time")], from, to, true)).toThrow("timestamp"));
   it("rejects invalid or inverted time windows", () =>
     expect(() => recordedTimeline([], to, from, true)).toThrow("range"));
+});
+
+describe("fleet health and ranking", () => {
+  const makeFleet = (name: string, conditions: NonNullable<Fleet["status"]>["conditions"], readyReplicas = 0, maxConcurrency = 0): Fleet => ({
+    metadata: { name, namespace: "llm-route", uid: `uid-${name}`, generation: 1, creationTimestamp: from },
+    spec: {
+      modelName: name,
+      members: [{ name: "m1", hardware: { vendor: "nvidia", model: "NVIDIA-H800" }, backend: { modelRouteRef: "r1" } }],
+    },
+    status: {
+      observedGeneration: 1,
+      conditions,
+      totalCapacity: { readyReplicas, maxConcurrency },
+    },
+  });
+
+  it("classifies ready, notReady, and stopped fleets and sums capacity", () => {
+    const ready = makeFleet("a-ready", [
+      { type: "GatewaySynced", status: "True" },
+      { type: "Ready", status: "True" },
+    ], 2, 128);
+    const pending = makeFleet("b-pending", [
+      { type: "GatewaySynced", status: "True" },
+      { type: "Ready", status: "False", message: "no member has a ready backend" },
+    ], 0, 0);
+    const stopped = makeFleet("c-stopped", [
+      { type: "GatewaySynced", status: "True", reason: "AllMembersDisabled" },
+    ], 0, 0);
+
+    expect(fleetHealth([ready, pending, stopped])).toEqual({
+      total: 3,
+      ready: 1,
+      notReady: 1,
+      stopped: 1,
+      readyReplicas: 2,
+      maxConcurrency: 128,
+    });
+    expect(fleetRank(pending)).toBeLessThan(fleetRank(ready));
+    expect(fleetRank(ready)).toBeLessThan(fleetRank(stopped));
+  });
+});
+
+describe("model files overview summary", () => {
+  it("detects offline agents, groups ready models across nodes, and puts active downloads first", () => {
+    const summary = summarizeModelFiles({
+      config: { modelDirs: ["/mnt/disk0/models"], labelPrefix: "model.modelsphere.dev" },
+      nodes: [
+        { name: "h800-36", ready: true, gpuProduct: "NVIDIA-H800", gpuCount: "8", readyCount: 0 },
+        {
+          name: "gpu-16",
+          ready: true,
+          readyCount: 2,
+          disks: [{ path: "/mnt/disk0/models", totalBytes: 2 * 1024 ** 4, availableBytes: 1.5 * 1024 ** 4 }],
+        },
+        {
+          name: "gpu-17",
+          ready: true,
+          agentReady: true,
+          gpuProduct: "NVIDIA-H800",
+          gpuCount: "8",
+          readyCount: 1,
+          disks: [{ path: "/mnt/disk0/models", totalBytes: 2 * 1024 ** 4, availableBytes: 1.5 * 1024 ** 4 }],
+        },
+      ],
+      items: [
+        {
+          id: "gpu-16/qwen3",
+          key: "qwen3",
+          name: "Qwen/Qwen3-8B",
+          node: "gpu-16",
+          state: "ready",
+          relPath: "Qwen/Qwen3-8B",
+          fullPath: "/mnt/disk0/models/Qwen/Qwen3-8B",
+          sizeBytes: 16 * 1024 ** 3,
+          matchedRecipe: { catalog: "upstreamv2", model: "qwen3-8b", variantCount: 3 },
+        },
+        {
+          id: "gpu-17/qwen3",
+          key: "qwen3",
+          name: "Qwen/Qwen3-8B",
+          node: "gpu-17",
+          state: "ready",
+          relPath: "Qwen/Qwen3-8B",
+          fullPath: "/mnt/disk0/models/Qwen/Qwen3-8B",
+          sizeBytes: 16 * 1024 ** 3,
+          matchedRecipe: { catalog: "upstreamv2", model: "qwen3-8b", variantCount: 3 },
+        },
+        {
+          id: "gpu-17/dl",
+          key: "dl",
+          name: "Qwen/Qwen3-32B",
+          node: "gpu-17",
+          state: "downloading",
+          relPath: "Qwen3-32B",
+          fullPath: "/mnt/disk0/models/Qwen3-32B",
+          downloadedBytes: 500,
+          expectedBytes: 1000,
+        },
+      ],
+    });
+
+    expect(isModelStoreAgentReady({ name: "h800-36", ready: true, readyCount: 0 })).toBe(false);
+    expect(isModelStoreAgentReady({ name: "x", ready: true, agentReady: false, disks: [{ path: "/", totalBytes: 1, availableBytes: 1 }], readyCount: 0 })).toBe(false);
+    expect(summary.agentReadyCount).toBe(2);
+    expect(summary.offlineNodes.map((n) => n.name)).toEqual(["h800-36"]);
+    expect(summary.readyEntries).toBe(2);
+    expect(summary.uniqueModels).toBe(1);
+    expect(summary.downloading).toBe(1);
+    expect(summary.entries[0].state).toBe("downloading");
+    expect(summary.entries[0].progressPct).toBe(50);
+    expect(summary.entries[1].nodes).toEqual(["gpu-16", "gpu-17"]);
+    expect(summary.entries[1].gpuNodes).toEqual(["gpu-17"]);
+    expect(summary.entries[1].deploySample?.node).toBe("gpu-17");
+    expect(formatBytes(1536 * 1024 ** 3)).toBe("1.50 TiB");
+  });
+
+  it("identifies ephemeral canary e2e releases without touching normal releases", () => {
+    expect(isEphemeralCanaryRelease("ce2e-82639c9f-provisioned-p", "canary")).toBe(true);
+    expect(isEphemeralCanaryRelease("qwen3-6-35b-a3b-01", "qwen3-6-35b-a3b")).toBe(false);
+    expect(isEphemeralCanaryRelease("prod-canary", "canary")).toBe(false);
+  });
 });

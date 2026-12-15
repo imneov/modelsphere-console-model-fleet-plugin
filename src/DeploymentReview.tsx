@@ -1,7 +1,7 @@
 import { TuningBadge } from "./TuningBadge";
 import { useId, type ReactNode } from "react";
 import { Badge, Button, FieldInput, FloatingField, SectionCard } from "@modelsphere/ui";
-import { Box, Check, ExternalLink, Pencil, Settings2 } from "lucide-react";
+import { Box, ExternalLink, Pencil, Settings2 } from "lucide-react";
 import { recipeInfo, type Preview, type GpuGroup, type GroupSelection, type Recipe, type WizardModel, type WizardSiteData, type resourceRange } from "./creation";
 
 export type SelectionRow = { selection: GroupSelection; group: GpuGroup; recipe: Recipe; range: ReturnType<typeof resourceRange> };
@@ -36,14 +36,12 @@ export function ReviewRecipeBadges({ model, recipe }: { model?: WizardModel; rec
   </>;
 }
 
-export function DeploymentReview({ model, site, rows, fields, onFieldChange, showMoreConfig, onMoreConfigChange, defaultPaths, preview, previewReady, previewLoading, previewError, serviceNameError, onEditModel, appendName, appendHardware, newServiceName, onChooseName, children }: {
+export function DeploymentReview({ model, site, rows, fields, onFieldChange, defaultPaths, preview, previewReady, previewLoading, previewError, serviceNameError, onEditModel, onEditParameters, appendName, appendHardware, newServiceName, onChooseName, children }: {
   model?: WizardModel;
   site: WizardSiteData;
   rows: SelectionRow[];
   fields: ReviewFields;
   onFieldChange: (field: keyof ReviewFields, value: string) => void;
-  showMoreConfig: boolean;
-  onMoreConfigChange: (open: boolean) => void;
   defaultPaths: string[];
   preview?: Preview;
   previewReady: boolean;
@@ -51,6 +49,7 @@ export function DeploymentReview({ model, site, rows, fields, onFieldChange, sho
   previewError: string;
   serviceNameError?: string;
   onEditModel: () => void;
+  onEditParameters?: () => void;
   appendName?: string;
   appendHardware?: string;
   newServiceName?: string;
@@ -61,13 +60,14 @@ export function DeploymentReview({ model, site, rows, fields, onFieldChange, sho
   const minCards = preview ? preview.members.reduce((total, member) => total + (member.selection?.minCards ?? 0), 0) : rows.reduce((total, { selection }) => total + selection.minCards, 0);
   const maxCards = preview ? preview.members.reduce((total, member) => total + (member.selection?.maxCards ?? 0), 0) : rows.reduce((total, { selection }) => total + selection.maxCards, 0);
   const cardSummary = minCards === maxCards ? `${minCards} 卡` : `${minCards}–${maxCards} 卡`;
-  const effectiveWeightPath = fields.localPath.trim() || (defaultPaths.length === 1 ? defaultPaths[0] : "站点默认权重目录");
+  const effectiveWeightPath = fields.localPath.trim()
+    || (defaultPaths.length === 1 ? defaultPaths[0] : defaultPaths.length > 1 ? defaultPaths.join("、") : "站点默认权重目录");
   const summaryRows = [
     { key: "service", label: "服务名称", value: `${fields.modelName.trim() || "—"}${preview?.mode === "append" ? "（合入已有）" : "（新建）"}` },
     { key: "cluster", label: "目标集群", value: site.clusterName },
     { key: "catalog", label: "模型目录", value: model?.catalog ?? "—" },
     { key: "members", label: preview?.mode === "append" ? "新增推理服务" : "推理服务数量", value: preview?.mode === "append" ? `新增 ${preview?.members.length ?? rows.length} 个 · ${cardSummary}（现有 ${preview.appendTarget?.memberCount} 个）` : `${preview?.members.length ?? rows.length} 个 · ${cardSummary}` },
-    { key: "weights", label: "权重目录", value: effectiveWeightPath },
+    { key: "weights", label: "模型权重目录", value: effectiveWeightPath },
   ];
 
   return <div className="fleet-deployment-review fleet-wizard-grid">
@@ -76,15 +76,18 @@ export function DeploymentReview({ model, site, rows, fields, onFieldChange, sho
         title="服务设置"
         icon={<Settings2 aria-hidden className="fleet:size-4" />}
         actions={
-          <Button type="button" variant="ghost" size="sm" aria-label={showMoreConfig ? "完成编辑更多配置" : "编辑更多配置"} aria-expanded={showMoreConfig} aria-controls={`${id}-config`} onClick={() => onMoreConfigChange(!showMoreConfig)}>
-            {showMoreConfig ? <><Check aria-hidden className="fleet:size-3.5" />完成编辑</> : <><Pencil aria-hidden className="fleet:size-3.5" />权重目录</>}
-          </Button>
+          onEditParameters ? (
+            <Button type="button" variant="ghost" size="sm" onClick={onEditParameters}>
+              <Pencil aria-hidden className="fleet:size-3.5" />
+              返回第 2 步修改参数
+            </Button>
+          ) : undefined
         }
         className="fleet-review-settings"
       >
         <div className="fleet-review-settings-body fleet:space-y-4">
           <div className={serviceNameError ? "fleet-review-service-name fleet:pb-4" : "fleet-review-service-name"}>
-            <FloatingField label="服务名称" error={serviceNameError} required hint="直接用作资源名称和命名空间；以小写字母开头，仅含小写字母、数字或连字符，以字母或数字结尾，最多 50 个字符。">
+            <FloatingField label="服务名称" error={serviceNameError} required hint="即 API 调用中的 model 参数，并用作资源名称和命名空间；以小写字母开头，仅含小写字母、数字或连字符，以字母或数字结尾，最多 50 个字符。">
               <FieldInput aria-label="服务名称" value={fields.modelName} onChange={(event) => onFieldChange("modelName", event.target.value)} />
             </FloatingField>
             {preview && <div role="status" className="fleet-review-mode">
@@ -96,15 +99,9 @@ export function DeploymentReview({ model, site, rows, fields, onFieldChange, sho
 
           </div>
           <div id={`${id}-config`} className="fleet-review-config fleet:border-t fleet:border-border fleet:pt-3">
-            {showMoreConfig ? (
-              <FloatingField label="模型权重目录" className="fleet:h-12" value={fields.localPath || defaultPaths[0]} hint="留空使用站点默认目录；生成预览后可查看各成员实际使用的路径。">
-                <FieldInput autoFocus value={fields.localPath} placeholder={defaultPaths.length === 1 ? defaultPaths[0] : "使用站点默认目录"} onChange={(event) => onFieldChange("localPath", event.target.value)} />
-              </FloatingField>
-            ) : (
-              <ReviewProperties compact items={[
-                { label: "模型权重目录", value: effectiveWeightPath, wide: true },
-              ]} />
-            )}
+            <ReviewProperties compact items={[
+              { label: "模型权重目录", value: effectiveWeightPath, wide: true },
+            ]} />
           </div>
         </div>
       </SectionCard>

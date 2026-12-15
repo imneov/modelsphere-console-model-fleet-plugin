@@ -1254,13 +1254,19 @@ export function WizardOperationsStep({
           expanded={form.modelRoute}
           expandedContent={
             <div className="pb-3">
-              <FieldInput
-                disabled={bindingLocked}
-                aria-label={f("route")}
-                value={form.route}
-                placeholder={form.serviceId || defaultId}
-                onChange={(e) => onChange({ route: e.target.value })}
-              />
+              {bindingLocked && !form.route && (!defaultId || defaultId === "draft-member") ? (
+                <p className="text-xs text-muted-foreground">
+                  将在第 3 步根据服务名称自动生成成员发布路由。
+                </p>
+              ) : (
+                <FieldInput
+                  disabled={bindingLocked}
+                  aria-label={f("route")}
+                  value={form.route}
+                  placeholder={(form.serviceId && form.serviceId !== "draft-member" ? form.serviceId : defaultId) || "将在第 3 步自动生成"}
+                  onChange={(e) => onChange({ route: e.target.value })}
+                />
+              )}
             </div>
           }
         >

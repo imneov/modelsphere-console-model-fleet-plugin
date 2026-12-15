@@ -68,3 +68,9 @@ data:
         {{- end }}
       {{- end }}
     {{- end }}
+    {{- with .Values.prometheus }}
+    {{- if .url }}
+    prometheus:
+      url: {{ .url | quote }}
+    {{- end }}
+    {{- end }}

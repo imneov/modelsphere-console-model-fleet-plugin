@@ -39,6 +39,9 @@
   .fleet\:m-4 {
     margin: calc(var(--spacing, 0.25rem) * 4);
   }
+  .fleet\:mx-1 {
+    margin-inline: var(--spacing, 0.25rem);
+  }
   .fleet\:mx-auto {
     margin-inline: auto;
   }
@@ -122,6 +125,10 @@
     width: calc(var(--spacing, 0.25rem) * 9);
     height: calc(var(--spacing, 0.25rem) * 9);
   }
+  .fleet\:size-10 {
+    width: calc(var(--spacing, 0.25rem) * 10);
+    height: calc(var(--spacing, 0.25rem) * 10);
+  }
   .fleet\:size-12 {
     width: calc(var(--spacing, 0.25rem) * 12);
     height: calc(var(--spacing, 0.25rem) * 12);
@@ -132,14 +139,14 @@
   .fleet\:h-5 {
     height: calc(var(--spacing, 0.25rem) * 5);
   }
+  .fleet\:h-6 {
+    height: calc(var(--spacing, 0.25rem) * 6);
+  }
   .fleet\:h-7 {
     height: calc(var(--spacing, 0.25rem) * 7);
   }
   .fleet\:h-9 {
     height: calc(var(--spacing, 0.25rem) * 9);
-  }
-  .fleet\:h-12 {
-    height: calc(var(--spacing, 0.25rem) * 12);
   }
   .fleet\:h-auto {
     height: auto;
@@ -158,6 +165,9 @@
   }
   .fleet\:min-h-24 {
     min-height: calc(var(--spacing, 0.25rem) * 24);
+  }
+  .fleet\:min-h-\[96px\] {
+    min-height: 96px;
   }
   .fleet\:w-24 {
     width: calc(var(--spacing, 0.25rem) * 24);
@@ -186,6 +196,9 @@
   .fleet\:max-w-full {
     max-width: 100%;
   }
+  .fleet\:max-w-md {
+    max-width: var(--container-md, 28rem);
+  }
   .fleet\:max-w-xs {
     max-width: var(--container-xs, 20rem);
   }
@@ -211,6 +224,9 @@
   .fleet\:animate-spin {
     animation: var(--animate-spin, spin 1s linear infinite);
   }
+  .fleet\:cursor-default {
+    cursor: default;
+  }
   .fleet\:cursor-pointer {
     cursor: pointer;
   }
@@ -222,6 +238,9 @@
   }
   .fleet\:grid-cols-1 {
     grid-template-columns: repeat(1, minmax(0, 1fr));
+  }
+  .fleet\:grid-cols-2 {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
   }
   .fleet\:grid-cols-3 {
     grid-template-columns: repeat(3, minmax(0, 1fr));
@@ -310,6 +329,12 @@
     margin-block-start: calc(calc(var(--spacing, 0.25rem) * 5) * var(--tw-space-y-reverse));
     margin-block-end: calc(calc(var(--spacing, 0.25rem) * 5) * calc(1 - var(--tw-space-y-reverse)));
   }
+  .fleet\:gap-x-2 {
+    column-gap: calc(var(--spacing, 0.25rem) * 2);
+  }
+  .fleet\:gap-x-3 {
+    column-gap: calc(var(--spacing, 0.25rem) * 3);
+  }
   .fleet\:gap-x-4 {
     column-gap: calc(var(--spacing, 0.25rem) * 4);
   }
@@ -318,6 +343,12 @@
   }
   .fleet\:gap-x-8 {
     column-gap: calc(var(--spacing, 0.25rem) * 8);
+  }
+  .fleet\:gap-y-0\.5 {
+    row-gap: calc(var(--spacing, 0.25rem) * 0.5);
+  }
+  .fleet\:gap-y-1 {
+    row-gap: var(--spacing, 0.25rem);
   }
   .fleet\:gap-y-2 {
     row-gap: calc(var(--spacing, 0.25rem) * 2);
@@ -335,6 +366,12 @@
   :where(.fleet\:divide-border > :not(:last-child)) {
     border-color: var(--border);
   }
+  :where(.fleet\:divide-border\/60 > :not(:last-child)) {
+    border-color: var(--border);
+    @supports (color: color-mix(in lab, red, red)) {
+      border-color: color-mix(in oklab, var(--border) 60%, transparent);
+    }
+  }
   .fleet\:truncate {
     overflow: hidden;
     text-overflow: ellipsis;
@@ -348,6 +385,9 @@
   }
   .fleet\:overflow-y-auto {
     overflow-y: auto;
+  }
+  .fleet\:rounded {
+    border-radius: calc(var(--radius) - 2px);
   }
   .fleet\:rounded-full {
     border-radius: 9999px;
@@ -376,6 +416,25 @@
   .fleet\:border-border {
     border-color: var(--border);
   }
+  .fleet\:border-border\/60 {
+    border-color: var(--border);
+  }
+  @supports (color: color-mix(in lab, red, red)) {
+    .fleet\:border-border\/60 {
+      border-color: color-mix(in oklab, var(--border) 60%, transparent);
+    }
+  }
+  .fleet\:border-primary {
+    border-color: var(--primary);
+  }
+  .fleet\:border-warning\/40 {
+    border-color: var(--warning);
+  }
+  @supports (color: color-mix(in lab, red, red)) {
+    .fleet\:border-warning\/40 {
+      border-color: color-mix(in oklab, var(--warning) 40%, transparent);
+    }
+  }
   .fleet\:bg-background {
     background-color: var(--background);
   }
@@ -384,6 +443,22 @@
   }
   .fleet\:bg-muted {
     background-color: var(--muted);
+  }
+  .fleet\:bg-muted\/20 {
+    background-color: var(--muted);
+  }
+  @supports (color: color-mix(in lab, red, red)) {
+    .fleet\:bg-muted\/20 {
+      background-color: color-mix(in oklab, var(--muted) 20%, transparent);
+    }
+  }
+  .fleet\:bg-muted\/25 {
+    background-color: var(--muted);
+  }
+  @supports (color: color-mix(in lab, red, red)) {
+    .fleet\:bg-muted\/25 {
+      background-color: color-mix(in oklab, var(--muted) 25%, transparent);
+    }
   }
   .fleet\:bg-muted\/30 {
     background-color: var(--muted);
@@ -423,11 +498,25 @@
   .fleet\:bg-transparent {
     background-color: transparent;
   }
+  .fleet\:bg-warning\/10 {
+    background-color: var(--warning);
+  }
+  @supports (color: color-mix(in lab, red, red)) {
+    .fleet\:bg-warning\/10 {
+      background-color: color-mix(in oklab, var(--warning) 10%, transparent);
+    }
+  }
   .fleet\:p-0\.5 {
     padding: calc(var(--spacing, 0.25rem) * 0.5);
   }
+  .fleet\:p-2 {
+    padding: calc(var(--spacing, 0.25rem) * 2);
+  }
   .fleet\:p-3 {
     padding: calc(var(--spacing, 0.25rem) * 3);
+  }
+  .fleet\:p-3\.5 {
+    padding: calc(var(--spacing, 0.25rem) * 3.5);
   }
   .fleet\:p-4 {
     padding: calc(var(--spacing, 0.25rem) * 4);
@@ -468,11 +557,17 @@
   .fleet\:py-2 {
     padding-block: calc(var(--spacing, 0.25rem) * 2);
   }
+  .fleet\:py-2\.5 {
+    padding-block: calc(var(--spacing, 0.25rem) * 2.5);
+  }
   .fleet\:py-3 {
     padding-block: calc(var(--spacing, 0.25rem) * 3);
   }
   .fleet\:py-16 {
     padding-block: calc(var(--spacing, 0.25rem) * 16);
+  }
+  .fleet\:py-20 {
+    padding-block: calc(var(--spacing, 0.25rem) * 20);
   }
   .fleet\:pt-0\.5 {
     padding-top: calc(var(--spacing, 0.25rem) * 0.5);
@@ -491,6 +586,9 @@
   }
   .fleet\:pb-2 {
     padding-bottom: calc(var(--spacing, 0.25rem) * 2);
+  }
+  .fleet\:pb-3 {
+    padding-bottom: calc(var(--spacing, 0.25rem) * 3);
   }
   .fleet\:pb-4 {
     padding-bottom: calc(var(--spacing, 0.25rem) * 4);
@@ -598,6 +696,14 @@
   .fleet\:text-muted-foreground {
     color: var(--muted-foreground);
   }
+  .fleet\:text-muted-foreground\/60 {
+    color: var(--muted-foreground);
+  }
+  @supports (color: color-mix(in lab, red, red)) {
+    .fleet\:text-muted-foreground\/60 {
+      color: color-mix(in oklab, var(--muted-foreground) 60%, transparent);
+    }
+  }
   .fleet\:text-primary {
     color: var(--primary);
   }
@@ -646,6 +752,14 @@
     @supports (color: color-mix(in lab, red, red)) {
       .fleet\:hover\:border-primary\/45:hover {
         border-color: color-mix(in oklab, var(--primary) 45%, transparent);
+      }
+    }
+    .fleet\:hover\:border-primary\/50:hover {
+      border-color: var(--primary);
+    }
+    @supports (color: color-mix(in lab, red, red)) {
+      .fleet\:hover\:border-primary\/50:hover {
+        border-color: color-mix(in oklab, var(--primary) 50%, transparent);
       }
     }
     .fleet\:hover\:text-foreground:hover {
@@ -706,6 +820,9 @@
     .fleet\:sm\:grid-cols-2 {
       grid-template-columns: repeat(2, minmax(0, 1fr));
     }
+    .fleet\:sm\:grid-cols-3 {
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+    }
   }
   @media (width >= 48rem) {
     .fleet\:md\:p-6 {
@@ -721,6 +838,11 @@
     }
     .fleet\:lg\:grid-cols-\[minmax\(0\,1fr\)_22rem\] {
       grid-template-columns: minmax(0,1fr) 22rem;
+    }
+  }
+  @media (width >= 80rem) {
+    .fleet\:xl\:grid-cols-6 {
+      grid-template-columns: repeat(6, minmax(0, 1fr));
     }
   }
   .fleet\:\[\&_\[data-slot\=panel-tabs-sticky\]\]\:bg-card [data-slot=panel-tabs-sticky] {

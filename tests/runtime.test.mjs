@@ -30,6 +30,7 @@ export const Navigate = () => null;
 const Page = () => null; export {Page as Link, Page as useNavigate, Page as useParams, Page as useSearchParams};` };
       if (args.path === "sdk") return { contents: sdk };
       if (args.path === "./api") return { contents: "export const createConsoleApi = () => ({});" };
+      if (args.path === "./modelAccess") return { contents: "export const createConsoleModelAccess = () => ({});" };
       if (args.path === "./FleetStatus") return { contents: "export const FleetStatusLocale = {Provider: () => null};" };
       if (args.path === "./playgroundProvider") return { contents: "export const playgroundProvider = {id: 'inferences'};" };
       return { contents: `const Page = () => null; export { Page as default, Page as FleetBrowser, Page as FleetShowcase, Page as MemberServiceDetail, Page as QuickCreate, Page as MemberConfigEditor, Page as InferencesOverview, Page as SwissScope, Page as Link, Page as useLocation, Page as useNavigate, Page as useParams, Page as useSearchParams, Page as Alert, Page as AlertDescription, Page as LoadingBlock, Page as Activity, Page as Bot, Page as Cpu, Page as Library, Page as Server, Page as SlidersHorizontal };` };
@@ -113,7 +114,7 @@ test("menus split read-only model showcase and deployments ops cleanly under inf
     ["inference-fleets", "/inference-fleets/models", "inferences", 0, "layers"],
     ["catalog", "/inferences/catalog", "inferences", 1, "library"],
     ["deployments", "/inference-fleets/deployments", "inferences", 2, "rocket"],
-    ["runs", "/inferences/runs", "inferences", 3, "activity"],
+    ["runs", "/inferences/runs", "inferences", 4, "activity"],
     ["nodes", "/inferences/nodes", "resources", 0, "server"],
     ["gpus", "/inferences/gpus", "resources", 1, "cpu"],
     ["site-profile", "/inferences/site-profile", "system", 3, "sliders-horizontal"],
@@ -127,7 +128,7 @@ test("menus split read-only model showcase and deployments ops cleanly under inf
 });
 
 test("catalog topbar, overview and Playground provider are registered once", () => {
-  assert.deepEqual(definition.topbarItems, [{ id: "catalog", label: "模型广场", i18nKey: "menu.catalogTopbar", to: "/inferences/catalog", icon: "library", permission: "swiss.view" }]);
+  assert.deepEqual(definition.topbarItems, [{ id: "catalog", label: "模型库", i18nKey: "menu.catalogTopbar", to: "/inferences/catalog", icon: "library", permission: "swiss.view" }]);
   assert.equal(definition.overviewWidgets.length, 1);
   assert.equal(definition.overviewWidgets[0].id, "inferences");
   assert.equal(definition.overviewWidgets[0].permission, "swiss.view");

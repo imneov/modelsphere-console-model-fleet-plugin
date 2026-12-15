@@ -59,6 +59,12 @@ function harness(seed = false, wrapBackend?: (base: Transport) => Transport) {
   const backend = wrapBackend ? wrapBackend(rawBackend) : rawBackend;
   const transport: Transport = async (path, init) => {
     calls.push({ path, method: init?.method, body: init?.body ? JSON.parse(String(init.body)) : undefined });
+    if (path.endsWith("/fleet-targets")) {
+      return Response.json({
+        defaultTarget: "default",
+        items: [{ id: "default", label: "当前集群", swissPrefix: "/api/deploy", canDeploy: true, canShutdown: true, canDelete: true }],
+      });
+    }
     const response = await backend(path, init);
     // The preview data omits node names; add stable identities for legacy node hints.
     if (path.endsWith("/nodes")) {
@@ -238,15 +244,36 @@ it("resolves catalog/model/recipe and retains legacy path, node and model-label 
   expect(values.nodeSelector).toMatchObject({ "kubernetes.io/hostname": "gpu-h800-0", "models.example/qwen-ready": "ready" });
 });
 
-it("shows a conflicting node hint and blocks review instead of discarding the hint", async () => {
+it("shows a conflicting node hint, disables next until resolved, and allows unbinding the pinned node", async () => {
   const test = harness();
-  await mount(test, { catalog: "models", model: "qwen3-8b", variant: "sglang-tp2-h800", node: "gpu-a100-4" });
+  await mount(test, { catalog: "models", model: "qwen3-8b", variant: "sglang-tp2-h800", node: "gpu-a100-4", localPath: "/weights/prefilled" });
+  await ready(() => expect(container.textContent).toContain("已关联本地模型预填"));
   await ready(() => expect(button("下一步：配置参数").disabled).toBe(false));
   await click("下一步：配置参数");
   await ready(() => expect(container.textContent).toContain("指定节点 gpu-a100-4 不满足 H800"));
-  await click("下一步：检查并创建");
-  expect(container.textContent).toContain("请完成各成员的参数配置");
+  expect(button("下一步：检查并创建").disabled).toBe(true);
   expect(test.calls.some(call => call.path.endsWith("/plans") || call.path.endsWith("/install"))).toBe(false);
+
+  // Unbinding the incompatible node immediately reloads the form and unblocks review while keeping localPath.
+  await click("解除节点绑定，改为自动调度");
+  await ready(() => expect(button("下一步：检查并创建").disabled).toBe(false));
+  await review();
+  const plan = test.calls.filter(call => call.path.endsWith("/plans")).at(-1)?.body;
+  expect(plan?.localPath).toBe("/weights/prefilled");
+  expect((plan?.overrides as { nodeSelector?: Record<string, unknown> } | undefined)?.nodeSelector?.["kubernetes.io/hostname"]).toBeUndefined();
+});
+
+it("clears stale node and localPath prefill when switching to another model in step one", async () => {
+  const test = harness();
+  await mount(test, { catalog: "models", model: "deepseek-v4-flash", node: "gpu-a100-4", localPath: "/weights/deepseek" });
+  await ready(() => expect(container.textContent).toContain("指定节点"));
+  const otherModel = [...container.querySelectorAll("button")].find(btn => btn.textContent?.includes("Qwen3-8B"))!;
+  await act(() => otherModel.click());
+  expect(container.textContent).not.toContain("gpu-a100-4");
+  expect(container.textContent).not.toContain("/weights/deepseek");
+  await configure();
+  await ready(() => expect(button("下一步：检查并创建").disabled).toBe(false));
+  expect(container.textContent).not.toContain("指定节点 gpu-a100-4");
 });
 
 it.each([
@@ -321,8 +348,7 @@ it("preserves invalid YAML across member switches and step remounts, restores la
   await click("配置 H800");
   await click("编辑 YAML");
   expect(field("自定义配置")?.value).toBe("model: [");
-  await click("下一步：检查并创建");
-  expect(button("下一步：检查并创建")).toBeDefined();
+  await ready(() => expect(button("下一步：检查并创建").disabled).toBe(true));
   expect(test.calls.some(call => call.path.endsWith("/plans"))).toBe(false);
   await input("自定义配置", "extraArgs:\n  - --only-h800\n");
   await review();
@@ -482,4 +508,104 @@ it("invalidates a stale non-default draft when a hardware group is unchecked and
   expect(planCalls.length).toBeGreaterThan(0);
   expect(planCalls.at(-1)?.body?.variant).toBe("vllm-tp1-a100");
   expect(String(planCalls.at(-1)?.body?.editsYAML ?? "")).not.toContain("staleFromAlt");
+}, 15_000);
+
+it("defaults step three to a non-conflicting new service name instead of silently switching to append", async () => {
+  const test = harness();
+  await mount(test);
+  await configure();
+  await review();
+  await click("创建模型服务");
+  await ready(() => expect(test.completed).toHaveBeenCalledOnce());
+  expect(test.state().fleets[0].metadata.name).toBe("qwen3-8b");
+
+  // Starting a fresh creation for the same model must default to creating qwen3-8b-2 rather than silently appending.
+  await act(() => root.unmount());
+  root = createRoot(container);
+  test.completed.mockClear();
+  await mount(test);
+  await configure();
+  await review();
+  expect(field("服务名称")?.value).toBe("qwen3-8b-2");
+  expect(container.textContent).toContain("新建模型服务");
+  expect(container.textContent).toContain("改为合入已有 (qwen3-8b)");
+  expect(button("创建模型服务").disabled).toBe(false);
+}, 15_000);
+
+it("filters models by downloaded model-store files and lets step two pick a downloaded weight path", async () => {
+  const test = harness(false, (base) => async (path, init) => {
+    if (path.startsWith("/oapis/model-store.modelsphere.dev/v1alpha1/api/v1/model-files")) {
+      return Response.json({
+        items: [
+          {
+            key: "qwen3-8b",
+            name: "Qwen3-8B",
+            source: "Qwen/Qwen3-8B",
+            node: "gpu-a100-4",
+            state: "ready",
+            fullPath: "/data/model/Qwen/Qwen3-8B",
+            sizeBytes: 16 * 1024 * 1024 * 1024,
+            matchedRecipe: { catalog: "models", model: "qwen3-8b" },
+          },
+        ],
+      });
+    }
+    return base(path, init);
+  });
+
+  await mount(test);
+  await ready(() => expect(container.textContent).toContain("本地已下载 (1)"));
+  const qwenCard = [...container.querySelectorAll("button.fleet-wizard-choice-card")].find((btn) => btn.textContent?.includes("Qwen3-8B"))!;
+  expect(qwenCard.textContent).toContain("本集群显卡可用");
+  expect(qwenCard.textContent).toContain("本地已下载");
+  await click("本地已下载 (1)");
+  expect(container.textContent).toContain("Qwen3-8B");
+  expect(container.textContent).not.toContain("GLM-5.3");
+
+  await configure();
+  await ready(() => expect(container.textContent).toContain("/data/model/Qwen/Qwen3-8B"));
+  // Edit custom member YAML first and confirm selecting a downloaded path preserves unrelated edits.
+  await click("编辑 YAML");
+  await input("自定义配置", "env:\n  - name: KEEP_CUSTOM_EDIT\n    value: preserved\n");
+  const pathBtn = [...container.querySelectorAll("button")].find((btn) => btn.textContent?.includes("/data/model/Qwen/Qwen3-8B"))!;
+  await act(() => pathBtn.click());
+  await review();
+  const plan = test.calls.filter((call) => call.path.endsWith("/plans")).at(-1)?.body;
+  expect(plan?.localPath).toBe("/data/model/Qwen/Qwen3-8B");
+  expect(String(plan?.editsYAML ?? "")).toContain("KEEP_CUSTOM_EDIT");
+  // Step 3 shows the configured weight path read-only with a jump back to Step 2 instead of a duplicate editor.
+  expect(container.textContent).toContain("/data/model/Qwen/Qwen3-8B");
+  expect(container.textContent).toContain("返回第 2 步修改参数");
+  expect(container.querySelector('button[aria-label="编辑更多配置"]')).toBeNull();
+}, 15_000);
+
+it("uses ConfirmDialog instead of window.confirm when leaving after edits and hides draft-member placeholder", async () => {
+  const originalConfirm = window.confirm;
+  const nativeConfirm = vi.fn(() => {
+    throw new Error("window.confirm must not be called");
+  });
+  window.confirm = nativeConfirm;
+  try {
+    const test = harness(false);
+    await mount(test);
+    await configure();
+    // Step 2 operations tab must not leak the internal "draft-member" placeholder.
+    const opsTab = [...container.querySelectorAll("button")].find((btn) => btn.textContent?.includes("运维") || btn.textContent?.includes("访问"));
+    if (opsTab) {
+      await act(() => opsTab.click());
+      expect(container.innerHTML).not.toContain('placeholder="draft-member"');
+    }
+    await review();
+    await input("服务名称", "custom-edited-name");
+    await click("返回模型服务");
+    expect(nativeConfirm).not.toHaveBeenCalled();
+    expect(document.body.textContent).toContain("确认离开创建向导");
+    expect(test.back).not.toHaveBeenCalled();
+    const confirmLeave = [...document.body.querySelectorAll("button")].find((btn) => btn.textContent?.trim() === "放弃并返回")!;
+    expect(confirmLeave).toBeTruthy();
+    await act(() => confirmLeave.click());
+    expect(test.back).toHaveBeenCalledTimes(1);
+  } finally {
+    window.confirm = originalConfirm;
+  }
 }, 15_000);

@@ -82,11 +82,11 @@ afterEach(async () => {
   container.remove();
 });
 
-async function mount(canView: boolean, playgroundPath?: (name: string) => string) {
+async function mount(canView: boolean, playgroundPath?: (name: string) => string, onCreate?: () => void) {
   await act(async () => {
     root.render(
       <MemoryRouter initialEntries={["/inference-fleets/models"]}>
-        <FleetShowcase api={api} canView={canView} playgroundPath={playgroundPath} />
+        <FleetShowcase api={api} canView={canView} onCreate={onCreate} playgroundPath={playgroundPath} />
       </MemoryRouter>,
     );
   });
@@ -133,4 +133,35 @@ it("blocks access and sends no requests when canView is false", async () => {
   expect(container.textContent).toContain("当前账号没有查看模型服务的权限");
   expect(listFleets).not.toHaveBeenCalled();
   expect(loadTargets).not.toHaveBeenCalled();
+});
+
+it("guides users to deploy a model service when no ready services are available", async () => {
+  const onCreate = vi.fn();
+  listFleets.mockResolvedValueOnce({ namespace: "models", items: [pendingFleet] });
+  await mount(true, undefined, onCreate);
+
+  expect(container.textContent).toContain("暂无可访问的模型服务");
+  expect(container.textContent).toContain("另有 1 个服务处于其他状态");
+  const deployBtn = [...container.querySelectorAll("button")].find((btn) => btn.textContent?.includes("立即部署"));
+  expect(deployBtn).toBeTruthy();
+  await act(() => { deployBtn!.click(); });
+  expect(onCreate).toHaveBeenCalledTimes(1);
+
+  const viewUnreadyBtn = [...container.querySelectorAll("button")].find((btn) => btn.textContent?.includes("查看未就绪服务 (1)"));
+  expect(viewUnreadyBtn).toBeTruthy();
+  await act(() => { viewUnreadyBtn!.click(); });
+  expect(container.textContent).toContain("GLM-5");
+});
+
+it("shows clean empty deployment prompt when cluster has zero model services", async () => {
+  const onCreate = vi.fn();
+  listFleets.mockResolvedValueOnce({ namespace: "models", items: [] });
+  await mount(true, undefined, onCreate);
+
+  expect(container.textContent).toContain("暂无可访问的模型服务");
+  expect(container.textContent).toContain("您还没有部署任何模型服务，点击下方按钮即可开始。");
+  const deployBtn = [...container.querySelectorAll("button")].find((btn) => btn.textContent?.includes("立即部署"));
+  expect(deployBtn).toBeTruthy();
+  await act(() => { deployBtn!.click(); });
+  expect(onCreate).toHaveBeenCalledTimes(1);
 });

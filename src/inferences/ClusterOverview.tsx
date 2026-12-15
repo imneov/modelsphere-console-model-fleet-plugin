@@ -5,13 +5,22 @@ import { ArrowRight, Server } from "lucide-react";
 import { Badge, PropertyList, SectionCard } from "@modelsphere/ui";
 import type { ClusterInfo, NodesResponse } from "@swiss/lib/api";
 import { useT } from "@inferences/i18n";
+import {
+  summarizeModelFiles,
+  type ApiAccessSnapshot,
+  type ModelFilesSnapshot,
+} from "@inferences/dashboard-lib";
 
 export function ClusterOverview({
   cluster,
   nodes,
+  modelFiles,
+  apiAccess,
 }: {
   cluster: UseQueryResult<ClusterInfo>;
   nodes: UseQueryResult<NodesResponse>;
+  modelFiles?: UseQueryResult<ModelFilesSnapshot | null>;
+  apiAccess?: UseQueryResult<ApiAccessSnapshot | null>;
 }) {
   const t = useT();
   const p = inferencePath;
@@ -23,8 +32,66 @@ export function ClusterOverview({
   const ready = inventory?.nodes.filter((n) => n.Ready).length;
   const schedulable = inventory?.nodes.filter((n) => n.Ready && n.Schedulable).length;
   const nodeCount = inventory?.summary.nodes;
+  const storeSummary = modelFiles?.data ? summarizeModelFiles(modelFiles.data) : null;
   const label = (key: string) => t(`dashboard.cluster.${key}`);
   const count = (n?: number) => (n === undefined || nodeCount === undefined ? "-" : `${n} / ${nodeCount}`);
+
+  const items = [
+    { label: label("name"), value: data?.name || "-" },
+    {
+      label: label("kubernetes"),
+      value: versions.length ? (
+        <span className="flex flex-wrap gap-1">
+          {versions.map((version) => (
+            <Badge key={version} variant="outline">
+              {version}
+            </Badge>
+          ))}
+        </span>
+      ) : (
+        "-"
+      ),
+    },
+    { label: label("ready"), value: count(ready) },
+    { label: label("schedulable"), value: count(schedulable) },
+    ...(storeSummary
+      ? [
+          {
+            label: label("storeAgents"),
+            value: (
+              <Badge variant={storeSummary.offlineNodes.length > 0 ? "destructive" : "success"}>
+                {`${storeSummary.agentReadyCount} / ${storeSummary.nodeCount}`}
+              </Badge>
+            ),
+          },
+          ...(storeSummary.rootDir
+            ? [{ label: label("modelRoot"), value: <span className="font-mono text-xs">{storeSummary.rootDir}</span> }]
+            : []),
+        ]
+      : [{ label: label("namespace"), value: data?.namespace || "-" }]),
+    ...(apiAccess?.data
+      ? [
+          {
+            label: label("apiGateway"),
+            value: (
+              <Badge variant={apiAccess.data.gatewayHealthy ? "success" : "secondary"}>
+                {label(apiAccess.data.gatewayHealthy ? "apiHealthy" : "apiUnavailable")}
+              </Badge>
+            ),
+          },
+        ]
+      : [{ label: label("backend"), value: data?.version || "-" }]),
+    {
+      label: label("mode"),
+      value: data ? (
+        <Badge variant={data.allowDeploy ? "success" : "secondary"}>
+          {label(data.allowDeploy ? "deployEnabled" : "readOnly")}
+        </Badge>
+      ) : (
+        "-"
+      ),
+    },
+  ];
 
   return (
     <section aria-label={label("title")}>
@@ -48,37 +115,7 @@ export function ClusterOverview({
           className="gap-y-4"
           labelClassName="w-24"
           valueClassName="min-w-0 flex-1 whitespace-normal break-words"
-          items={[
-            { label: label("name"), value: data?.name || "-" },
-            {
-              label: label("kubernetes"),
-              value: versions.length ? (
-                <span className="flex flex-wrap gap-1">
-                  {versions.map((version) => (
-                    <Badge key={version} variant="outline">
-                      {version}
-                    </Badge>
-                  ))}
-                </span>
-              ) : (
-                "-"
-              ),
-            },
-            { label: label("namespace"), value: data?.namespace || "-" },
-            { label: label("ready"), value: count(ready) },
-            { label: label("schedulable"), value: count(schedulable) },
-            { label: label("backend"), value: data?.version || "-" },
-            {
-              label: label("mode"),
-              value: data ? (
-                <Badge variant={data.allowDeploy ? "success" : "secondary"}>
-                  {label(data.allowDeploy ? "deployEnabled" : "readOnly")}
-                </Badge>
-              ) : (
-                "-"
-              ),
-            },
-          ]}
+          items={items}
         />
       </SectionCard>
     </section>

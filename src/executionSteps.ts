@@ -164,10 +164,10 @@ export function buildExecutionSteps(execution: Execution, running: boolean): Exe
   // Final completion milestone
   steps.push({
     id: "complete",
-    title: appending ? "完成资源添加" : "完成模型服务创建",
+    title: appending ? "资源配置已下发" : "部署配置已下发",
     description: completed
-      ? "全部步骤已完成，可前往模型服务列表查看网关同步状态和调用示例。"
-      : "全部步骤执行完成后即可访问模型服务",
+      ? "部署配置已下发，正在拉起推理实例。可在服务详情页查看调度事件与启动进度。"
+      : "配置下发完成后将跳转至服务详情页查看实例拉起进度",
     statusLabel: completed ? "已完成" : "待完成",
     state: completed ? "done" : "pending",
   });
