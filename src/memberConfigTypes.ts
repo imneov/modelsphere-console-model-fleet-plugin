@@ -308,6 +308,7 @@ export interface InferenceMemberConfigSaveResult {
 export interface InferenceMemberConfigEditorProps {
   workspaceHeader?: ReactNode;
   toolbarActions?: ReactNode;
+  localPathHelper?: (currentPath: string, onSelectPath: (path: string) => void) => ReactNode;
   inline?: boolean;
   draft?: MemberConfigDraft;
   onDraftChange?(draft: MemberConfigDraft): void;
@@ -356,6 +357,7 @@ export interface MemberConfigDraft {
 export interface DraftMemberConfigEditorProps {
   workspaceHeader?: ReactNode;
   toolbarActions?: ReactNode;
+  localPathHelper?: (currentPath: string, onSelectPath: (path: string) => void) => ReactNode;
   groupId: string;
   catalog: string;
   model: string;

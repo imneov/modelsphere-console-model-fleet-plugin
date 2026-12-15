@@ -563,10 +563,14 @@ it("filters models by downloaded model-store files and lets step two pick a down
   expect(container.textContent).not.toContain("GLM-5.3");
 
   await configure();
-  await ready(() => expect(container.textContent).toContain("/data/model/Qwen/Qwen3-8B"));
-  // Edit custom member YAML first and confirm selecting a downloaded path preserves unrelated edits.
+  // Default basics tab must stay clean without a floating weight-path banner at the top.
+  expect(container.textContent).not.toContain("从「模型文件」快速填入");
+  // Edit custom member YAML first and confirm selecting a downloaded path inside 运行与资源 preserves unrelated edits.
   await click("编辑 YAML");
   await input("自定义配置", "env:\n  - name: KEEP_CUSTOM_EDIT\n    value: preserved\n");
+  await click("编辑 YAML");
+  await click("运行与资源");
+  await ready(() => expect(container.textContent).toContain("从「模型文件」快速填入"));
   const pathBtn = [...container.querySelectorAll("button")].find((btn) => btn.textContent?.includes("/data/model/Qwen/Qwen3-8B"))!;
   await act(() => pathBtn.click());
   await review();

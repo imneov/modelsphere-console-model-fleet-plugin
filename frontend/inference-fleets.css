@@ -48,9 +48,6 @@
   .fleet\:mx-1 {
     margin-inline: var(--spacing, 0.25rem);
   }
-  .fleet\:mx-5 {
-    margin-inline: calc(var(--spacing, 0.25rem) * 5);
-  }
   .fleet\:mx-auto {
     margin-inline: auto;
   }
@@ -343,6 +340,11 @@
     margin-block-start: calc(var(--spacing, 0.25rem) * var(--tw-space-y-reverse));
     margin-block-end: calc(var(--spacing, 0.25rem) * calc(1 - var(--tw-space-y-reverse)));
   }
+  :where(.fleet\:space-y-1\.5 > :not(:last-child)) {
+    --tw-space-y-reverse: 0;
+    margin-block-start: calc(calc(var(--spacing, 0.25rem) * 1.5) * var(--tw-space-y-reverse));
+    margin-block-end: calc(calc(var(--spacing, 0.25rem) * 1.5) * calc(1 - var(--tw-space-y-reverse)));
+  }
   :where(.fleet\:space-y-2 > :not(:last-child)) {
     --tw-space-y-reverse: 0;
     margin-block-start: calc(calc(var(--spacing, 0.25rem) * 2) * var(--tw-space-y-reverse));
@@ -487,14 +489,6 @@
   @supports (color: color-mix(in lab, red, red)) {
     .fleet\:bg-muted\/20 {
       background-color: color-mix(in oklab, var(--muted) 20%, transparent);
-    }
-  }
-  .fleet\:bg-muted\/25 {
-    background-color: var(--muted);
-  }
-  @supports (color: color-mix(in lab, red, red)) {
-    .fleet\:bg-muted\/25 {
-      background-color: color-mix(in oklab, var(--muted) 25%, transparent);
     }
   }
   .fleet\:bg-muted\/30 {

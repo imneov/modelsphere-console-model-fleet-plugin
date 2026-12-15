@@ -1,5 +1,5 @@
 import { CopyButton } from "@modelsphere/plugin-sdk";
-import { useMemo, useRef, useState } from "react";
+import { useMemo, useRef, useState, type ReactNode } from "react";
 import {
   Alert,
   AlertDescription,
@@ -419,12 +419,14 @@ export interface WizardRuntimeProps {
   disabled?: boolean;
   bindingLocked?: boolean;
   inline?: boolean;
+  localPathHelper?: (currentPath: string, onSelectPath: (path: string) => void) => ReactNode;
 }
 
 export function WizardRuntimeStep({
   form,
   bindingLocked,
   inline,
+  localPathHelper,
   onChange,
   defaultId,
   submitted,
@@ -580,6 +582,7 @@ export function WizardRuntimeStep({
             onChange={(e) => onChange({ localPath: e.target.value })}
           />
         </FloatingField>
+        {localPathHelper?.(form.localPath, (path) => onChange({ localPath: path }))}
         {inputs.map((row) => {
           const { input, answer, site } = row;
           const val = form.inputs[input.key] ?? "";

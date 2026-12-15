@@ -170,7 +170,7 @@ function withoutRecipeTopology(
 export function DraftMemberConfigEditor(props: DraftMemberConfigEditorProps) {
   const identity = "draft-member";
   const initialRequest = useMemo(() => ({ catalog: props.catalog, model: props.model, localPath: props.prefill?.localPath, overrides: props.prefill?.node || props.prefill?.modelKey ? { nodeSelector: { ...(props.prefill.node ? { "kubernetes.io/hostname": props.prefill.node } : {}), ...(props.prefill.modelKey ? { [`${props.prefill.labelPrefix || "model.modelsphere.dev"}/${props.prefill.modelKey}`]: "ready" } : {}) } } : undefined, node: props.prefill?.node, modelKey: props.prefill?.modelKey, labelPrefix: props.prefill?.labelPrefix }), [props.catalog, props.model, props.prefill?.localPath, props.prefill?.node, props.prefill?.modelKey, props.prefill?.labelPrefix]);
-  return <MemberConfigEditor inline workspaceHeader={props.workspaceHeader} toolbarActions={props.toolbarActions} memberId={props.groupId} release={identity} namespace="draft" serviceModelName={props.serviceModelName} gpuGroup={props.gpuGroup} initialSelection={props.draft?.selection || props.initialSelection} initialPlanRequest={initialRequest} initialPlan={{}} initialDiff={{}} adapter={props.adapter} draft={props.draft} onDraftChange={props.onDraftChange} onValidityChange={props.onValidityChange} onSelectionChange={props.onSelectionChange} onSave={() => {}} onCancel={() => {}} />;
+  return <MemberConfigEditor inline workspaceHeader={props.workspaceHeader} toolbarActions={props.toolbarActions} localPathHelper={props.localPathHelper} memberId={props.groupId} release={identity} namespace="draft" serviceModelName={props.serviceModelName} gpuGroup={props.gpuGroup} initialSelection={props.draft?.selection || props.initialSelection} initialPlanRequest={initialRequest} initialPlan={{}} initialDiff={{}} adapter={props.adapter} draft={props.draft} onDraftChange={props.onDraftChange} onValidityChange={props.onValidityChange} onSelectionChange={props.onSelectionChange} onSave={() => {}} onCancel={() => {}} />;
 }
 
 export function MemberConfigEditor(props: InferenceMemberConfigEditorProps) {
@@ -1046,6 +1046,7 @@ function MemberConfigEditorBody(props: InferenceMemberConfigEditorProps) {
                   }}
                   bindingLocked
                   inline={props.inline}
+                  localPathHelper={props.localPathHelper}
                 />
                 <FormSection title="启动参数与环境变量">
                   <p className="text-xs text-muted-foreground">

@@ -392,10 +392,10 @@ function HardwareRecipes({ inventory, error, model, groups, rows, focused, onFoc
   </>;
 }
 
-function MemberParameters({ api, model, rows, groups, drafts, focused, onFocus, serviceModelName, prefill, prefillRevision, downloadedModels, clusterNodes, onSelectDownloadedPath, onDraft, onValidity, onSelection }: {
+function MemberParameters({ api, model, rows, groups, drafts, focused, onFocus, serviceModelName, prefill, prefillRevision, downloadedModels, clusterNodes, onDraft, onValidity, onSelection }: {
   api: FleetApi; model: WizardModel; rows: SelectionRow[]; groups: Record<string, GroupDraft>; drafts: Record<string, MemberConfigDraft>;
   focused?: string; onFocus: (id: string) => void; serviceModelName: string; prefill?: CreationPrefill; prefillRevision: number;
-  downloadedModels: DownloadedModelFile[]; clusterNodes: SwissNode[]; onSelectDownloadedPath: (path: string) => void;
+  downloadedModels: DownloadedModelFile[]; clusterNodes: SwissNode[];
   onDraft: (id: string, draft: MemberConfigDraft) => void; onValidity: (id: string, valid: boolean) => void;
   onSelection: (id: string, selection: {recipeId?: string;recipeVersion?:string;minCards:number;maxCards:number}) => void;
 }) {
@@ -407,26 +407,69 @@ function MemberParameters({ api, model, rows, groups, drafts, focused, onFocus, 
   const groupedDownloads = useMemo(() => groupDownloadedPaths(downloadedModels, model), [downloadedModels, model]);
   const matchingDownloads = groupedDownloads.filter((item) => item.matchesModel);
   const visibleDownloads = showAllDownloads || !matchingDownloads.length ? groupedDownloads : matchingDownloads;
-  const activeLocalPath = String(
-    (drafts[active?.group.id]?.editorState?.form as { localPath?: string } | undefined)?.localPath
-      ?? prefill?.localPath
-      ?? "",
-  ).trim();
-  const selectedProducts = useMemo(() => new Set(rows.map(({ group }) => group.product)), [rows]);
-  const compatibleNodeNames = useMemo(() => {
-    if (!clusterNodes.length) return undefined;
-    return new Set(
-      clusterNodes
-        .filter((node) => node.Name && node.Ready && node.Schedulable && node.GPUs > 0 && selectedProducts.has(node.GPUProduct))
-        .map((node) => node.Name!),
-    );
-  }, [clusterNodes, selectedProducts]);
-  const selectedDownloadInfo = activeLocalPath ? groupedDownloads.find((item) => item.fullPath === activeLocalPath) : undefined;
-  const pathMissingOnGpuNodes = Boolean(
-    selectedDownloadInfo && compatibleNodeNames && compatibleNodeNames.size > 0
-      && selectedDownloadInfo.nodes.length > 0
-      && !selectedDownloadInfo.nodes.some((node) => compatibleNodeNames.has(node)),
-  );
+  const renderLocalPathHelper = (groupProduct: string) => {
+    if (!groupedDownloads.length) return undefined;
+    const compatibleNodeNames = clusterNodes.length
+      ? new Set(
+          clusterNodes
+            .filter((node) => node.Name && node.Ready && node.Schedulable && node.GPUs > 0 && node.GPUProduct === groupProduct)
+            .map((node) => node.Name!),
+        )
+      : undefined;
+    return (currentPath: string, onSelectPath: (path: string) => void) => {
+      const normalized = currentPath.trim();
+      const selectedDownloadInfo = normalized ? groupedDownloads.find((item) => item.fullPath === normalized) : undefined;
+      const pathMissingOnGpuNodes = Boolean(
+        selectedDownloadInfo && compatibleNodeNames && compatibleNodeNames.size > 0
+          && selectedDownloadInfo.nodes.length > 0
+          && !selectedDownloadInfo.nodes.some((node) => compatibleNodeNames.has(node)),
+      );
+      return (
+        <div className="fleet:space-y-1.5 fleet:pt-0.5 fleet:text-xs">
+          <div className="fleet:flex fleet:flex-wrap fleet:items-center fleet:justify-between fleet:gap-2">
+            <span className="fleet:text-muted-foreground">
+              从「模型文件」快速填入{matchingDownloads.length ? `（匹配当前模型 ${matchingDownloads.length} 个）` : ""}
+            </span>
+            {matchingDownloads.length > 0 && groupedDownloads.length > matchingDownloads.length && (
+              <Button type="button" variant="ghost" size="sm" className="fleet:h-6 fleet:px-2 fleet:text-xs" onClick={() => setShowAllDownloads((v) => !v)}>
+                {showAllDownloads ? "仅看当前模型" : `查看全部已下载 (${groupedDownloads.length})`}
+              </Button>
+            )}
+          </div>
+          <div className="fleet:flex fleet:flex-wrap fleet:gap-1.5">
+            {visibleDownloads.slice(0, 8).map((item) => {
+              const selectedPath = normalized === item.fullPath;
+              const size = formatModelSize(item.sizeBytes);
+              const onGpu = !compatibleNodeNames || !compatibleNodeNames.size || item.nodes.some((n) => compatibleNodeNames.has(n));
+              return (
+                <button
+                  key={item.fullPath}
+                  type="button"
+                  aria-pressed={selectedPath}
+                  onClick={() => onSelectPath(item.fullPath)}
+                  className={`fleet:inline-flex fleet:max-w-full fleet:items-center fleet:gap-1.5 fleet:rounded-md fleet:border fleet:px-2.5 fleet:py-1 fleet:text-left fleet:transition-colors ${
+                    selectedPath
+                      ? "fleet:border-primary fleet:bg-primary/10 fleet:text-foreground"
+                      : "fleet:border-border fleet:bg-background fleet:text-muted-foreground fleet:hover:border-primary/50 fleet:hover:text-foreground"
+                  }`}
+                  title={`${item.fullPath}${item.nodes.length ? ` · 节点：${item.nodes.join(", ")}` : ""}`}
+                >
+                  <span className="fleet:truncate fleet:font-mono">{item.fullPath}</span>
+                  {item.nodes.length > 0 && <Badge variant={onGpu ? "outline" : "warning"} className="fleet:h-4 fleet:px-1 fleet:text-[10px] fleet:font-normal">{item.nodes.join(",")}</Badge>}
+                  {size && <span className="fleet:shrink-0 fleet:text-[10px] fleet:text-muted-foreground">{size}</span>}
+                </button>
+              );
+            })}
+          </div>
+          {pathMissingOnGpuNodes && selectedDownloadInfo && (
+            <p className="fleet:text-warning">
+              注意：路径 <code>{selectedDownloadInfo.fullPath}</code> 当前仅记录在节点 {selectedDownloadInfo.nodes.join("、")}，所选 GPU 节点（{groupProduct}）可能未存放该权重，建议先在「模型文件」分发至目标 GPU 节点。
+            </p>
+          )}
+        </div>
+      );
+    };
+  };
   const toolbarActions = rows.length > 1 && <div className="fleet-member-sync"><Button type="button" size="sm" variant="outline" disabled={!drafts[active?.group.id]?.hasCommonChanges || rows.some(({group}) => !drafts[group.id]?.editorState || !!drafts[group.id]?.error)} onClick={() => {
         if (!active) return;
         setSynced(false);
@@ -457,59 +500,16 @@ function MemberParameters({ api, model, rows, groups, drafts, focused, onFocus, 
     <div className="fleet-member-editor">
       {syncError && <ErrorNotice>{syncError}</ErrorNotice>}
       {synced && <Alert><AlertDescription>已将非硬件绑定通用配置同步至其余推理服务（各服务独立的 GPU 型号、卡数与配方保持不变）。</AlertDescription></Alert>}
-      {groupedDownloads.length > 0 && (
-        <div className="fleet:mx-5 fleet:mt-3 fleet:shrink-0 fleet:rounded-md fleet:border fleet:border-border fleet:bg-muted/25 fleet:px-3 fleet:py-2.5 fleet:text-xs">
-          <div className="fleet:flex fleet:flex-wrap fleet:items-center fleet:justify-between fleet:gap-2">
-            <span className="fleet:font-medium fleet:text-foreground">
-              从「模型文件」快速选用本地权重路径{matchingDownloads.length ? `（匹配当前模型 ${matchingDownloads.length} 个）` : ""}
-            </span>
-            {matchingDownloads.length > 0 && groupedDownloads.length > matchingDownloads.length && (
-              <Button type="button" variant="ghost" size="sm" className="fleet:h-6 fleet:px-2 fleet:text-xs" onClick={() => setShowAllDownloads((v) => !v)}>
-                {showAllDownloads ? "仅看当前模型" : `查看全部已下载 (${groupedDownloads.length})`}
-              </Button>
-            )}
-          </div>
-          <div className="fleet:mt-2 fleet:flex fleet:flex-wrap fleet:gap-1.5">
-            {visibleDownloads.slice(0, 8).map((item) => {
-              const selectedPath = activeLocalPath === item.fullPath;
-              const size = formatModelSize(item.sizeBytes);
-              const onGpu = !compatibleNodeNames || !compatibleNodeNames.size || item.nodes.some((n) => compatibleNodeNames.has(n));
-              return (
-                <button
-                  key={item.fullPath}
-                  type="button"
-                  aria-pressed={selectedPath}
-                  onClick={() => onSelectDownloadedPath(item.fullPath)}
-                  className={`fleet:inline-flex fleet:max-w-full fleet:items-center fleet:gap-1.5 fleet:rounded-md fleet:border fleet:px-2.5 fleet:py-1 fleet:text-left fleet:transition-colors ${
-                    selectedPath
-                      ? "fleet:border-primary fleet:bg-primary/10 fleet:text-foreground"
-                      : "fleet:border-border fleet:bg-background fleet:text-muted-foreground fleet:hover:border-primary/50 fleet:hover:text-foreground"
-                  }`}
-                  title={`${item.fullPath}${item.nodes.length ? ` · 节点：${item.nodes.join(", ")}` : ""}`}
-                >
-                  <span className="fleet:truncate fleet:font-mono">{item.fullPath}</span>
-                  {item.nodes.length > 0 && <Badge variant={onGpu ? "outline" : "warning"} className="fleet:h-4 fleet:px-1 fleet:text-[10px] fleet:font-normal">{item.nodes.join(",")}</Badge>}
-                  {size && <span className="fleet:shrink-0 fleet:text-[10px] fleet:text-muted-foreground">{size}</span>}
-                </button>
-              );
-            })}
-          </div>
-          {pathMissingOnGpuNodes && selectedDownloadInfo && (
-            <p className="fleet:mt-2 fleet:text-warning">
-              注意：路径 <code>{selectedDownloadInfo.fullPath}</code> 当前仅记录在节点 {selectedDownloadInfo.nodes.join("、")}，所选 GPU 节点（{[...selectedProducts].join(" / ")}）可能未存放该权重，建议先在「模型文件」分发至目标 GPU 节点。
-            </p>
-          )}
-        </div>
-      )}
       {rows.map((row) => <div key={row.group.id} hidden={row.group.id !== active?.group.id} className="fleet-member-editor-instance">
-        <MemberParameterEditor key={`${model.id}:${row.group.id}:${groups[row.group.id].recipe.id}:${syncRevision}:${prefillRevision}`} api={api} model={model} row={row} serviceModelName={serviceModelName} draft={drafts[row.group.id]} prefill={prefill} toolbarActions={toolbarActions} onDraft={onDraft} onValidity={onValidity} onSelection={onSelection}/>
+        <MemberParameterEditor key={`${model.id}:${row.group.id}:${groups[row.group.id].recipe.id}:${syncRevision}:${prefillRevision}`} api={api} model={model} row={row} serviceModelName={serviceModelName} draft={drafts[row.group.id]} prefill={prefill} toolbarActions={toolbarActions} localPathHelper={renderLocalPathHelper(row.group.product)} onDraft={onDraft} onValidity={onValidity} onSelection={onSelection}/>
       </div>)}
     </div>
   </div>;
 }
 
-function MemberParameterEditor({api, model, row: active, serviceModelName, draft, prefill, toolbarActions, onDraft, onValidity, onSelection}: {
+function MemberParameterEditor({api, model, row: active, serviceModelName, draft, prefill, toolbarActions, localPathHelper, onDraft, onValidity, onSelection}: {
   api: FleetApi; model: WizardModel; row: SelectionRow; serviceModelName: string; draft?: MemberConfigDraft; prefill?: CreationPrefill; toolbarActions?: ReactNode;
+  localPathHelper?: (currentPath: string, onSelectPath: (path: string) => void) => ReactNode;
   onDraft: (id: string,draft:MemberConfigDraft) => void; onValidity: (id:string,valid:boolean) => void; onSelection: (id:string,selection:{recipeId?:string;recipeVersion?:string;minCards:number;maxCards:number}) => void;
 }) {
   const adapter = useMemo<InferenceMemberConfigAdapter>(() => ({
@@ -519,7 +519,7 @@ function MemberParameterEditor({api, model, row: active, serviceModelName, draft
     compose: async (request, signal) => await api.compose(request as unknown as SwissPlanRequest, signal) as unknown as Record<string, unknown>,
     diff: async (hash, signal) => await api.diff(hash, signal) as unknown as Record<string, unknown>,
   }), [api, model.catalog, model.name, active?.recipe.id, active?.recipe.version]);
-  return <DraftMemberConfigEditor groupId={active.group.id} catalog={model.catalog} model={model.name} serviceModelName={serviceModelName} gpuGroup={active.group} initialSelection={active.selection} draft={draft} adapter={adapter} prefill={prefill} toolbarActions={toolbarActions}
+  return <DraftMemberConfigEditor groupId={active.group.id} catalog={model.catalog} model={model.name} serviceModelName={serviceModelName} gpuGroup={active.group} initialSelection={active.selection} draft={draft} adapter={adapter} prefill={prefill} toolbarActions={toolbarActions} localPathHelper={localPathHelper}
     onDraftChange={(next) => onDraft(active.group.id,next)} onValidityChange={(valid) => onValidity(active.group.id,valid)} onSelectionChange={(selection) => onSelection(active.group.id,selection)}/>;
 }
 
@@ -1553,25 +1553,6 @@ function QuickCreateWizard({ api, actor, prefill, canCreate, onBack, onComplete,
                 {step === 1 && data && targetModel && selectedApi && <MemberParameters api={selectedApi} model={targetModel} rows={rows} groups={groups} drafts={drafts} focused={focusedGroup} onFocus={setFocusedGroup} serviceModelName={fields.modelName} prefill={activePrefill} prefillRevision={prefillRevision}
                   downloadedModels={downloadedModels}
                   clusterNodes={clusterNodes}
-                  onSelectDownloadedPath={(path) => {
-                    setActivePrefill((current) => ({ ...current, localPath: path }));
-                    setFields((current) => ({ ...current, localPath: path }));
-                    setDrafts((current) => {
-                      const next: Record<string, MemberConfigDraft> = {};
-                      for (const [groupId, draft] of Object.entries(current)) {
-                        if (!draft.editorState) continue;
-                        const cloned = structuredClone(draft);
-                        cloned.editorState!.form = { ...cloned.editorState!.form, localPath: path };
-                        cloned.planRequest = undefined;
-                        cloned.error = "正在校验配置…";
-                        next[groupId] = cloned;
-                      }
-                      return next;
-                    });
-                    setDraftValidity({});
-                    setPrefillRevision((revision) => revision + 1);
-                    setPreview(undefined);
-                  }}
                   onDraft={(groupId, draft) => { setDrafts((current) => ({ ...current, [groupId]: draft })); setTouched(true); }}
                   onValidity={(groupId, valid) => setDraftValidity((current) => current[groupId] === valid ? current : { ...current, [groupId]: valid })}
                   onSelection={(groupId, selection) => {
