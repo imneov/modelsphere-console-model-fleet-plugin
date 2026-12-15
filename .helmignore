@@ -1,8 +1,10 @@
 .git/
 .git
+.github/
 .npm-cache/
 frontend/metafile-*.json
 frontend/*.map
+frontend/candidates.json
 .gitignore
 .dockerignore
 .helmignore

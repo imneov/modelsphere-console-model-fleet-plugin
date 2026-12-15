@@ -91,7 +91,14 @@ func renderFleetChart(t *testing.T, values string) []map[string]any {
 	if err := os.WriteFile(valuesFile, []byte(values), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	out, err := exec.Command("helm", "template", "console", dir, "--namespace", "modelsphere", "--values", valuesFile).CombinedOutput()
+	out, err := exec.Command(
+		"helm", "template", "console", dir,
+		"--namespace", "modelsphere",
+		"--api-versions", "modelsphere.dev/v1alpha1/Plugin",
+		"--api-versions", "iam.theriseunion.io/v1alpha1/ReverseProxy",
+		"--api-versions", "iam.theriseunion.io/v1alpha1/IAMRole",
+		"--values", valuesFile,
+	).CombinedOutput()
 	if err != nil {
 		t.Fatalf("helm template: %v\n%s", err, out)
 	}
