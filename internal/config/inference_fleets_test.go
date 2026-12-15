@@ -208,3 +208,34 @@ func loadRenderedConfig(t *testing.T, obj map[string]any) *Config {
 	}
 	return cfg
 }
+
+func TestPrometheusConfigValidationAndChartRender(t *testing.T) {
+	cfg := Config{
+		InferenceFleets: &InferenceFleets{Namespace: "llm-route"},
+		Prometheus:      Prometheus{URL: "http://prometheus.monitoring.svc:9090"},
+	}
+	if err := cfg.Validate(); err != nil {
+		t.Fatalf("valid prometheus.url rejected: %v", err)
+	}
+
+	bad := Config{
+		InferenceFleets: &InferenceFleets{Namespace: "llm-route"},
+		Prometheus:      Prometheus{URL: "ftp://prometheus.monitoring.svc:9090"},
+	}
+	if err := bad.Validate(); err == nil || !strings.Contains(err.Error(), "invalid prometheus.url") {
+		t.Fatalf("invalid prometheus.url = %v, want invalid prometheus.url", err)
+	}
+
+	objects := renderFleetChart(t, "prometheus:\n  url: http://kube-prometheus-stack-prometheus.monitoring.svc:9090\n")
+	for _, obj := range objects {
+		meta, _ := obj["metadata"].(map[string]any)
+		if obj["kind"] == "ConfigMap" && meta["name"] == "console-fleetd" {
+			rendered := loadRenderedConfig(t, obj)
+			if rendered.Prometheus.URL != "http://kube-prometheus-stack-prometheus.monitoring.svc:9090" {
+				t.Fatalf("rendered prometheus.url = %q", rendered.Prometheus.URL)
+			}
+			return
+		}
+	}
+	t.Fatal("console-fleetd ConfigMap not found in rendered chart")
+}

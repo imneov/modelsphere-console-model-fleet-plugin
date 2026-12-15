@@ -124,6 +124,8 @@ func (s *Server) mountInferenceFleets(mux *http.ServeMux) {
 	mux.HandleFunc("GET "+fleetOAPIPrefix+"/fleet-targets", s.handleFleetTargets)
 	mux.HandleFunc("GET "+fleetOAPIPrefix+"/fleettargets", s.handleFleetTargets)
 	mux.HandleFunc("GET "+fleetTargetsPath, s.handleFleetTargets)
+	mux.HandleFunc("GET "+fleetOAPIPrefix+"/request-metrics", s.handleRequestMetrics)
+	mux.HandleFunc("GET /api/inference-fleets/request-metrics", s.handleRequestMetrics)
 	s.mountFleetSwissProxy(mux)
 }
 

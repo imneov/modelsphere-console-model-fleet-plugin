@@ -77,3 +77,7 @@ swiss:
 consumed: {}
 # Extra or explicitly configured Swiss backends, keyed by their Console IAM name.
 backends: []
+
+# Optional Prometheus endpoint for 24h inference request volume trends on the overview page.
+prometheus:
+  url: ""

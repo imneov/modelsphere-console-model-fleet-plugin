@@ -20,7 +20,12 @@ type Config struct {
 	InferenceFleets   *InferenceFleets `yaml:"inferenceFleets"`
 	Backends          []Backend        `yaml:"backends"`
 	Operations        Operations       `yaml:"operations"`
+	Prometheus        Prometheus       `yaml:"prometheus,omitempty"`
 	file              string
+}
+
+type Prometheus struct {
+	URL string `yaml:"url,omitempty"`
 }
 
 type Cluster struct {
@@ -81,6 +86,9 @@ func (c *Config) Validate() error {
 	}
 	if ns := c.Operations.Namespace; ns != "" && len(validation.IsDNS1123Label(ns)) != 0 {
 		return fmt.Errorf("%s: operations.namespace must be a DNS label", c.origin())
+	}
+	if raw := strings.TrimSpace(c.Prometheus.URL); raw != "" && !validURL(raw) {
+		return fmt.Errorf("%s: invalid prometheus.url %q", c.origin(), c.Prometheus.URL)
 	}
 	return c.validateFleetTargets()
 }
