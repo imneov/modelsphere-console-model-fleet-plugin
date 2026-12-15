@@ -110,8 +110,8 @@ test("legacy deploy redirect removes only deploy and carries every prefill with 
 
 test("menus split read-only model showcase and deployments ops cleanly under inferences", () => {
   assert.deepEqual(definition.menus.map(({ name, path, section, order, icon }) => [name, path, section, order, icon]), [
-    ["catalog", "/inferences/catalog", "inferences", 0, "library"],
-    ["inference-fleets", "/inference-fleets/models", "inferences", 2, "layers"],
+    ["inference-fleets", "/inference-fleets/models", "inferences", 0, "layers"],
+    ["catalog", "/inferences/catalog", "inferences", 1, "library"],
     ["deployments", "/inference-fleets/deployments", "inferences", 3, "rocket"],
     ["runs", "/inferences/runs", "inferences", 4, "activity"],
     ["nodes", "/inferences/nodes", "resources", 0, "server"],

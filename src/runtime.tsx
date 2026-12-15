@@ -166,8 +166,8 @@ function MemberServicePage() {
 }
 
 const menus: PluginMenu[] = [
-  { name: "catalog", title: "模型库", path: "/inferences/catalog", icon: "library", section: "inferences", order: 0, authKey: "swiss.view", scope: "platform", i18nKey: "menu.catalog" },
-  { name: "inference-fleets", title: "模型服务", path: showcasePath, icon: "layers", section: "inferences", order: 2, scope: "platform", i18nKey: "menu.fleets" },
+  { name: "inference-fleets", title: "模型服务", path: showcasePath, icon: "layers", section: "inferences", order: 0, scope: "platform", i18nKey: "menu.fleets" },
+  { name: "catalog", title: "模型库", path: "/inferences/catalog", icon: "library", section: "inferences", order: 1, authKey: "swiss.view", scope: "platform", i18nKey: "menu.catalog" },
   { name: "deployments", title: "部署管理", path: deploymentsPath, icon: "rocket", section: "inferences", order: 3, scope: "platform", i18nKey: "menu.deployments" },
   { name: "runs", title: "操作记录", path: "/inferences/runs", icon: "activity", section: "inferences", order: 4, authKey: "swiss.view", scope: "platform", i18nKey: "menu.runs" },
   { name: "nodes", title: "节点", path: "/inferences/nodes", icon: "server", section: "resources", order: 0, authKey: "swiss.view", scope: "platform", i18nKey: "menu.nodes" },
