@@ -26,6 +26,9 @@ inferenceFleets:
     authConsumers: null
     upstreamAuthSecretRef: ""
   targets: []
+  # Associate one Fleet target with the Console authorization site.
+  # For deletion also set url and cleanupTokenSecret.name.
+  consoleAccess: {}
   rbac:
     create: true
     allowCreate: true

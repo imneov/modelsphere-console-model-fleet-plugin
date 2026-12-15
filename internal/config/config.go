@@ -90,7 +90,25 @@ func (c *Config) Validate() error {
 	if raw := strings.TrimSpace(c.Prometheus.URL); raw != "" && !validURL(raw) {
 		return fmt.Errorf("%s: invalid prometheus.url %q", c.origin(), c.Prometheus.URL)
 	}
-	return c.validateFleetTargets()
+	if err := c.validateFleetTargets(); err != nil {
+		return err
+	}
+	if access := c.InferenceFleets.ConsoleAccess; access != nil {
+		if len(validation.IsDNS1123Label(access.Site)) != 0 {
+			return fmt.Errorf("%s: inferenceFleets.consoleAccess.site must be a DNS label", c.origin())
+		}
+		target := access.TargetID(c.InferenceFleets)
+		if target != c.InferenceFleets.DefaultTargetID() && !slices.ContainsFunc(c.InferenceFleets.Targets, func(t FleetTarget) bool { return t.ID == target }) {
+			return fmt.Errorf("%s: inferenceFleets.consoleAccess.target must identify a configured Fleet target", c.origin())
+		}
+		if c.Operations.Delete {
+			token := access.Token()
+			if !validURL(access.URL) || len(token) < 32 || strings.ContainsAny(token, " \r\n\t") {
+				return fmt.Errorf("%s: Console Fleet cleanup requires a Console URL and a token of at least 32 bytes", c.origin())
+			}
+		}
+	}
+	return nil
 }
 
 func validURL(raw string) bool {
@@ -100,13 +118,30 @@ func validURL(raw string) bool {
 }
 
 type InferenceFleets struct {
-	Namespace     string        `yaml:"namespace,omitempty"`
-	SwissBackend  string        `yaml:"swissBackend,omitempty"`
-	Gateway       FleetGateway  `yaml:"gateway,omitempty"`
-	DefaultTarget string        `yaml:"defaultTarget,omitempty"`
-	Targets       []FleetTarget `yaml:"targets,omitempty"`
-	MemberAccess  *MemberAccess `yaml:"memberAccess,omitempty"`
+	Namespace     string         `yaml:"namespace,omitempty"`
+	SwissBackend  string         `yaml:"swissBackend,omitempty"`
+	Gateway       FleetGateway   `yaml:"gateway,omitempty"`
+	DefaultTarget string         `yaml:"defaultTarget,omitempty"`
+	Targets       []FleetTarget  `yaml:"targets,omitempty"`
+	MemberAccess  *MemberAccess  `yaml:"memberAccess,omitempty"`
+	ConsoleAccess *ConsoleAccess `yaml:"consoleAccess,omitempty"`
 }
+
+type ConsoleAccess struct {
+	Site     string `yaml:"site"`
+	Target   string `yaml:"target,omitempty"`
+	URL      string `yaml:"url,omitempty"`
+	TokenEnv string `yaml:"tokenEnv,omitempty"`
+}
+
+func (a *ConsoleAccess) TargetID(fleets *InferenceFleets) string {
+	if a.Target != "" {
+		return a.Target
+	}
+	return fleets.DefaultTargetID()
+}
+
+func (a *ConsoleAccess) Token() string { return os.Getenv(a.TokenEnv) }
 
 type MemberAccess struct {
 	Automatic                 bool               `yaml:"automatic,omitempty"`

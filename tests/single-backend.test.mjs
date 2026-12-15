@@ -12,7 +12,7 @@ registerHooks({
 });
 
 const { createApi } = await import("../src/api.ts");
-const { loadSingleBackend, bindSingleBackend } = await import("../src/singleBackend.ts");
+const { loadSingleBackend, bindSingleBackend, resolveTargetApi } = await import("../src/singleBackend.ts");
 const { mockTargetsTransport, mockTransport, newMockState, secondSite } = await import("../preview/data.ts");
 
 const target = (id, overrides = {}) => ({
@@ -39,6 +39,22 @@ test("single backend uses the default Fleet scope and fixed Swiss prefix even wi
   assert.ok(calls.includes("/api/deploy/nodes"));
   assert.ok(calls.includes("/oapis/inference-fleets.modelsphere.dev/v1alpha1/model-fleets"));
   assert.ok(calls.every((path) => !path.includes("?target=") && !path.includes("/targets/default/") && !path.includes("/targets/other/")));
+});
+
+test("remote defaultTarget scopes wizard and fleet requests via forTarget", async () => {
+  const calls = [];
+  const state = newMockState([]);
+  const transport = mockTargetsTransport([
+    { ...target("gpu-west"), transport: mockTransport(() => state, undefined, { site: secondSite }) },
+  ], "gpu-west");
+  const api = createApi((path, init) => { calls.push(path); return transport(path, init); });
+  const backend = await loadSingleBackend(api);
+  assert.equal(backend.id, "gpu-west");
+  assert.equal(backend.swissPrefix, "/api/inference-fleets/targets/gpu-west/deploy");
+  const resolved = await resolveTargetApi(api);
+  const site = await resolved.api.loadWizard();
+  assert.equal(site.targetId, "gpu-west");
+  assert.ok(calls.some((path) => path.startsWith("/api/inference-fleets/targets/gpu-west/deploy/")));
 });
 
 test("default backend permissions never fall back to another accessible target", async () => {

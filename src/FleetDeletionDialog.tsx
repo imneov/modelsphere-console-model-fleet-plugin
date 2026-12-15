@@ -8,7 +8,7 @@ import { serviceShutdownLabels } from "./statusLabels";
 import { fleetOperationActive, useFleetOperation } from "./useFleetOperation";
 
 const phases: Record<FleetDeletionOperation["phase"], string> = {
-  pending: "删除检查中", withdrawing: "服务关闭中", draining: "等待卸载",
+  pending: "删除检查中", "cleaning-access": "清理授权中", withdrawing: "服务关闭中", draining: "等待卸载",
   uninstalling: "卸载中", "deleting-fleet": "清理服务中", "cleaning-namespace": "回收空间中", completed: "已删除", blocked: "删除受阻",
 };
 

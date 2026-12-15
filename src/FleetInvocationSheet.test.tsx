@@ -115,3 +115,40 @@ it("warns when a fleet is not ready and provides a direct troubleshoot link with
   await act(() => detailBtn.click());
   expect(lastLocation).toBe("/inference-fleets/deployments/qwen3-8b/details?namespace=llm-route");
 });
+
+it("uses managed Console Model Access scope when provided and supports cURL/Python/Node.js snippets", async () => {
+  const getInvocation = vi.fn().mockResolvedValue({
+    defaultName: "qwen3-chat",
+    baseURL: "https://console.example/v1",
+    managementPath: "/router/api-keys",
+    keys: [{ id: "k1", name: "team-key", masked: "ms_1234***" }],
+  });
+
+  await act(async () => {
+    root.render(
+      <MemoryRouter initialEntries={["/inference-fleets/deployments"]}>
+        <FleetInvocationSheet
+          fleet={baseFleet}
+          scope={{ api: { getInvocation }, account: "uid-user", site: "pilot" }}
+          ready
+          onClose={() => {}}
+        />
+      </MemoryRouter>,
+    );
+  });
+
+  await vi.waitFor(() => {
+    expect(document.body.textContent).toContain("team-key");
+  });
+  expect(getInvocation).toHaveBeenCalledWith(
+    { site: "pilot", namespace: "llm-route", name: "qwen3-8b", uid: "uid-1" },
+    expect.any(AbortSignal),
+  );
+  expect(document.body.textContent).toContain("https://console.example/v1");
+  expect(document.body.textContent).toContain("qwen3-chat");
+  expect(document.body.textContent).toContain("MODELSPHERE_API_KEY");
+
+  const pythonTab = [...document.body.querySelectorAll('button[role="tab"]')].find((b) => b.textContent === "Python") as HTMLButtonElement;
+  await act(() => pythonTab.click());
+  expect(document.body.textContent).toContain('os.environ["MODELSPHERE_API_KEY"]');
+});

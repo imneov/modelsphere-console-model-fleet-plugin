@@ -68,7 +68,7 @@ export interface FleetShutdownOperation {
 }
 
 export interface FleetDeletionOperation extends Omit<FleetShutdownOperation, "phase" | "members"> {
-  phase: "pending" | "withdrawing" | "draining" | "uninstalling" | "deleting-fleet" | "cleaning-namespace" | "completed" | "blocked";
+  phase: "pending" | "cleaning-access" | "withdrawing" | "draining" | "uninstalling" | "deleting-fleet" | "cleaning-namespace" | "completed" | "blocked";
   members: (Omit<FleetShutdownMember, "phase"> & { phase: "pending" | "uninstalling" | "verifying" | "stopped" | "blocked" })[];
 }
 
@@ -128,6 +128,7 @@ export interface FleetTarget {
   readonly canShutdown: boolean;
   readonly canDelete?: boolean;
   readonly shutdownAvailable?: boolean;
+  readonly consoleAccessSite?: string;
 }
 
 export interface FleetTargets {
@@ -641,7 +642,7 @@ function shutdownObject(value: unknown, fleetUID: string): FleetShutdownOperatio
 
 function deletionObject(value: unknown, uid: string): FleetDeletionOperation {
   if (!isRecord(value) || !isText(value.id) || value.fleetUID !== uid
-    || !["pending", "withdrawing", "draining", "uninstalling", "deleting-fleet", "cleaning-namespace", "completed", "blocked"].includes(String(value.phase))
+    || !["pending", "cleaning-access", "withdrawing", "draining", "uninstalling", "deleting-fleet", "cleaning-namespace", "completed", "blocked"].includes(String(value.phase))
     || !isTimestamp(value.updatedAt) || !optionalFields(value, ["completedAt"], isTimestamp)
     || !optionalFields(value, ["message"], isString)
     || !isRecord(value.gateway) || !["pending", "withdrawn", "unknown"].includes(String(value.gateway.state))
@@ -1070,7 +1071,8 @@ export function createApi(transport: Transport, target: FleetTarget = legacyTarg
       const items = rawItems.map((item: unknown): FleetTarget => {
         if (!isRecord(item) || !isString(item.id) || !targetIdPattern.test(item.id) || !isText(item.label) ||
             !isString(item.swissPrefix) || !isBoolean(item.canDeploy) || !isBoolean(item.canShutdown) ||
-            (item.shutdownAvailable !== undefined && !isBoolean(item.shutdownAvailable)) || (item.canDelete !== undefined && !isBoolean(item.canDelete))) {
+            (item.shutdownAvailable !== undefined && !isBoolean(item.shutdownAvailable)) || (item.canDelete !== undefined && !isBoolean(item.canDelete)) ||
+            (item.consoleAccessSite !== undefined && (!isString(item.consoleAccessSite) || !targetIdPattern.test(item.consoleAccessSite)))) {
           throw new Error("Console 返回的目标集群信息无效。");
         }
         const singleDefault = rawItems.length === 1 && item.id === defaultTarget;
@@ -1082,6 +1084,7 @@ export function createApi(transport: Transport, target: FleetTarget = legacyTarg
           id: item.id, label: item.label, swissPrefix: item.swissPrefix,
           canDelete: item.canDelete === true, canDeploy: item.canDeploy, canShutdown: item.canShutdown && item.shutdownAvailable !== false,
           ...(item.shutdownAvailable === undefined ? {} : { shutdownAvailable: item.shutdownAvailable }),
+          ...(item.consoleAccessSite === undefined ? {} : { consoleAccessSite: item.consoleAccessSite as string }),
         };
       });
       if (new Set(items.map(({ id }) => id)).size !== items.length) throw new Error("Console 返回了重复的目标集群标识。");

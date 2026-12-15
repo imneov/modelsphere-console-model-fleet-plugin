@@ -59,6 +59,12 @@ function harness(seed = false, wrapBackend?: (base: Transport) => Transport) {
   const backend = wrapBackend ? wrapBackend(rawBackend) : rawBackend;
   const transport: Transport = async (path, init) => {
     calls.push({ path, method: init?.method, body: init?.body ? JSON.parse(String(init.body)) : undefined });
+    if (path.endsWith("/fleet-targets")) {
+      return Response.json({
+        defaultTarget: "default",
+        items: [{ id: "default", label: "当前集群", swissPrefix: "/api/deploy", canDeploy: true, canShutdown: true, canDelete: true }],
+      });
+    }
     const response = await backend(path, init);
     // The preview data omits node names; add stable identities for legacy node hints.
     if (path.endsWith("/nodes")) {
@@ -558,11 +564,15 @@ it("filters models by downloaded model-store files and lets step two pick a down
 
   await configure();
   await ready(() => expect(container.textContent).toContain("/data/model/Qwen/Qwen3-8B"));
+  // Edit custom member YAML first and confirm selecting a downloaded path preserves unrelated edits.
+  await click("编辑 YAML");
+  await input("自定义配置", "env:\n  - name: KEEP_CUSTOM_EDIT\n    value: preserved\n");
   const pathBtn = [...container.querySelectorAll("button")].find((btn) => btn.textContent?.includes("/data/model/Qwen/Qwen3-8B"))!;
   await act(() => pathBtn.click());
   await review();
   const plan = test.calls.filter((call) => call.path.endsWith("/plans")).at(-1)?.body;
   expect(plan?.localPath).toBe("/data/model/Qwen/Qwen3-8B");
+  expect(String(plan?.editsYAML ?? "")).toContain("KEEP_CUSTOM_EDIT");
   // Step 3 shows the configured weight path read-only with a jump back to Step 2 instead of a duplicate editor.
   expect(container.textContent).toContain("/data/model/Qwen/Qwen3-8B");
   expect(container.textContent).toContain("返回第 2 步修改参数");

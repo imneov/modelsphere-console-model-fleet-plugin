@@ -292,6 +292,68 @@ func TestFleetDeletionResumesAndWaitsForResources(t *testing.T) {
 	}
 }
 
+func TestFleetDeletionRetriesConsoleGrantCleanupBeforeRemovingAnything(t *testing.T) {
+	f := newDeletionFixture(t)
+	token := strings.Repeat("cleanup-test-", 4)
+	t.Setenv("FLEET_CONSOLE_CLEANUP_TEST", token)
+	requests := make(chan map[string]string, 3)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		route := "/oapis/router.modelsphere.dev/v1alpha1/sites/pilot/namespaces/llm-route/fleets/qwen-dual/access/close"
+		if r.Method != "POST" || r.URL.Path != route || r.Header.Get("Authorization") != "Bearer "+token ||
+			r.Header.Get("Cookie") != "" || r.Header.Get("X-Remote-User") != "" {
+			t.Error("cleanup did not use the scoped Console request")
+		}
+		var body map[string]string
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			t.Error(err)
+		}
+		requests <- body
+		if len(requests) == 1 {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			return
+		}
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	defer server.Close()
+	access := &config.ConsoleAccess{Site: "pilot", URL: server.URL, TokenEnv: "FLEET_CONSOLE_CLEANUP_TEST"}
+	f.s.cfg.InferenceFleets.ConsoleAccess = access
+	f.submit(t)
+	id := f.record(t).Operation.ID
+	f.step(t, deletionAccess)
+	f.step(t, shutdownBlocked)
+	obj, err := f.s.kube.GetModelFleet(t.Context(), fleetTestNamespace, "qwen-dual")
+	if err != nil || fleetMembersDisabled(obj) || f.deletes != 0 {
+		t.Fatalf("cleanup failure changed the Fleet or members: %v", err)
+	}
+	f.s.fleetShutdown = newFleetShutdownStore(f.s.kube, "console-test", "console")
+	f.s.cfg.InferenceFleets.ConsoleAccess = nil
+	f.submit(t)
+	f.step(t, shutdownBlocked)
+	if f.record(t).Operation.AccessSite != "pilot" {
+		t.Fatal("restart lost the requirement to clean Console grants")
+	}
+	f.s.cfg.InferenceFleets.ConsoleAccess = access
+	f.submit(t)
+	f.step(t, shutdownWithdrawing)
+	if f.record(t).Operation.AccessCleanedAt.IsZero() || len(requests) != 2 {
+		t.Fatal("retry did not persist Console cleanup")
+	}
+	for i := 0; i < 2; i++ {
+		body := <-requests
+		if body["deleteTaskID"] != id || body["fleetUID"] != "uid-qwen-dual" || body["clusterUID"] != "target-uid" {
+			t.Fatalf("cleanup identity changed across attempts: %v", body)
+		}
+	}
+	f.withdraw(t)
+	f.step(t, deletionUninstalling)
+	_ = f.dyn.Resource(shutdownPodsGVR).Namespace("models").Delete(t.Context(), "qwen-pod", metav1.DeleteOptions{})
+	f.step(t, deletionFleet)
+	f.step(t, shutdownCompleted)
+	if len(requests) != 0 {
+		t.Fatal("deletion repeated acknowledged cleanup")
+	}
+}
+
 func TestFleetDeletionCleansUpOnlyTheRecordedCARTLease(t *testing.T) {
 	for _, scenario := range []string{"removed", "replacement", "unrelated", "foreign-holder"} {
 		t.Run(scenario, func(t *testing.T) {
