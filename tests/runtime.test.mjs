@@ -112,7 +112,7 @@ test("menus split read-only model showcase and deployments ops cleanly under inf
   assert.deepEqual(definition.menus.map(({ name, path, section, order, icon }) => [name, path, section, order, icon]), [
     ["inference-fleets", "/inference-fleets/models", "inferences", 0, "layers"],
     ["catalog", "/inferences/catalog", "inferences", 1, "library"],
-    ["deployments", "/inference-fleets/deployments", "inferences", 3, "rocket"],
+    ["deployments", "/inference-fleets/deployments", "inferences", 2, "rocket"],
     ["runs", "/inferences/runs", "inferences", 4, "activity"],
     ["nodes", "/inferences/nodes", "resources", 0, "server"],
     ["gpus", "/inferences/gpus", "resources", 1, "cpu"],
