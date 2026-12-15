@@ -458,7 +458,7 @@ function MemberParameters({ api, model, rows, groups, drafts, focused, onFocus, 
       {syncError && <ErrorNotice>{syncError}</ErrorNotice>}
       {synced && <Alert><AlertDescription>已将非硬件绑定通用配置同步至其余推理服务（各服务独立的 GPU 型号、卡数与配方保持不变）。</AlertDescription></Alert>}
       {groupedDownloads.length > 0 && (
-        <div className="fleet:rounded-md fleet:border fleet:border-border fleet:bg-muted/25 fleet:px-3 fleet:py-2.5 fleet:text-xs">
+        <div className="fleet:mx-5 fleet:mt-3 fleet:shrink-0 fleet:rounded-md fleet:border fleet:border-border fleet:bg-muted/25 fleet:px-3 fleet:py-2.5 fleet:text-xs">
           <div className="fleet:flex fleet:flex-wrap fleet:items-center fleet:justify-between fleet:gap-2">
             <span className="fleet:font-medium fleet:text-foreground">
               从「模型文件」快速选用本地权重路径{matchingDownloads.length ? `（匹配当前模型 ${matchingDownloads.length} 个）` : ""}

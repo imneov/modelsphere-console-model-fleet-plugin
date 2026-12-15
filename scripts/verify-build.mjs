@@ -46,6 +46,8 @@ for (const [candidate, declaration] of overviewLayoutRules) {
   assert.match(css.match(pattern)?.[1] ?? '', declaration, `overview CSS missing ${candidate}`);
 }
 assert.ok(css.includes(await readFile('src/creation.css', 'utf8')));
+assert.doesNotMatch(css, /\.fleet-member-editor\s*>\s*div\s*\{/, 'height:100% must not apply to non-editor banners inside .fleet-member-editor');
+assert.match(css, /\.fleet-member-editor-instance\s*>\s*div\s*\{[^}]*height:\s*100%/, '.fleet-member-editor-instance > div must retain full height');
 
 // Load the complete remote bundle against host boundaries. This verifies module
 // initialization and registration, not visual rendering of the host UI components.

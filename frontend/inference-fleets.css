@@ -48,6 +48,9 @@
   .fleet\:mx-1 {
     margin-inline: var(--spacing, 0.25rem);
   }
+  .fleet\:mx-5 {
+    margin-inline: calc(var(--spacing, 0.25rem) * 5);
+  }
   .fleet\:mx-auto {
     margin-inline: auto;
   }
@@ -1689,14 +1692,15 @@
 .fleet-member-card-badges { display: flex; flex-shrink: 0; align-items: center; gap: 4px; }
 .fleet-member-card-badges > * { height: 16px; padding: 0 4px; font-size: 10px; white-space: nowrap; }
 .fleet-member-editor { min-width: 0; min-height: 0; padding: 0; overflow: hidden; }
-.fleet-member-editor > div { height: 100%; min-height: 0; }
 .fleet-review-member { padding: 16px; display: flex; flex-direction: column; gap: 16px; background: color-mix(in srgb,var(--muted) 15%,var(--card)); border: 1px solid var(--border); border-radius: 8px; }
 .fleet-review-mode { margin-top: 12px; display: flex; flex-wrap: wrap; align-items: center; gap: 8px; font-size: 12px; color: var(--muted-foreground); }
 @media (min-width: 960px) { .fleet-deployment-review { grid-template-columns: minmax(0,2fr) minmax(0,1fr); gap: 20px; } }
 @media (max-width: 959px) { .fleet-selection-columns { min-height: 500px; } .fleet-parameter-panel { grid-template-columns: 240px minmax(0,1fr); } }
 @media (max-width: 700px) { .fleet-selection-columns { display: flex; overflow-x: auto; } .fleet-selection-columns > * { flex: 0 0 85%; } .fleet-parameter-panel { grid-template-columns: 170px minmax(0,1fr); } .fleet-member-editor { padding: 12px; } .fleet-wizard-footer { padding: 0 12px; } }
-.fleet-member-editor { display: flex; flex-direction: column; gap: 12px; }
-.fleet-member-editor-instance { flex: 1; min-height: 0; }
+.fleet-member-editor { display: flex; flex-direction: column; gap: 8px; }
+.fleet-member-editor > :not(.fleet-member-editor-instance) { flex-shrink: 0; }
+.fleet-member-editor-instance { display: flex; flex-direction: column; flex: 1; min-height: 0; }
+.fleet-member-editor-instance > div { flex: 1; height: 100%; min-height: 0; }
 .fleet-member-editor-instance[hidden] { display: none; }
 .fleet-member-sync { flex-shrink: 0; display: flex; align-items: center; gap: 10px; font-size: 12px; color: var(--muted-foreground); }
 .fleet-parameter-panel { position: relative; }

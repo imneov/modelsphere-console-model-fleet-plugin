@@ -49,6 +49,8 @@ func TestHandleRequestMetricsQueriesPrometheusAndZeroFills(t *testing.T) {
 		val := "42.4"
 		if strings.Contains(q, "openresty_rejected_total") {
 			val = "3.0"
+		} else if !strings.Contains(q, `label_replace({__name__=~"ai_backend_router_model_.*_result_served_requests_total"}, "metric_name", "$1", "__name__", "(.*)")[1h:1m]`) {
+			t.Errorf("success query must preserve __name__ via label_replace before increase(), got %q", q)
 		}
 		w.Header().Set("Content-Type", "application/json")
 		fmt.Fprintf(w, `{"status":"success","data":{"result":[{"metric":{},"values":[[%d,%q]]}]}}`, hitHour, val)

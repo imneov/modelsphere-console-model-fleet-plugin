@@ -19,8 +19,10 @@ const (
 )
 
 // Query inference request counters across Console router, AI backend router, and engine exporters.
+// Preserve metric names via label_replace before increase() on regex-matched counters so multiple
+// model series on the same gateway pod do not collide with duplicate labelsets (Prometheus HTTP 422).
 const (
-	promSuccessRequestsQuery = `sum(increase(router_requests_total{code=~"2.."}[1h])) or sum(increase({__name__=~"ai_backend_router_model_.*_result_served_requests_total"}[1h])) or sum(increase(sglang:http_requests_total[1h])) or sum(increase(vllm:request_success_total[1h]))`
+	promSuccessRequestsQuery = `sum(increase(router_requests_total{code=~"2.."}[1h])) or sum(increase(label_replace({__name__=~"ai_backend_router_model_.*_result_served_requests_total"}, "metric_name", "$1", "__name__", "(.*)")[1h:1m])) or sum(increase(sglang:http_requests_total[1h])) or sum(increase(vllm:request_success_total[1h]))`
 	promFailedRequestsQuery  = `sum(increase(router_requests_total{code!~"2.."}[1h])) or sum(increase(openresty_rejected_total[1h]))`
 )
 
