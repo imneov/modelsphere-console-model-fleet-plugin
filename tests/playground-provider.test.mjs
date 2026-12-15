@@ -87,9 +87,21 @@ test("only unavailable discovery backends fall back to router models", async () 
   }
 });
 
+test("forbidden fleet backend preserves valid Swiss targets for swiss.view callers", async () => {
+  transport({
+    deployments: [deployment("qwen", "qwen-route")],
+    routes: [{ route: "qwen-route", models: ["Qwen3"] }],
+    failures: { fleets: 403 },
+  });
+  const [target] = await playgroundProvider.load({});
+  assert.equal(target.label, "qwen");
+  assert.equal(target.modelName, "Qwen3");
+  assert.equal(target.status, "ready");
+});
+
 test("authentication, server and transport failures remain errors with no router fallback", async () => {
-  for (const source of ["deployments", "routes", "fleets"]) {
-    for (const status of [401, 403, 500]) {
+  for (const [source, statuses] of [["deployments", [401, 403, 500]], ["routes", [401, 403, 500]], ["fleets", [401, 500]]]) {
+    for (const status of statuses) {
       const calls = transport({ failures: { [source]: status } });
       await assert.rejects(playgroundProvider.load({}), (error) => error.status === status);
       assert.ok(calls.every(({ path }) => path !== "/v1/models"));
