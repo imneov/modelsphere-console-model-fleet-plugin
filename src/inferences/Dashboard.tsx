@@ -9,7 +9,6 @@ import {
   PLAYGROUND_PATH,
   playgroundModelPath,
 } from "./path";
-import { useState, type ReactNode } from "react";
 import { useQueries, useQuery, type UseQueryResult } from "@tanstack/react-query";
 import { Link, useLocation } from "react-router";
 import {
@@ -78,7 +77,6 @@ export const DASHBOARD_PAGE_SIZE = 6;
 
 type Row = Deployment & { key: string; live: UseQueryResult<ReleaseStatus, Error> };
 type FleetRow = Fleet & { key: string };
-type SecondaryTab = "instances" | "activity";
 
 export function InferencesOverview({ session }: ModuleOverviewProps) {
   return (
@@ -94,7 +92,6 @@ function Dashboard({ session }: ModuleOverviewProps) {
   const location = useLocation();
   const { locale } = useShellLocale();
   const { hasPermission } = usePermissions();
-  const [selectedSecondaryTab, setSelectedSecondaryTab] = useState<SecondaryTab>("instances");
 
   const canViewFleets = hasPermission("inference-fleets.view");
   const canViewModelFiles = hasPermission("model-files.view");
@@ -418,11 +415,6 @@ function Dashboard({ session }: ModuleOverviewProps) {
     </Button>
   ) : undefined;
 
-  const tabClass = (active: boolean) =>
-    active
-      ? "fleet:rounded fleet:bg-card fleet:px-2.5 fleet:py-0.5 fleet:text-xs fleet:font-medium fleet:text-foreground fleet:shadow-xs"
-      : "fleet:rounded fleet:px-2.5 fleet:py-0.5 fleet:text-xs fleet:text-muted-foreground fleet:hover:text-foreground";
-
   const serviceTableActions = (
     <div className="fleet:flex fleet:items-center fleet:gap-2.5">
       {createFleetButton}
@@ -433,17 +425,6 @@ function Dashboard({ session }: ModuleOverviewProps) {
         {t("actions.viewAll")}
         <ArrowRight className="size-3.5" />
       </Link>
-    </div>
-  );
-
-  const instanceActivityTabs = (
-    <div role="tablist" aria-label={t("dashboard.modelInstances.viewSwitch")} className="fleet:inline-flex fleet:rounded-md fleet:bg-muted fleet:p-0.5">
-      <button type="button" role="tab" aria-selected={selectedSecondaryTab === "instances"} className={tabClass(selectedSecondaryTab === "instances")} onClick={() => setSelectedSecondaryTab("instances")}>
-        {t("dashboard.modelInstances.tab")}
-      </button>
-      <button type="button" role="tab" aria-selected={selectedSecondaryTab === "activity"} className={tabClass(selectedSecondaryTab === "activity")} onClick={() => setSelectedSecondaryTab("activity")}>
-        {t("dashboard.activityTab")}
-      </button>
     </div>
   );
 
@@ -537,25 +518,14 @@ function Dashboard({ session }: ModuleOverviewProps) {
               )}
             </section>
 
-            <div className="grid min-w-0 gap-4 md:grid-cols-2">
-              {modelFilesAvailable && fleetsAvailable ? (
-                <>
+            <RecentActivityCard runs={runs} />
+
+            {(modelFilesAvailable || fleetsAvailable) && (
+              <div className={modelFilesAvailable && fleetsAvailable ? "grid min-w-0 gap-4 md:grid-cols-2" : "min-w-0"}>
+                {modelFilesAvailable && (
                   <ModelFilesOverview modelFiles={modelFiles} canCreateFleet={canCreateFleet} />
-                  {selectedSecondaryTab === "instances" ? (
-                    <ModelInstancesOverview
-                      rows={sortedInstances}
-                      health={health}
-                      loading={list.isPending}
-                      error={list.error}
-                      onRetry={() => void list.refetch()}
-                      headerTabs={instanceActivityTabs}
-                    />
-                  ) : (
-                    <RecentActivityCard runs={runs} headerTabs={instanceActivityTabs} />
-                  )}
-                </>
-              ) : fleetsAvailable ? (
-                <>
+                )}
+                {fleetsAvailable && (
                   <ModelInstancesOverview
                     rows={sortedInstances}
                     health={health}
@@ -563,17 +533,9 @@ function Dashboard({ session }: ModuleOverviewProps) {
                     error={list.error}
                     onRetry={() => void list.refetch()}
                   />
-                  <RecentActivityCard runs={runs} />
-                </>
-              ) : modelFilesAvailable ? (
-                <>
-                  <ModelFilesOverview modelFiles={modelFiles} canCreateFleet={canCreateFleet} />
-                  <RecentActivityCard runs={runs} />
-                </>
-              ) : (
-                <RecentActivityCard runs={runs} />
-              )}
-            </div>
+                )}
+              </div>
+            )}
           </div>
 
           <aside className="min-w-0 space-y-4">
@@ -589,10 +551,8 @@ function Dashboard({ session }: ModuleOverviewProps) {
 
 function RecentActivityCard({
   runs,
-  headerTabs,
 }: {
   runs: UseQueryResult<{ hasStore?: boolean; runs: Run[] }>;
-  headerTabs?: ReactNode;
 }) {
   const t = useT();
   const p = inferencePath;
@@ -606,13 +566,10 @@ function RecentActivityCard({
         title={t("dashboard.activity")}
         icon={<Activity className="size-4" />}
         actions={
-          <div className="fleet:flex fleet:items-center fleet:gap-2.5">
-            {headerTabs}
-            <Link to={p("runs")} className="inline-flex items-center gap-1 whitespace-nowrap text-xs text-primary hover:underline">
-              {t("actions.viewAll")}
-              <ArrowRight className="size-3.5" />
-            </Link>
-          </div>
+          <Link to={p("runs")} className="inline-flex items-center gap-1 whitespace-nowrap text-xs text-primary hover:underline">
+            {t("actions.viewAll")}
+            <ArrowRight className="size-3.5" />
+          </Link>
         }
         padded={false}
         loading={runs.isPending}
@@ -622,21 +579,23 @@ function RecentActivityCard({
         {shown.length ? (
           <ol className="divide-y divide-border">
             {shown.map((run) => (
-              <li key={run.id} className="space-y-1.5 px-4 py-3">
-                <div className="flex min-w-0 items-center justify-between gap-3">
+              <li key={run.id} className="fleet:flex fleet:flex-wrap fleet:items-center fleet:justify-between fleet:gap-x-3 fleet:gap-y-1 px-4 fleet:py-2.5">
+                <div className="flex min-w-0 items-center gap-2.5">
                   <Link
                     to={p(runsPath(run.release, run.namespace))}
                     className="truncate text-sm font-medium text-primary hover:underline"
                   >
                     {run.release}
                   </Link>
+                  <span className="shrink-0 text-xs text-muted-foreground">
+                    {t(`runsPage.actions.${run.action}`, { defaultValue: run.action })}
+                  </span>
+                </div>
+                <div className="flex shrink-0 items-center gap-3 text-xs text-muted-foreground">
                   <Badge variant={run.error ? "destructive" : run.changed ? "success" : "secondary"}>
                     {t(run.error ? "runs.failed" : run.changed ? "runs.changed" : "runs.unchanged")}
                   </Badge>
-                </div>
-                <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1 text-xs text-muted-foreground">
-                  <span>{t(`runsPage.actions.${run.action}`, { defaultValue: run.action })}</span>
-                  <time dateTime={run.startedAt}>{formatDateTime(run.startedAt)}</time>
+                  <time className="tabular-nums" dateTime={run.startedAt}>{formatDateTime(run.startedAt)}</time>
                 </div>
               </li>
             ))}

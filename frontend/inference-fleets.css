@@ -332,6 +332,9 @@
   .fleet\:gap-x-2 {
     column-gap: calc(var(--spacing, 0.25rem) * 2);
   }
+  .fleet\:gap-x-3 {
+    column-gap: calc(var(--spacing, 0.25rem) * 3);
+  }
   .fleet\:gap-x-4 {
     column-gap: calc(var(--spacing, 0.25rem) * 4);
   }
@@ -343,6 +346,9 @@
   }
   .fleet\:gap-y-0\.5 {
     row-gap: calc(var(--spacing, 0.25rem) * 0.5);
+  }
+  .fleet\:gap-y-1 {
+    row-gap: var(--spacing, 0.25rem);
   }
   .fleet\:gap-y-2 {
     row-gap: calc(var(--spacing, 0.25rem) * 2);

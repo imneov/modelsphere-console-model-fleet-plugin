@@ -137,16 +137,15 @@ describe("upgraded Dashboard overview blocks", () => {
     expect(aside?.textContent ?? "").toContain("代理离线");
     expect(aside?.textContent ?? "").not.toContain("最近操作");
 
-    // Model Instances sits beside Model Files in Row 4, and switches to Recent activity cleanly
+    // Model Instances sits beside Model Files, and Recent Activity renders standalone directly under Model Services
     expect(text).toContain("模型实例");
-    const activityTab = Array.from(container.querySelectorAll('[role="tab"]')).find((el) => el.textContent === "最近操作") as HTMLButtonElement | undefined;
-    expect(activityTab).toBeDefined();
-    await act(() => {
-      activityTab!.click();
-    });
-    const afterSwitch = container.textContent ?? "";
-    expect(afterSwitch).toContain("qwen3-6-35b-a3b-01");
-    expect(afterSwitch).not.toContain("ce2e-82639c9f-a");
+    expect(text).toContain("最近操作");
+    expect(text).toContain("qwen3-6-35b-a3b-01");
+    expect(text).not.toContain("ce2e-82639c9f-a");
+    const sections = Array.from(container.querySelectorAll("section[aria-label]")).map((el) => el.getAttribute("aria-label"));
+    expect(sections.indexOf("最近操作")).toBeGreaterThan(sections.indexOf("模型服务"));
+    expect(sections.indexOf("模型文件")).toBeGreaterThan(sections.indexOf("最近操作"));
+    expect(sections.indexOf("模型实例")).toBeGreaterThan(sections.indexOf("最近操作"));
   });
 
   it("degrades cleanly when optional model-files and fleet backends are unavailable", async () => {
