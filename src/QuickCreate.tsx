@@ -4,7 +4,7 @@ import { stringify } from "yaml";
 import { syncCommonMemberConfig } from "./memberConfig";
 import { useEffect, useId, useImperativeHandle, useMemo, useRef, useState, type FormEvent, type ReactNode, type Ref } from "react";
 import {
-  Alert, AlertDescription, Badge, Button, CodeBlock, Empty, EmptyHeader, EmptyTitle,
+  Alert, AlertDescription, Badge, Button, CodeBlock, ConfirmDialog, Empty, EmptyHeader, EmptyTitle,
   FilterSelect, FormSection, InputGroup,
   InputGroupAddon, InputGroupInput, PropertyList, SectionCard,
   Spinner, Tooltip, TooltipContent, TooltipTrigger,
@@ -741,7 +741,6 @@ function QuickCreateWizard({ api, actor, prefill, canCreate, onBack, onComplete,
   const [appendHardware, setAppendHardware] = useState<string>();
   const [newServiceName, setNewServiceName] = useState<string>();
   const [fields, setFields] = useState({ modelName: "", localPath: "" });
-  const [showMoreConfig, setShowMoreConfig] = useState(false);
   const [preview, setPreview] = useState<Preview>();
   const [previewing, setPreviewing] = useState(false);
   const [previewError, setPreviewError] = useState("");
@@ -753,6 +752,14 @@ function QuickCreateWizard({ api, actor, prefill, canCreate, onBack, onComplete,
   const [execution, setExecution] = useState(saved.execution);
   const [working, setWorking] = useState(false);
   const [cleaning, setCleaning] = useState(false);
+  const [confirmDialog, setConfirmDialog] = useState<{
+    title: string;
+    description: string;
+    confirmLabel: string;
+    cancelLabel?: string;
+    tone?: "default" | "destructive";
+    onConfirm: () => void | Promise<void>;
+  } | null>(null);
   const [touched, setTouched] = useState(false);
   const [problem, setProblem] = useState("");
   const [persistenceError, setPersistenceError] = useState("");
@@ -798,6 +805,15 @@ function QuickCreateWizard({ api, actor, prefill, canCreate, onBack, onComplete,
 
   const weightRecipes = JSON.stringify(rows.map(({ recipe: { id, version } }) => ({ id, version })));
   const defaultPaths = weightDefaults?.recipeKey === weightRecipes ? weightDefaults.paths : [];
+  const configuredWeightPaths = [...new Set(
+    committedRows
+      .map(({ group }) => {
+        const raw = drafts[group.id]?.planRequest?.localPath;
+        return typeof raw === "string" ? raw.trim() : "";
+      })
+      .filter((value): value is string => Boolean(value)),
+  )];
+  const reviewWeightPaths = configuredWeightPaths.length ? configuredWeightPaths : defaultPaths;
 
   useEffect(() => {
     if (!canCreate || !actor.username || saved.error) return;
@@ -1151,7 +1167,6 @@ function QuickCreateWizard({ api, actor, prefill, canCreate, onBack, onComplete,
     setFocusedGroup(undefined);
     setAppendName(undefined);
     setFields({ modelName: defaultServiceName(model.name, site ? [site.fleetNamespace] : undefined), localPath: nextPrefill?.localPath ?? "" });
-    setShowMoreConfig(false);
     setPreview(undefined);
     setProblem("");
   }
@@ -1273,13 +1288,9 @@ function QuickCreateWizard({ api, actor, prefill, canCreate, onBack, onComplete,
     }
   }
 
-  async function abortAndCleanup() {
+  async function executeAbortAndCleanup() {
     if (inFlight.current || !execution || !executionApi?.cleanupFailedCreation) return;
-    const targetName = execution.request.name;
-    const confirmed = window.confirm(
-      `将卸载本次创建在命名空间 ${targetName} 中已安装的推理服务并回收该专用命名空间。确认放弃并清理？`,
-    );
-    if (!confirmed) return;
+    setConfirmDialog(null);
     inFlight.current = true;
     setWorking(true);
     setCleaning(true);
@@ -1325,8 +1336,22 @@ function QuickCreateWizard({ api, actor, prefill, canCreate, onBack, onComplete,
     }
   }
 
-  async function restart() {
+  function abortAndCleanup() {
+    if (inFlight.current || !execution || !executionApi?.cleanupFailedCreation) return;
+    const targetName = execution.request.name;
+    setConfirmDialog({
+      title: "确认放弃并清理",
+      description: `将卸载本次创建在命名空间 ${targetName} 中已安装的推理服务并回收该专用命名空间。确认放弃并清理？`,
+      confirmLabel: "确认清理",
+      cancelLabel: "取消",
+      tone: "destructive",
+      onConfirm: () => executeAbortAndCleanup(),
+    });
+  }
+
+  async function executeRestart() {
     if (inFlight.current || !execution) return;
+    setConfirmDialog(null);
     inFlight.current = true;
     setWorking(true);
     setPersistenceError("");
@@ -1335,8 +1360,6 @@ function QuickCreateWizard({ api, actor, prefill, canCreate, onBack, onComplete,
       if (stored && stored.id !== execution.id) {
         throw new Error("本地创建记录已被其他操作更新，请重新打开向导。");
       }
-      const warning = namespaceRestartWarning(stored ?? execution);
-      if (warning && !window.confirm(warning)) return;
       localStorage.removeItem(recoveryKey);
       onRestart();
     };
@@ -1353,6 +1376,35 @@ function QuickCreateWizard({ api, actor, prefill, canCreate, onBack, onComplete,
       if (mounted.current) setWorking(false);
       inFlight.current = false;
     }
+  }
+
+  function restart() {
+    if (inFlight.current || !execution) return;
+    let current = execution;
+    try {
+      const stored = executionRecord(recoveryKey);
+      if (stored && stored.id !== execution.id) {
+        setPersistenceError("本地创建记录已被其他操作更新，请重新打开向导。");
+        return;
+      }
+      if (stored) current = stored;
+    } catch (error) {
+      setPersistenceError(errorMessage(error));
+      return;
+    }
+    const warning = namespaceRestartWarning(current);
+    if (warning) {
+      setConfirmDialog({
+        title: "确认重新开始",
+        description: warning,
+        confirmLabel: "确认重新开始",
+        cancelLabel: "取消",
+        tone: "destructive",
+        onConfirm: () => executeRestart(),
+      });
+      return;
+    }
+    void executeRestart();
   }
 
   async function submit(event: FormEvent<HTMLFormElement>) {
@@ -1392,7 +1444,20 @@ function QuickCreateWizard({ api, actor, prefill, canCreate, onBack, onComplete,
 
   function leave() {
     if (working) return;
-    if (touched && execution?.phase !== "complete" && !window.confirm("离开后将放弃尚未提交的配置，确认返回模型服务？")) return;
+    if (touched && execution?.phase !== "complete") {
+      setConfirmDialog({
+        title: "确认离开创建向导",
+        description: "离开后将放弃尚未提交的模型服务配置，确认返回吗？",
+        confirmLabel: "放弃并返回",
+        cancelLabel: "继续编辑",
+        tone: "destructive",
+        onConfirm: () => {
+          setConfirmDialog(null);
+          onBack(backTarget);
+        },
+      });
+      return;
+    }
     onBack(backTarget);
   }
 
@@ -1477,9 +1542,9 @@ function QuickCreateWizard({ api, actor, prefill, canCreate, onBack, onComplete,
                   }}/ >}
                 {step === 2 && (
                   <DeploymentReview model={targetModel} site={site} rows={committedRows} fields={fields} onFieldChange={setField}
-                    showMoreConfig={showMoreConfig} onMoreConfigChange={setShowMoreConfig} defaultPaths={defaultPaths}
+                    defaultPaths={reviewWeightPaths}
                     preview={preview} previewReady={!!preview} previewLoading={previewing} previewError={previewError} serviceNameError={serviceNameError}
-                    onEditModel={() => goTo(0)} appendName={appendName} appendHardware={appendHardware} onChooseName={(name) => setField("modelName", name)}
+                    onEditModel={() => goTo(0)} onEditParameters={() => goTo(1)} appendName={appendName} appendHardware={appendHardware} onChooseName={(name) => setField("modelName", name)}
                     newServiceName={newServiceName}>
                     {serviceNameError ? <SectionCard title="推理服务清单预览"><p className="fleet:text-sm fleet:text-muted-foreground">请先修正服务名称后自动生成预览</p></SectionCard> : <DeploymentPreview preview={preview} rows={committedRows} model={targetModel} loading={previewing} error={previewError}
                       changedCounts={Object.fromEntries(Object.entries(drafts).map(([id, draft]) => [id, draft.changedCount ?? 0]))} onRetry={() => setPreviewReload((value) => value + 1)} onEditResources={() => goTo(1)} />}
@@ -1527,5 +1592,20 @@ function QuickCreateWizard({ api, actor, prefill, canCreate, onBack, onComplete,
             </div>
           </footer>
         </form>}
+      <ConfirmDialog
+        open={Boolean(confirmDialog)}
+        onOpenChange={(open) => {
+          if (!open && !working) setConfirmDialog(null);
+        }}
+        tone={confirmDialog?.tone ?? "default"}
+        title={confirmDialog?.title ?? ""}
+        description={confirmDialog?.description}
+        confirmLabel={confirmDialog?.confirmLabel ?? "确认"}
+        cancelLabel={confirmDialog?.cancelLabel ?? "取消"}
+        loading={working}
+        onConfirm={() => {
+          if (confirmDialog) void confirmDialog.onConfirm();
+        }}
+      />
   </div>;
 }

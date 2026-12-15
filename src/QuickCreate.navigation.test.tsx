@@ -561,4 +561,39 @@ it("filters models by downloaded model-store files and lets step two pick a down
   await review();
   const plan = test.calls.filter((call) => call.path.endsWith("/plans")).at(-1)?.body;
   expect(plan?.localPath).toBe("/data/model/Qwen/Qwen3-8B");
+  // Step 3 shows the configured weight path read-only with a jump back to Step 2 instead of a duplicate editor.
+  expect(container.textContent).toContain("/data/model/Qwen/Qwen3-8B");
+  expect(container.textContent).toContain("返回第 2 步修改参数");
+  expect(container.querySelector('button[aria-label="编辑更多配置"]')).toBeNull();
+}, 15_000);
+
+it("uses ConfirmDialog instead of window.confirm when leaving after edits and hides draft-member placeholder", async () => {
+  const originalConfirm = window.confirm;
+  const nativeConfirm = vi.fn(() => {
+    throw new Error("window.confirm must not be called");
+  });
+  window.confirm = nativeConfirm;
+  try {
+    const test = harness(false);
+    await mount(test);
+    await configure();
+    // Step 2 operations tab must not leak the internal "draft-member" placeholder.
+    const opsTab = [...container.querySelectorAll("button")].find((btn) => btn.textContent?.includes("运维") || btn.textContent?.includes("访问"));
+    if (opsTab) {
+      await act(() => opsTab.click());
+      expect(container.innerHTML).not.toContain('placeholder="draft-member"');
+    }
+    await review();
+    await input("服务名称", "custom-edited-name");
+    await click("返回模型服务");
+    expect(nativeConfirm).not.toHaveBeenCalled();
+    expect(document.body.textContent).toContain("确认离开创建向导");
+    expect(test.back).not.toHaveBeenCalled();
+    const confirmLeave = [...document.body.querySelectorAll("button")].find((btn) => btn.textContent?.trim() === "放弃并返回")!;
+    expect(confirmLeave).toBeTruthy();
+    await act(() => confirmLeave.click());
+    expect(test.back).toHaveBeenCalledTimes(1);
+  } finally {
+    window.confirm = originalConfirm;
+  }
 }, 15_000);

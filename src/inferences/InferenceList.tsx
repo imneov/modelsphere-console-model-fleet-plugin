@@ -40,6 +40,13 @@ const FILTER_STATES = ["serving", "loading", "stalled", "noPods", "applying", "u
 const LIST_STATES = [...FILTER_STATES, "applied"];
 const PAGE_SIZES = [10, 25, 50, 100];
 
+const DEFAULT_INSTANCE_COLUMNS: Record<string, boolean> = {
+  route: false,
+  chart: false,
+  revision: false,
+  drift: false,
+};
+
 type Row = Deployment & { key: string };
 
 export function InferenceList({ embedded = false, fleets, membershipApi, onRefreshMembership }: { embedded?: boolean; fleets?: Fleet[]; membershipApi?: FleetApi; onRefreshMembership?: () => void } = {}) {
@@ -50,7 +57,7 @@ export function InferenceList({ embedded = false, fleets, membershipApi, onRefre
   const qc = useQueryClient();
   const location = useLocation();
   const [view, setView] = useListState("inferences.instances", location.state?.listEntry ?? location.key, {
-    page: 1, pageSize: 25, columns: {} as Record<string, boolean>,
+    page: 1, pageSize: 25, columns: DEFAULT_INSTANCE_COLUMNS,
   });
   const { page, pageSize } = view;
   const setPage = (page: number) => setView((current) => ({ ...current, page }));
@@ -149,7 +156,7 @@ export function InferenceList({ embedded = false, fleets, membershipApi, onRefre
     {
       key: "release",
       title: t("list.columns.name"),
-      width: 196,
+      width: 176,
       fixed: "left",
       hideable: false,
       render: (d) => (
@@ -171,7 +178,7 @@ export function InferenceList({ embedded = false, fleets, membershipApi, onRefre
       ),
     },
     {
-      key: "fleet", title: t("list.columns.fleet"), width: 196,
+      key: "fleet", title: t("list.columns.fleet"), width: 164,
       render: (d) => {
         const members = ownerships?.byRelease.get(`${d.namespace}/${d.release}`) ?? [];
         return members.length ? <div className="space-y-1">{members.map(({ fleet, member, tier }) =>
@@ -185,7 +192,7 @@ export function InferenceList({ embedded = false, fleets, membershipApi, onRefre
     {
       key: "state",
       title: t("list.columns.state"),
-      width: 112,
+      width: 104,
       render: (d) => {
         const { state, live } = rowLiveState(d);
         const suffix = live && live.total > 0 && (state.key === "serving" || state.key === "loading" || state.key === "stalled")
@@ -204,18 +211,29 @@ export function InferenceList({ embedded = false, fleets, membershipApi, onRefre
         </div>
       ) : t("list.untracked"),
     },
-    { key: "namespace", title: t("list.columns.namespace"), width: 136 },
+    { key: "namespace", title: t("list.columns.namespace"), width: 128 },
     {
       key: "route",
       title: t("list.columns.route"),
+      width: 132,
       render: (d) => (d.route ? <ValueText value={`/${d.route}/`} mono truncate valueClassName="text-xs" /> : <span className="text-muted-foreground">-</span>),
     },
-    { key: "chart", title: t("list.columns.chart"), width: 120, render: (d) => <span className="text-sm">{d.chart || "-"}</span> },
+    {
+      key: "chart",
+      title: t("list.columns.chart"),
+      width: 132,
+      render: (d) => (
+        <span className="text-sm">
+          {d.chart || "-"}
+          {d.revision !== undefined && <span className="ml-1 text-xs tabular-nums text-muted-foreground">r{d.revision}</span>}
+        </span>
+      ),
+    },
     { key: "revision", title: t("list.columns.revision"), width: 56, render: (d) => <span className="tabular-nums">{d.revision ?? "-"}</span> },
     {
       key: "updated",
       title: t("list.columns.updated"),
-      width: 164,
+      width: 148,
       render: (d) => <span className="tabular-nums">{d.updated ? formatDateTime(d.updated) : "-"}</span>,
     },
     {

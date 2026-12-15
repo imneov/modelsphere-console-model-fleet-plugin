@@ -635,7 +635,7 @@
       "affinityUndo": "撤销",
       "priorityClass": "优先级类",
       "scheduler": "调度器",
-      "localPath": "模型路径",
+      "localPath": "模型权重目录",
       "localPathHint": "覆盖站点配置里的路径模板",
       "inputExample": "例如 {example}",
       "inputRequired": "必填：变体没有默认值，站点配置也没有答案",

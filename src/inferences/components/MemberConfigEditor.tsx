@@ -218,6 +218,8 @@ function MemberConfigEditorBody(props: InferenceMemberConfigEditorProps) {
   const dirtyCallback = useRef(props.onDirtyChange);
   dirtyCallback.current = props.onDirtyChange;
   const pinnedNode = context?.nodes.find((node) => node.Name === props.initialPlanRequest.node);
+  const isDraftMode = props.namespace === "draft" && props.release === "draft-member";
+  const displayDefaultId = isDraftMode ? "" : props.release;
   const effectiveGroup = useMemo(() => pinnedNode ? { ...props.gpuGroup, cardsByNode: [pinnedNode.GPUs], freeByNode: pinnedNode.gpusFree === undefined ? undefined : [pinnedNode.gpusFree], freeCards: pinnedNode.gpusFree } : props.gpuGroup, [props.gpuGroup, pinnedNode]);
 
   useEffect(() => {
@@ -1013,7 +1015,7 @@ function MemberConfigEditorBody(props: InferenceMemberConfigEditorProps) {
                 <WizardRuntimeStep
                   form={form}
                   onChange={change}
-                  defaultId={props.release}
+                  defaultId={displayDefaultId}
                   submitted={false}
                   entry={entry}
                   inputs={inputs}
@@ -1145,7 +1147,7 @@ function MemberConfigEditorBody(props: InferenceMemberConfigEditorProps) {
                   onChange={change}
                   variant={variant}
                   profile={context.profile}
-                  defaultId={props.release}
+                  defaultId={displayDefaultId}
                   routeEntrypointMissing={!context.profile?.route?.nginxService}
                   recovery={recovery}
                   onRecoveryChange={(patch) => {

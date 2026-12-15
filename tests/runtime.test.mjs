@@ -110,10 +110,10 @@ test("legacy deploy redirect removes only deploy and carries every prefill with 
 
 test("menus split read-only model showcase and deployments ops cleanly under inferences", () => {
   assert.deepEqual(definition.menus.map(({ name, path, section, order, icon }) => [name, path, section, order, icon]), [
-    ["inference-fleets", "/inference-fleets/models", "inferences", 0, "layers"],
-    ["catalog", "/inferences/catalog", "inferences", 1, "library"],
-    ["deployments", "/inference-fleets/deployments", "inferences", 2, "rocket"],
-    ["runs", "/inferences/runs", "inferences", 3, "activity"],
+    ["catalog", "/inferences/catalog", "inferences", 0, "library"],
+    ["inference-fleets", "/inference-fleets/models", "inferences", 2, "layers"],
+    ["deployments", "/inference-fleets/deployments", "inferences", 3, "rocket"],
+    ["runs", "/inferences/runs", "inferences", 4, "activity"],
     ["nodes", "/inferences/nodes", "resources", 0, "server"],
     ["gpus", "/inferences/gpus", "resources", 1, "cpu"],
     ["site-profile", "/inferences/site-profile", "system", 3, "sliders-horizontal"],
@@ -127,7 +127,7 @@ test("menus split read-only model showcase and deployments ops cleanly under inf
 });
 
 test("catalog topbar, overview and Playground provider are registered once", () => {
-  assert.deepEqual(definition.topbarItems, [{ id: "catalog", label: "模型广场", i18nKey: "menu.catalogTopbar", to: "/inferences/catalog", icon: "library", permission: "swiss.view" }]);
+  assert.deepEqual(definition.topbarItems, [{ id: "catalog", label: "模型库", i18nKey: "menu.catalogTopbar", to: "/inferences/catalog", icon: "library", permission: "swiss.view" }]);
   assert.equal(definition.overviewWidgets.length, 1);
   assert.equal(definition.overviewWidgets[0].id, "inferences");
   assert.equal(definition.overviewWidgets[0].permission, "swiss.view");

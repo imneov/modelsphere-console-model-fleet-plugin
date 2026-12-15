@@ -144,9 +144,6 @@
   .fleet\:h-9 {
     height: calc(var(--spacing, 0.25rem) * 9);
   }
-  .fleet\:h-12 {
-    height: calc(var(--spacing, 0.25rem) * 12);
-  }
   .fleet\:h-auto {
     height: auto;
   }

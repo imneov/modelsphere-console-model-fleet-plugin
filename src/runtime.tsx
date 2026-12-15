@@ -166,10 +166,10 @@ function MemberServicePage() {
 }
 
 const menus: PluginMenu[] = [
-  { name: "inference-fleets", title: "模型服务", path: showcasePath, icon: "layers", section: "inferences", order: 0, scope: "platform", i18nKey: "menu.fleets" },
-  { name: "catalog", title: "模型库", path: "/inferences/catalog", icon: "library", section: "inferences", order: 1, authKey: "swiss.view", scope: "platform", i18nKey: "menu.catalog" },
-  { name: "deployments", title: "部署管理", path: deploymentsPath, icon: "rocket", section: "inferences", order: 2, scope: "platform", i18nKey: "menu.deployments" },
-  { name: "runs", title: "操作记录", path: "/inferences/runs", icon: "activity", section: "inferences", order: 3, authKey: "swiss.view", scope: "platform", i18nKey: "menu.runs" },
+  { name: "catalog", title: "模型库", path: "/inferences/catalog", icon: "library", section: "inferences", order: 0, authKey: "swiss.view", scope: "platform", i18nKey: "menu.catalog" },
+  { name: "inference-fleets", title: "模型服务", path: showcasePath, icon: "layers", section: "inferences", order: 2, scope: "platform", i18nKey: "menu.fleets" },
+  { name: "deployments", title: "部署管理", path: deploymentsPath, icon: "rocket", section: "inferences", order: 3, scope: "platform", i18nKey: "menu.deployments" },
+  { name: "runs", title: "操作记录", path: "/inferences/runs", icon: "activity", section: "inferences", order: 4, authKey: "swiss.view", scope: "platform", i18nKey: "menu.runs" },
   { name: "nodes", title: "节点", path: "/inferences/nodes", icon: "server", section: "resources", order: 0, authKey: "swiss.view", scope: "platform", i18nKey: "menu.nodes" },
   { name: "gpus", title: "算力卡", path: "/inferences/gpus", icon: "cpu", section: "resources", order: 1, authKey: "swiss.view", scope: "platform", i18nKey: "menu.gpus" },
   { name: "site-profile", title: "站点配置", path: "/inferences/site-profile", icon: "sliders-horizontal", section: "system", order: 3, authKey: "swiss.view", scope: "platform", i18nKey: "menu.siteProfile" },
@@ -217,11 +217,11 @@ createPlugin({
   menus,
   components: { ListPage, ModelServicesPage, DeploymentsPage, CreatePage, MemberServicePage, MemberConfigEditor },
   routes,
-  topbarItems: [{ id: "catalog", label: "模型广场", i18nKey: "menu.catalogTopbar", to: "/inferences/catalog", icon: "library", permission: "swiss.view" }],
+  topbarItems: [{ id: "catalog", label: "模型库", i18nKey: "menu.catalogTopbar", to: "/inferences/catalog", icon: "library", permission: "swiss.view" }],
   overviewWidgets: [{ id: "inferences", component: InferencesOverview, permission: "swiss.view" }],
   playgroundTargets: [playgroundProvider],
   translations: {
-    "zh-CN": { "menu.fleets": "模型服务", "menu.catalog": "模型库", "menu.deployments": "部署管理", "menu.runs": "操作记录", "menu.nodes": "节点", "menu.gpus": "算力卡", "menu.siteProfile": "站点配置", "menu.catalogTopbar": "模型广场" },
-    "en-US": { "menu.fleets": "Model Services", "menu.catalog": "Model Library", "menu.deployments": "Deployments", "menu.runs": "Activity", "menu.nodes": "Nodes", "menu.gpus": "Accelerators", "menu.siteProfile": "Site Profile", "menu.catalogTopbar": "Model Hub" },
+    "zh-CN": { "menu.fleets": "模型服务", "menu.catalog": "模型库", "menu.deployments": "部署管理", "menu.runs": "操作记录", "menu.nodes": "节点", "menu.gpus": "算力卡", "menu.siteProfile": "站点配置", "menu.catalogTopbar": "模型库" },
+    "en-US": { "menu.fleets": "Model Services", "menu.catalog": "Model Library", "menu.deployments": "Deployments", "menu.runs": "Activity", "menu.nodes": "Nodes", "menu.gpus": "Accelerators", "menu.siteProfile": "Site Profile", "menu.catalogTopbar": "Model Library" },
   },
 });
