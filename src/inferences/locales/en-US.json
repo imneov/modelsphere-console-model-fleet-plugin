@@ -13,6 +13,7 @@
     "gpusUsed": "Allocated GPUs",
     "catalog": "Model library",
     "activity": "Recent activity",
+    "activityTab": "Activity",
     "instances": "Ready instances",
     "serving": "Serving",
     "failedServices": "Failed",
@@ -61,6 +62,8 @@
     },
     "modelFiles": {
       "title": "Model Files",
+      "tab": "Files",
+      "viewSwitch": "Switch between model files and recent activity",
       "readyWeights": "Ready weights",
       "uniqueCount": "({n} models)",
       "activeTasks": "Downloading / pending",

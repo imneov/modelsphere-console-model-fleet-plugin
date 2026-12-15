@@ -9,7 +9,7 @@ import {
   PLAYGROUND_PATH,
   playgroundModelPath,
 } from "./path";
-import { useState } from "react";
+import { useState, type ReactNode } from "react";
 import { useQueries, useQuery, type UseQueryResult } from "@tanstack/react-query";
 import { Link, useLocation } from "react-router";
 import {
@@ -78,6 +78,7 @@ export const DASHBOARD_PAGE_SIZE = 6;
 type Row = Deployment & { key: string; live: UseQueryResult<ReleaseStatus, Error> };
 type FleetRow = Fleet & { key: string };
 type ServiceTab = "fleets" | "instances";
+type SecondaryTab = "files" | "activity";
 
 export function InferencesOverview({ session }: ModuleOverviewProps) {
   return (
@@ -94,6 +95,7 @@ function Dashboard({ session }: ModuleOverviewProps) {
   const { locale } = useShellLocale();
   const { hasPermission } = usePermissions();
   const [selectedServiceTab, setSelectedServiceTab] = useState<ServiceTab | null>(null);
+  const [selectedSecondaryTab, setSelectedSecondaryTab] = useState<SecondaryTab | null>(null);
 
   const canViewFleets = hasPermission("inference-fleets.view");
   const canViewModelFiles = hasPermission("model-files.view");
@@ -163,6 +165,7 @@ function Dashboard({ session }: ModuleOverviewProps) {
 
   const activeServiceTab: ServiceTab = selectedServiceTab ?? (fleetsAvailable ? "fleets" : "instances");
   const modelFilesAvailable = canViewModelFiles && modelFiles.data !== null && modelFiles.data !== undefined;
+  const activeSecondaryTab: SecondaryTab = selectedSecondaryTab ?? (modelFilesAvailable ? "files" : "activity");
   const fileSummary = modelFilesAvailable ? summarizeModelFiles(modelFiles.data!) : null;
   const canCreateFleet = hasPermission("inference-fleets.create") && Boolean(cluster.data?.allowDeploy);
   const createState = { from: location.pathname + location.search + location.hash, originState: location.state };
@@ -446,7 +449,16 @@ function Dashboard({ session }: ModuleOverviewProps) {
     </div>
   );
 
-  const recentCard = <RecentActivityCard runs={runs} />;
+  const secondaryTabs = modelFilesAvailable ? (
+    <div role="tablist" aria-label={t("dashboard.modelFiles.viewSwitch")} className="fleet:inline-flex fleet:rounded-md fleet:bg-muted fleet:p-0.5">
+      <button type="button" role="tab" aria-selected={activeSecondaryTab === "files"} className={tabClass(activeSecondaryTab === "files")} onClick={() => setSelectedSecondaryTab("files")}>
+        {t("dashboard.modelFiles.tab")}
+      </button>
+      <button type="button" role="tab" aria-selected={activeSecondaryTab === "activity"} className={tabClass(activeSecondaryTab === "activity")} onClick={() => setSelectedSecondaryTab("activity")}>
+        {t("dashboard.activityTab")}
+      </button>
+    </div>
+  ) : null;
 
   return (
     <FleetStatusLocale.Provider value={locale}>
@@ -539,23 +551,17 @@ function Dashboard({ session }: ModuleOverviewProps) {
             </section>
 
             <div className="grid min-w-0 gap-4 md:grid-cols-2">
-              {modelFilesAvailable ? (
-                <>
-                  <ModelFilesOverview modelFiles={modelFiles} canCreateFleet={canCreateFleet} />
-                  <ResourceOverview nodes={nodes} modelFiles={modelFiles} />
-                </>
+              <ResourceOverview nodes={nodes} modelFiles={modelFilesAvailable ? modelFiles : undefined} />
+              {activeSecondaryTab === "files" && modelFilesAvailable ? (
+                <ModelFilesOverview modelFiles={modelFiles} canCreateFleet={canCreateFleet} headerTabs={secondaryTabs} />
               ) : (
-                <>
-                  <ResourceOverview nodes={nodes} />
-                  {recentCard}
-                </>
+                <RecentActivityCard runs={runs} headerTabs={secondaryTabs} />
               )}
             </div>
           </div>
 
           <aside className="min-w-0 space-y-4">
             <ClusterOverview cluster={cluster} nodes={nodes} modelFiles={modelFiles} apiAccess={apiAccess} />
-            {modelFilesAvailable && recentCard}
             {session}
           </aside>
         </div>
@@ -564,7 +570,13 @@ function Dashboard({ session }: ModuleOverviewProps) {
   );
 }
 
-function RecentActivityCard({ runs }: { runs: UseQueryResult<{ hasStore?: boolean; runs: Run[] }> }) {
+function RecentActivityCard({
+  runs,
+  headerTabs,
+}: {
+  runs: UseQueryResult<{ hasStore?: boolean; runs: Run[] }>;
+  headerTabs?: ReactNode;
+}) {
   const t = useT();
   const p = inferencePath;
   const raw = runs.data?.runs ?? [];
@@ -577,10 +589,13 @@ function RecentActivityCard({ runs }: { runs: UseQueryResult<{ hasStore?: boolea
         title={t("dashboard.activity")}
         icon={<Activity className="size-4" />}
         actions={
-          <Link to={p("runs")} className="inline-flex items-center gap-1 whitespace-nowrap text-xs text-primary hover:underline">
-            {t("actions.viewAll")}
-            <ArrowRight className="size-3.5" />
-          </Link>
+          <div className="fleet:flex fleet:items-center fleet:gap-2.5">
+            {headerTabs}
+            <Link to={p("runs")} className="inline-flex items-center gap-1 whitespace-nowrap text-xs text-primary hover:underline">
+              {t("actions.viewAll")}
+              <ArrowRight className="size-3.5" />
+            </Link>
+          </div>
         }
         padded={false}
         loading={runs.isPending}

@@ -1,3 +1,4 @@
+import type { ReactNode } from "react";
 import type { UseQueryResult } from "@tanstack/react-query";
 import { Link, useLocation } from "react-router";
 import { ArrowRight, FolderKanban, HardDrive, TriangleAlert } from "lucide-react";
@@ -16,9 +17,11 @@ const PREVIEW_LIMIT = 4;
 export function ModelFilesOverview({
   modelFiles,
   canCreateFleet,
+  headerTabs,
 }: {
   modelFiles: UseQueryResult<ModelFilesSnapshot | null>;
   canCreateFleet: boolean;
+  headerTabs?: ReactNode;
 }) {
   const t = useT();
   const location = useLocation();
@@ -42,10 +45,13 @@ export function ModelFilesOverview({
         title={t("dashboard.modelFiles.title")}
         icon={<FolderKanban className="size-4" />}
         actions={
-          <Link to={MODEL_FILES_PATH} className="inline-flex items-center gap-1 whitespace-nowrap text-xs text-primary hover:underline">
-            {t("actions.viewAll")}
-            <ArrowRight className="size-3.5" />
-          </Link>
+          <div className="fleet:flex fleet:items-center fleet:gap-2.5">
+            {headerTabs}
+            <Link to={MODEL_FILES_PATH} className="inline-flex items-center gap-1 whitespace-nowrap text-xs text-primary hover:underline">
+              {t("actions.viewAll")}
+              <ArrowRight className="size-3.5" />
+            </Link>
+          </div>
         }
         padded={false}
         loading={modelFiles.isPending}

@@ -13,6 +13,7 @@
     "gpusUsed": "已分配 GPU",
     "catalog": "模型库",
     "activity": "最近操作",
+    "activityTab": "最近操作",
     "instances": "就绪实例",
     "serving": "可用服务",
     "failedServices": "异常服务",
@@ -61,6 +62,8 @@
     },
     "modelFiles": {
       "title": "模型文件",
+      "tab": "模型文件",
+      "viewSwitch": "切换模型文件与最近操作",
       "readyWeights": "已就绪权重",
       "uniqueCount": "({n} 模型)",
       "activeTasks": "下载 / 等待中",

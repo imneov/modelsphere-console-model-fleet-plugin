@@ -127,14 +127,23 @@ describe("upgraded Dashboard overview blocks", () => {
     expect(text).toContain("节点 h800-36 下载代理未就绪");
     expect(text).toContain("代理离线");
 
-    // API Access KPI & Cluster Info
+    // API Access KPI & Cluster Info (aside keeps Cluster Info only, matching original layout)
     expect(text).toContain("API 接入");
     expect(text).toContain("活跃密钥 3 个");
     expect(text).toContain("Console /v1 正常");
+    const aside = container.querySelector("aside");
+    expect(aside?.textContent ?? "").toContain("集群信息");
+    expect(aside?.textContent ?? "").not.toContain("最近操作");
 
-    // Ephemeral canary run filtered when real business run exists
-    expect(text).toContain("qwen3-6-35b-a3b-01");
-    expect(text).not.toContain("ce2e-82639c9f-a");
+    // Switching Row 4 right card to Recent activity filters ephemeral canary noise
+    const activityTab = Array.from(container.querySelectorAll('[role="tab"]')).find((el) => el.textContent === "最近操作") as HTMLButtonElement | undefined;
+    expect(activityTab).toBeDefined();
+    await act(() => {
+      activityTab!.click();
+    });
+    const afterSwitch = container.textContent ?? "";
+    expect(afterSwitch).toContain("qwen3-6-35b-a3b-01");
+    expect(afterSwitch).not.toContain("ce2e-82639c9f-a");
   });
 
   it("degrades cleanly when optional model-files and fleet backends are unavailable", async () => {
