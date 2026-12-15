@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"strings"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
@@ -95,4 +96,41 @@ func (k *Kube) DeleteModelFleet(ctx context.Context, obj *unstructured.Unstructu
 	return k.dyn.Resource(ModelFleetsGVR).Namespace(obj.GetNamespace()).Delete(ctx, obj.GetName(), metav1.DeleteOptions{
 		Preconditions: &metav1.Preconditions{UID: &uid, ResourceVersion: &version},
 	})
+}
+
+func (k *Kube) AppendModelFleetMembers(ctx context.Context, obj *unstructured.Unstructured, members []any, creationAnnotation string) (*unstructured.Unstructured, error) {
+	if obj == nil || obj.GetNamespace() == "" || obj.GetName() == "" || obj.GetUID() == "" || obj.GetResourceVersion() == "" {
+		return nil, fmt.Errorf("model fleet namespace, name, UID and resource version are required")
+	}
+	if len(members) == 0 {
+		return nil, fmt.Errorf("model fleet members are required")
+	}
+	type operation struct {
+		Op    string `json:"op"`
+		Path  string `json:"path"`
+		Value any    `json:"value"`
+	}
+	patch := []operation{{Op: "test", Path: "/metadata/uid", Value: obj.GetUID()}, {Op: "test", Path: "/metadata/resourceVersion", Value: obj.GetResourceVersion()}}
+	if _, found, err := unstructured.NestedSlice(obj.Object, "spec", "members"); err != nil {
+		return nil, err
+	} else if !found {
+		patch = append(patch, operation{Op: "add", Path: "/spec/members", Value: []any{}})
+	}
+	for _, member := range members {
+		patch = append(patch, operation{Op: "add", Path: "/spec/members/-", Value: member})
+	}
+	if creationAnnotation != "" {
+		const annotation = "console.modelsphere.dev/fleet-creation"
+		if obj.GetAnnotations() == nil {
+			patch = append(patch, operation{Op: "add", Path: "/metadata/annotations", Value: map[string]string{annotation: creationAnnotation}})
+		} else {
+			path := strings.NewReplacer("~", "~0", "/", "~1").Replace(annotation)
+			patch = append(patch, operation{Op: "add", Path: "/metadata/annotations/" + path, Value: creationAnnotation})
+		}
+	}
+	data, err := json.Marshal(patch)
+	if err != nil {
+		return nil, err
+	}
+	return k.dyn.Resource(ModelFleetsGVR).Namespace(obj.GetNamespace()).Patch(ctx, obj.GetName(), types.JSONPatchType, data, metav1.PatchOptions{FieldManager: "console-inference-fleets", FieldValidation: metav1.FieldValidationStrict})
 }

@@ -5,6 +5,8 @@ export const statusLabels = {
   "服务已关闭": "Service off",
   "流量异常": "Policy error",
   "已就绪": "Ready",
+  "就绪": "Ready",
+  "全部": "All",
   "待就绪": "Pending",
   "开机中": "Starting",
   "关机中": "Stopping",

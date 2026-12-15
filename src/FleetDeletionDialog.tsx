@@ -45,7 +45,7 @@ export function FleetDeletionDialog({ fleet, api, canDelete, onClose, onRefresh 
   const members = operation?.members ?? fleet.creation?.request.members ?? [];
   const canRetry = canDelete && operation?.phase === "blocked";
   if (canDelete && (!operation || (canRetry && confirmingRetry))) {
-    return <ConfirmDialog open title={operation ? "继续删除模型服务" : "彻底删除模型服务"} action="删除"
+    return <ConfirmDialog open title={operation ? "继续删除模型服务" : "删除模型服务"} action="删除"
       items={[{ name: fleetServiceName(fleet), id: name }]} itemsLabel="将要删除的模型服务"
       description={<>
         将关闭模型服务并卸载关联的推理实例，进行中的请求可能中断。删除后无法通过开机恢复。服务创建的专用命名空间将在清空后回收。已有命名空间、模型权重和共享存储保留。无法安全清理时会停止并报告原因。

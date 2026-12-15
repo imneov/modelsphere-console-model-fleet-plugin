@@ -1,7 +1,11 @@
 {
   "compilerOptions": {
     "target": "ES2022",
-    "lib": ["ES2023", "DOM", "DOM.Iterable"],
+    "lib": [
+      "ES2023",
+      "DOM",
+      "DOM.Iterable"
+    ],
     "module": "ESNext",
     "moduleResolution": "Bundler",
     "jsx": "react-jsx",
@@ -9,11 +13,37 @@
     "skipLibCheck": true,
     "noEmit": true,
     "paths": {
-      "react": ["./node_modules/@types/react"],
-      "react/*": ["./node_modules/@types/react/*"],
-      "react-dom": ["./node_modules/@types/react-dom"],
-      "react-dom/*": ["./node_modules/@types/react-dom/*"]
-    }
+      "react": [
+        "./node_modules/@types/react"
+      ],
+      "react/*": [
+        "./node_modules/@types/react/*"
+      ],
+      "react-dom": [
+        "./node_modules/@types/react-dom"
+      ],
+      "react-dom/*": [
+        "./node_modules/@types/react-dom/*"
+      ],
+      "@swiss/lib/host": [
+        "./src/swiss/lib/host/console.ts"
+      ],
+      "@swiss/components/ui/*": [
+        "./src/swiss/components/ui/rise/*"
+      ],
+      "@swiss/*": [
+        "./src/swiss/*"
+      ],
+      "@inferences/*": [
+        "./src/inferences/*"
+      ]
+    },
+    "resolveJsonModule": true,
+    "esModuleInterop": true
   },
-  "include": ["src", "preview", "tsup.config.ts"]
+  "include": [
+    "src",
+    "preview",
+    "tsup.config.ts"
+  ]
 }

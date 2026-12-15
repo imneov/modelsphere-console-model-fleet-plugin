@@ -1,3 +1,5 @@
+import { rebindMemberConfigDraft } from "./memberConfig";
+import type { MemberConfigDraft } from "./memberConfigTypes";
 import {
   ApiError,
   formatApiError,
@@ -6,11 +8,24 @@ import {
   type Fleet,
   type FleetApi,
   type FleetCreateRequest,
+  type NameCheckResult,
   type SwissDiff,
   type SwissPlan,
   type SwissPlanRequest,
   type SwissReleaseStatus,
 } from "./api";
+
+export interface PdSpec {
+  colocate: boolean;
+  prefillGpus: number;
+  prefillReplicas: number;
+  prefillSize: number;
+  decodeGpus: number;
+  decodeReplicas: number;
+  decodeSize: number;
+  totalGpus: number;
+  totalNodes: number;
+}
 
 export interface Recipe {
   id: string;
@@ -20,6 +35,8 @@ export interface Recipe {
   gpuProducts: string[];
   gpusPerNode: number;
   nodes: number;
+  topology?: string;
+  pd?: PdSpec;
   engine?: string;
   requiresInputs?: boolean;
   servedName?: string;
@@ -51,6 +68,8 @@ export interface GpuGroup {
   vendor: string;
   product: string;
   resource: string;
+  labelKey?: string;
+  productValues?: string[];
   totalCards: number;
   freeCards?: number;
   cardsByNode: number[];
@@ -96,6 +115,9 @@ export interface CreateInput {
 
 export interface MemberPreview {
   id: string;
+  groupId?: string;
+  selection?: GroupSelection;
+  customized?: boolean;
   release: string;
   namespace: string;
   planHash: string;
@@ -113,6 +135,8 @@ export interface MemberPreview {
 }
 
 export interface Preview {
+  mode: "create" | "append";
+  appendTarget?: NameCheckResult["existingFleet"];
   targetId?: string;
   input: CreateInput;
   members: MemberPreview[];
@@ -147,6 +171,7 @@ interface Recovery {
 
 export interface Execution {
   id: string;
+  mode: "create" | "append";
   actor: OperationActor;
   preview: Preview;
   request: FleetCreateRequest & { operationId: string };
@@ -160,7 +185,72 @@ export interface Execution {
   fleet?: Fleet;
 }
 
+export function isPdRecipe(recipe: Pick<Recipe, "topology" | "pd">): boolean {
+  const topology = recipe.topology?.toLowerCase() ?? "";
+  return Boolean(recipe.pd) || topology === "pd" || topology.includes("disagg") || topology.includes("colocat");
+}
+
+export function recipeUnitCards(recipe: Pick<Recipe, "gpusPerNode" | "nodes" | "pd">): number {
+  if (recipe.pd && recipe.pd.totalGpus > 0) return recipe.pd.totalGpus;
+  return recipe.gpusPerNode * recipe.nodes;
+}
+
+export function recipeUnitNodes(recipe: Pick<Recipe, "nodes" | "pd">): number {
+  if (recipe.pd && recipe.pd.totalNodes > 0) return recipe.pd.totalNodes;
+  return recipe.nodes;
+}
+
+export function recipeResourceLabel(recipe: Pick<Recipe, "gpusPerNode" | "nodes" | "topology" | "pd">): string {
+  if (recipe.pd) {
+    const ratio = `${recipe.pd.prefillReplicas}P+${recipe.pd.decodeReplicas}D`;
+    const kind = recipe.pd.colocate ? "同机 PD" : "PD 分离";
+    return `${kind} (${ratio}) · ${recipe.pd.totalNodes} 节点 · ${recipe.pd.totalGpus} 卡`;
+  }
+  if (isPdRecipe(recipe)) return "PD 分离 · 按角色配置";
+  return `${recipe.nodes} 节点 · ${recipe.nodes * recipe.gpusPerNode} 卡`;
+}
+
+function canPackRequirements(cardsByNode: number[], requirements: number[]): boolean {
+  const remaining = [...cardsByNode];
+  const sorted = [...requirements].sort((a, b) => b - a);
+  for (const needed of sorted) {
+    let bestIndex = -1;
+    let bestLeftover = Infinity;
+    for (let i = 0; i < remaining.length; i++) {
+      if (remaining[i] >= needed && remaining[i] - needed < bestLeftover) {
+        bestLeftover = remaining[i] - needed;
+        bestIndex = i;
+      }
+    }
+    if (bestIndex === -1) return false;
+    remaining[bestIndex] -= needed;
+  }
+  return true;
+}
+
 function maximumReplicas(recipe: Recipe, cardsByNode: number[]) {
+  if (recipe.pd) {
+    const pd = recipe.pd;
+    if (pd.totalGpus < 1 || pd.totalNodes < 1) return 0;
+    if (pd.colocate) {
+      return cardsByNode.reduce((total, cards) => total + Math.floor(cards / pd.totalGpus), 0);
+    }
+    const perReplica: number[] = [];
+    for (let i = 0; i < pd.prefillReplicas * pd.prefillSize; i++) perReplica.push(pd.prefillGpus);
+    for (let i = 0; i < pd.decodeReplicas * pd.decodeSize; i++) perReplica.push(pd.decodeGpus);
+    if (!perReplica.length) return 0;
+    const totalCards = cardsByNode.reduce((sum, cards) => sum + cards, 0);
+    let low = 0;
+    let high = Math.floor(totalCards / pd.totalGpus);
+    while (low < high) {
+      const target = Math.ceil((low + high) / 2);
+      const needed: number[] = [];
+      for (let i = 0; i < target; i++) needed.push(...perReplica);
+      if (canPackRequirements(cardsByNode, needed)) low = target;
+      else high = target - 1;
+    }
+    return low;
+  }
   if (recipe.gpusPerNode < 1 || recipe.nodes < 1) return 0;
   const slots = cardsByNode.map((cards) => Math.floor(cards / recipe.gpusPerNode));
   let low = 0;
@@ -210,7 +300,10 @@ export function matchingRecipes(model: WizardModel, group: GpuGroup): Recipe[] {
 }
 
 export function recipeCapacityError(recipe: Recipe, group: GpuGroup, replicas = 1): string | undefined {
-  const needed = recipe.gpusPerNode * recipe.nodes * replicas;
+  if (isPdRecipe(recipe) && !recipe.pd) {
+    return "正在读取 PD 分离配方的角色卡数配置。";
+  }
+  const needed = recipeUnitCards(recipe) * replicas;
   if (group.freeCards === undefined) return `需要 ${needed} 张 GPU，当前空闲卡数未知。`;
   const counts = `需要 ${needed} 张 GPU，当前空闲 ${group.freeCards} 张`;
   if (group.freeCards < needed) return `${counts}。`;
@@ -229,11 +322,17 @@ export function sortedGpuGroups(model: WizardModel, groups: GpuGroup[]): GpuGrou
 }
 
 export function resourceRange(selection: GroupSelection, recipe: Recipe, group: GpuGroup) {
-  const unit = recipe.gpusPerNode * recipe.nodes;
+  if (isPdRecipe(recipe) && !recipe.pd) {
+    return { minReplicas: 0, maxReplicas: 0, error: "正在读取 PD 分离配方的角色卡数配置，请稍候。" };
+  }
+  const unit = recipeUnitCards(recipe);
   const limit = maximumReplicas(recipe, group.cardsByNode) * unit;
   const { minCards, maxCards } = selection;
   const invalid = (error: string) => ({ minReplicas: 0, maxReplicas: 0, error });
   if (!unit || !limit) return invalid("当前硬件无法部署该配方。");
+  if (isPdRecipe(recipe) && (minCards !== unit || maxCards !== unit)) {
+    return invalid(`PD 分离配方按配方内角色拓扑固定为 ${unit} 卡，如需调整 xPyD 副本请编辑部署 YAML。`);
+  }
   if (!Number.isSafeInteger(minCards) || !Number.isSafeInteger(maxCards) || minCards < unit || maxCards < minCards) {
     return invalid(`最少卡数需从 ${unit} 卡起，最多卡数需大于或等于最少卡数。`);
   }
@@ -246,14 +345,68 @@ export function resourceRange(selection: GroupSelection, recipe: Recipe, group: 
 
 const serviceLabel = /^[a-z](?:[a-z0-9-]*[a-z0-9])?$/;
 
-export async function previewCreation(api: FleetApi, data: WizardData, draft: Omit<CreateInput, "namespace">): Promise<Preview> {
+export function defaultServiceName(modelName: string, reservedNamespaces: string[] = []): string {
+  let name = modelName.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "") || "model-service";
+  if (!/^[a-z]/.test(name)) name = `m-${name}`;
+  name = name.slice(0, 50).replace(/-+$/g, "");
+  if (validateServiceName(name) || reservedNamespaces.includes(name)) {
+    // A suffix alone cannot escape the reserved kube-* prefix.
+    if (name.startsWith("kube-")) name = `m-${name}`;
+    name = `${name.slice(0, 46).replace(/-+$/g, "")}-svc`;
+    const base = name;
+    for (let serial = 2; reservedNamespaces.includes(name); serial++) {
+      const suffix = `-${serial}-svc`;
+      name = `${base.slice(0, 50 - suffix.length).replace(/-+$/g, "")}${suffix}`;
+    }
+  }
+  return name;
+}
+
+export function candidateServiceNames(primary: string, fallbackModel?: string, reservedNamespaces: string[] = [], limit = 8): string[] {
+  if (!Number.isFinite(limit) || limit < 1) return [];
+  const count = Math.floor(limit);
+  const base = defaultServiceName(primary, reservedNamespaces);
+  const candidates = new Set([base]);
+  if (fallbackModel && candidates.size < count) candidates.add(defaultServiceName(fallbackModel, reservedNamespaces));
+  for (let serial = 2; candidates.size < count; serial++) {
+    const suffix = `-${serial}`;
+    const name = `${base.slice(0, 50 - suffix.length).replace(/-+$/g, "")}${suffix}`;
+    if (!validateServiceName(name) && !reservedNamespaces.includes(name)) candidates.add(name);
+  }
+  return [...candidates];
+}
+
+export function isServiceNameConflictError(error: unknown): boolean {
+  return error instanceof ApiError && [
+    "NamespaceConflict",
+    "NamespaceTerminating",
+    "NamespaceUnmanaged",
+    "FleetAlreadyExists",
+    "FleetDeleting",
+    "FleetShuttingDown",
+    "FleetStartupInProgress",
+    "FleetStopped",
+  ].includes(error.code ?? "");
+}
+
+export function validateServiceName(raw: string, fleetNamespace?: string): string | undefined {
+  const name = raw.trim();
+  if (!serviceLabel.test(name) || name.length > 50) {
+    return "服务名称须以小写字母开头，使用小写字母、数字或连字符，以字母或数字结尾，最多 50 个字符。";
+  }
+  if (["default", "llm-route", fleetNamespace].includes(name) || name.startsWith("kube-")) {
+    return "该服务名称为保留命名空间，请使用其他名称。";
+  }
+}
+
+export async function previewCreation(api: FleetApi, data: WizardData, draft: Omit<CreateInput, "namespace">, configDrafts: Record<string, MemberConfigDraft> = {}): Promise<Preview> {
   const fleetName = draft.fleetName.trim();
-  const input = { ...draft, fleetName, namespace: fleetName, localPath: draft.localPath.trim() };
+  const input = { ...draft, members: draft.members.map((selection) => configDrafts[selection.groupId] ? { ...configDrafts[selection.groupId].selection, groupId: selection.groupId } : selection), fleetName, namespace: fleetName, localPath: draft.localPath.trim() };
   if (api.targetId !== data.targetId) throw new Error("部署预览与所选目标集群不一致。");
   if (!data.allowDeploy) throw new Error("当前站点未开放推理部署。");
   if (!data.gateway) throw new Error("站点配置缺少对外网关地址，请先设置路由的网关地址。");
-  if (!serviceLabel.test(input.fleetName) || input.fleetName.length > 50) throw new Error("服务名称须以小写字母开头，使用小写字母、数字或连字符，以字母或数字结尾，最多 50 个字符。");
-  if (["default", "llm-route", data.fleetNamespace].includes(input.fleetName) || input.fleetName.startsWith("kube-")) throw new Error("该服务名称为保留命名空间，请使用其他名称。");
+  const serviceNameError = validateServiceName(input.fleetName, data.fleetNamespace);
+  if (serviceNameError) throw new Error(serviceNameError);
   if (!input.modelName.trim() || Array.from(input.modelName).length > 200) throw new Error("请输入不超过 200 个字符的名称。");
   if (input.localPath && !input.localPath.startsWith("/")) throw new Error("权重目录必须填写绝对路径。");
   if (!input.members.length || input.members.length > 32) throw new Error("请选择 1 至 32 个 GPU 资源组。");
@@ -263,14 +416,27 @@ export async function previewCreation(api: FleetApi, data: WizardData, draft: Om
   const selected = new Set<string>();
   const fleets = await api.listFleets();
   if (fleets.namespace !== data.fleetNamespace) throw new Error("Fleet 站点命名空间已变更，请重新加载创建页面。");
-  if (fleets.items.some((fleet) => fleet.metadata.name === input.fleetName || fleet.spec.modelName === input.modelName)) {
-    throw new Error(`模型服务 ${input.fleetName} 已存在。`);
+  const aliasConflict = fleets.items.find((fleet) => fleet.metadata.name !== input.fleetName && fleet.spec.modelName === input.modelName);
+  if (aliasConflict) {
+    throw new Error(`名称 ${input.modelName} 已被模型服务 ${aliasConflict.metadata.name} 使用。`);
   }
 
-  await api.validateName(input.fleetName);
+  const checked = await api.validateName(input.fleetName);
+  const mode = checked.mode;
+  const appendTarget = checked.existingFleet;
+  if (mode === "append" && !appendTarget) throw new Error("目标模型服务不存在，请重新检查。");
+  if (mode === "append" && appendTarget!.modelName !== input.modelName) {
+    throw new Error("目标模型服务的模型名称不一致，请重新检查。");
+  }
+  if ((mode === "append" ? appendTarget!.memberCount : 0) + input.members.length > 32) {
+    throw new Error("模型服务最多可包含 32 个成员。");
+  }
+  const memberNames = new Set(appendTarget?.memberNames ?? []);
+  const releaseNames = new Set(appendTarget?.releaseNames ?? []);
+  let nextMemberIndex = checked.nextMemberIndex;
 
   const members = [];
-  for (const [index, selection] of input.members.entries()) {
+  for (const selection of input.members) {
     if (selected.has(selection.groupId)) throw new Error("同一个 GPU 资源组只能添加一次。");
     selected.add(selection.groupId);
     const group = data.gpuGroups.find((candidate) => candidate.id === selection.groupId);
@@ -284,20 +450,28 @@ export async function previewCreation(api: FleetApi, data: WizardData, draft: Om
     }
     const range = resourceRange(selection, recipe, group);
     if (range.error) throw new Error(`${group.product}：${range.error}`);
-    const serial = String(index + 1).padStart(2, "0");
+    let serial: string;
+    do {
+      serial = String(nextMemberIndex++).padStart(2, "0");
+    } while (memberNames.has(`member-${serial}`) || releaseNames.has(`${input.fleetName}-${serial}`));
     members.push({ selection, group, recipe, id: `member-${serial}`, release: `${input.fleetName}-${serial}` });
   }
   const previews: MemberPreview[] = [];
   for (const member of members) {
-    previews.push(await api.previewMember(input, member.selection, member.group, member.recipe, member.id, member.release, data.routeOverrides));
+    const config = configDrafts[member.group.id];
+    if (config) {
+      const base = { id: member.id, release: member.release, namespace: input.namespace, planRequest: { catalog: input.catalog, model: input.model, variant: member.recipe.id, version: member.recipe.version, namespace: input.namespace, release: member.release, serviceId: member.release, localPath: input.localPath || undefined, gpuProducts: [member.group.product], gpuResource: member.group.resource }, applyWith: config.applyWith || "helm", warnings: [], groupId: member.group.id, selection: { ...member.selection } } as unknown as MemberPreview;
+      previews.push(await rebindMemberConfigDraft(api, base, config, member.group, member.recipe, input.modelName, data.routeOverrides));
+    } else previews.push({ ...await api.previewMember(input, member.selection, member.group, member.recipe, member.id, member.release, data.routeOverrides), groupId: member.group.id, selection: { ...member.selection } });
   }
-  return { targetId: data.targetId, input, members: previews, fleetNamespace: fleets.namespace, clusterName: data.clusterName };
+  return { mode, appendTarget: mode === "append" ? appendTarget : undefined, targetId: data.targetId, input, members: previews, fleetNamespace: fleets.namespace, clusterName: data.clusterName };
 }
 
 export function startExecution(preview: Preview, actor: OperationActor): Execution {
   const id = Array.from(crypto.getRandomValues(new Uint8Array(16)), (value) => value.toString(16).padStart(2, "0")).join("");
   return {
     id,
+    mode: preview.mode ?? "create",
     actor,
     preview,
     namespacePreparation: "pending",
@@ -314,6 +488,7 @@ export function startExecution(preview: Preview, actor: OperationActor): Executi
 
 export function namespaceRestartWarning(execution: Execution): string | undefined {
   const { name, managedNamespaceUID } = execution.request;
+  if (execution.namespacePreparation === "ready" && !managedNamespaceUID) return undefined;
   if (!managedNamespaceUID && execution.namespacePreparation !== "preparing") return undefined;
   const status = managedNamespaceUID ? `成员命名空间 ${name} 已为本次创建分配。` : `成员命名空间 ${name} 的准备请求已发出，结果尚未确认。`;
   return status + "建议选择“检查状态并继续”后重试。重新开始会丢弃恢复记录，未发布的成员和命名空间可能需要手动清理。确定放弃本次创建？";
@@ -351,7 +526,7 @@ function assertFleetOwner(fleet: Fleet, execution: Execution) {
     fleet.metadata.name !== request.name ||
     fleet.spec.modelName !== request.modelName ||
     fleet.creation?.operationId !== operationId ||
-    (execution.namespacePreparation === "ready" && fleet.creation?.managedNamespaceUID !== request.managedNamespaceUID) ||
+    (request.managedNamespaceUID && fleet.creation?.managedNamespaceUID !== request.managedNamespaceUID) ||
     !records || records.name !== request.name || records.modelName !== request.modelName ||
     records.members.length !== request.members.length ||
     records.members.some((member, index) => {
@@ -365,9 +540,9 @@ function assertFleetOwner(fleet: Fleet, execution: Execution) {
 }
 
 function assertFleetRoutes(fleet: Fleet, execution: Execution) {
-  if (fleet.spec.members.length !== execution.members.length || fleet.spec.members.some((member, index) => {
-    const expected = execution.members[index];
-    return member.name !== expected.id || !expected.modelRouteRef ||
+  if ((execution.mode !== "append" && fleet.spec.members.length !== execution.members.length) || execution.members.some((expected, index) => {
+    const member = execution.mode === "append" ? fleet.spec.members.find(({ name }) => name === expected.id) : fleet.spec.members[index];
+    return !member || member.name !== expected.id || !expected.modelRouteRef ||
       canonicalRef(member.backend.modelRouteRef, fleet.metadata.namespace) !== expected.modelRouteRef;
   })) {
     throw new Error(`模型服务 ${fleet.metadata.name} 的成员路由与本次操作不一致。`);
@@ -559,7 +734,16 @@ export async function executeCreation(
   if (execution.phase === "complete" || signal?.aborted) return execution;
   const { preview, request } = execution;
   const approved = approveRecovery ? execution.recovery : undefined;
-  let current = execution;
+  let current: Execution = { ...execution, mode: execution.mode ?? preview.mode ?? "create" };
+  const appending = current.mode === "append";
+  const appendPublished = (fleet: Fleet) =>
+    request.members.every(({ name }) => fleet.spec.members.some((member) => member.name === name)) &&
+    Boolean(fleet.creation?.appends?.some(({ operationId }) => operationId === request.operationId));
+  const assertAppendTarget = (fleet: Fleet | null) => {
+    if (!fleet || !preview.appendTarget || fleet.metadata.uid !== preview.appendTarget.uid) {
+      throw new Error("目标模型服务已被替换，请重新检查。");
+    }
+  };
   let active: string | undefined;
   const update = (patch: Partial<Execution>) => {
     signal?.throwIfAborted();
@@ -570,7 +754,10 @@ export async function executeCreation(
   const mark = (id: string, patch: Partial<MemberState>) =>
     update({ members: current.members.map((member) => member.id === id ? { ...member, ...patch } : member) });
   const finish = (fleet: Fleet) => {
-    assertFleetOwner(fleet, current);
+    if (appending) {
+      assertAppendTarget(fleet);
+      if (!appendPublished(fleet)) throw new Error("目标模型服务尚未确认本次追加成员，请检查状态并继续。");
+    } else assertFleetOwner(fleet, current);
     assertFleetRoutes(fleet, current);
     update({ phase: "complete", fleet, fleetUID: fleet.metadata.uid, error: undefined });
   };
@@ -583,16 +770,22 @@ export async function executeCreation(
     if (api.targetId !== preview.targetId) throw new Error("创建操作与当前目标集群不一致。");
     update({ phase: "installing", error: undefined, recovery: undefined });
     const existingFleet = await api.getFleet(preview.fleetNamespace, request.name);
-    if (existingFleet) assertFleetOwner(existingFleet, current);
+    if (appending) assertAppendTarget(existingFleet);
+    else if (existingFleet) assertFleetOwner(existingFleet, current);
     else if (current.fleetUID) throw new Error(`先前创建的 Fleet ${request.name} 已不存在。`);
+    const published = Boolean(existingFleet && (!appending || appendPublished(existingFleet)));
+    if (appending && published && existingFleet) {
+      finish(existingFleet);
+      return current;
+    }
 
-    if (!existingFleet && current.namespacePreparation) {
+    if (!published && current.namespacePreparation) {
       if (current.namespacePreparation === "pending") update({ namespacePreparation: "preparing" });
-      const uid = await api.prepareNamespace(request.name, request.operationId, signal);
-      if (current.namespacePreparation === "ready" && uid !== request.managedNamespaceUID) {
+      const uid = await api.prepareNamespace(request.name, request.operationId, signal, { appendToFleet: appending });
+      if (current.namespacePreparation === "ready" && current.request.managedNamespaceUID && uid !== current.request.managedNamespaceUID) {
         throw new Error(`成员命名空间 ${request.name} 的归属已变化，请核对部署后继续。`);
       }
-      update({ namespacePreparation: "ready", request: { ...request, managedNamespaceUID: uid } });
+      update({ namespacePreparation: "ready", request: { ...current.request, ...(uid && { managedNamespaceUID: uid }) } });
     }
 
     for (const original of preview.members) {
@@ -601,7 +794,7 @@ export async function executeCreation(
       const state = () => current.members.find(({ id }) => id === original.id)!;
       let member = state().confirmed ?? original;
       let observed = await observe(api, member, state(), note, request.modelName, signal);
-      if (existingFleet && (observed.phase !== "installed" || !observed.modelRouteRef)) {
+      if (published && (observed.phase !== "installed" || !observed.modelRouteRef)) {
         throw new Error(`${member.release} 的实际成员路由尚无法确认，暂不认领已存在的 Fleet。`);
       }
 
@@ -688,7 +881,7 @@ export async function executeCreation(
           uid: observed.status.uid ?? state().uid,
           error: observed.phase === "installing" ? "部署正在进行，请稍后继续查询。" : "安装已完成，等待实际 ModelRoute。",
         });
-        update({ phase: "failed", error: "本次创建已暂停，继续时会先核对实际部署状态。" });
+        update({ phase: "failed", error: `本次${appending ? "添加" : "创建"}已暂停，继续时会先核对实际部署状态。` });
         return current;
       }
       if (current.namespacePreparation && !observed.modelRouteRef.startsWith(`${member.namespace}/`)) {
@@ -701,24 +894,35 @@ export async function executeCreation(
     }
 
     active = undefined;
-    if (existingFleet) finish(existingFleet);
+    if (published && existingFleet) finish(existingFleet);
     else {
       update({ phase: "publishing", fleetSubmitted: true });
       signal?.throwIfAborted();
       let fleet: Fleet;
       try {
-        fleet = await api.createFleet(current.request);
+        fleet = appending
+          ? await api.appendFleetMembers(preview.fleetNamespace, request.name, {
+            modelName: request.modelName,
+            operationId: request.operationId,
+            expectedUid: preview.appendTarget?.uid,
+            members: request.members,
+          })
+          : await api.createFleet(current.request);
       } catch (error) {
-        if (error instanceof ApiError && error.code !== "FleetAlreadyExists" && error.status >= 400 && error.status < 500) throw error;
+        if (error instanceof ApiError && error.code !== (appending ? "FleetChanged" : "FleetAlreadyExists") && error.status >= 400 && error.status < 500) throw error;
         const recovered = await api.getFleet(preview.fleetNamespace, request.name);
         if (!recovered) throw error;
+        if (appending) {
+          assertAppendTarget(recovered);
+          if (!appendPublished(recovered)) throw error;
+        }
         fleet = recovered;
       }
       finish(fleet);
     }
   } catch (error) {
     if (signal?.aborted) return current;
-    const reason = formatApiError(error, "创建未完成，请检查实际部署状态后继续。");
+    const reason = formatApiError(error, `${appending ? "添加" : "创建"}未完成，请检查实际部署状态后继续。`);
     const failureMember = active ?? (error instanceof ApiError ? error.member : undefined);
     if (failureMember) mark(failureMember, { phase: "failed", error: reason });
     update({ phase: "failed", error: reason });

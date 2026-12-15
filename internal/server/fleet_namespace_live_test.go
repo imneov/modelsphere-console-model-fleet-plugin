@@ -40,7 +40,7 @@ func TestLiveAutomaticMemberAuthorization(t *testing.T) {
 	defer cancel()
 	scope := fleetScope{id: cfg.InferenceFleets.DefaultTargetID(), config: *cfg.InferenceFleets}
 	claim := fleetNamespaceClaim(scope, "authorization-test", name, "live-test")
-	receipt, err := prepareFleetNamespace(ctx, kube, name, claim, access)
+	receipt, _, err := prepareFleetNamespace(ctx, kube, name, claim, access, false, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -73,7 +73,7 @@ func TestLiveAutomaticMemberAuthorization(t *testing.T) {
 	}
 	t.Logf("authorization ready in %s", time.Since(started))
 	// Same operation is retryable and retains the same namespace identity.
-	again, err := prepareFleetNamespace(ctx, kube, name, claim, access)
+	again, _, err := prepareFleetNamespace(ctx, kube, name, claim, access, false, "")
 	if err != nil || again != receipt {
 		t.Fatalf("retry changed identity: %+v %v", again, err)
 	}

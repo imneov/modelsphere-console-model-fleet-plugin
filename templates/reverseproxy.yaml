@@ -1,3 +1,4 @@
+{{- if .Capabilities.APIVersions.Has "iam.theriseunion.io/v1alpha1/ReverseProxy" }}
 apiVersion: iam.theriseunion.io/v1alpha1
 kind: ReverseProxy
 metadata:
@@ -29,3 +30,4 @@ spec:
     port: 8080
   directives:
     authProxy: true
+{{- end }}

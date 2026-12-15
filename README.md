@@ -4,7 +4,16 @@
 
 原生接口阶段曾在 `ktest` 核对 `qwen-trial` 的列表及详情。插件部署见[迁移指南](docs/plugin-backend-migration.md)。
 
-插件入口归入 Console 原有的“模型服务”导航分类（`inferences`），按“模型库 → 模型服务 → 推理实例”排列，不创建独立分类。
+插件入口归入 Console 原有的“模型服务”导航分类（`inferences`），仅保留“模型服务 → 模型库 → 操作记录”。资源与系统管理菜单保持原位。
+
+### Phase A：合并列表与统一创建
+
+- `/inference-fleets` 默认显示“模型服务”，`?tab=instances` 显示“推理实例”。切换 Tab 使用 replace，保留实例筛选参数和各列表自己的视图状态。
+- 共享页面允许 `inference-fleets.view` 或 `swiss.view` 任一权限进入；各 Tab 独立校验。没有默认 Tab 权限时默认打开可访问 Tab，明确请求无权限 Tab 时显示拒绝访问。SDK 菜单只支持单一权限，因此共享菜单不绑定单个 authKey，无任一权限的用户可能看到菜单，但不能读取列表。
+- 推理实例按 `namespace + release` 关联 Fleet，展示完整所属集合；旧成员复用 ModelRoute 解析。关系数据不可用时显示“未知”，不会误标“独立实例”。所属关系筛选和搜索使用完整实例库存，保持分页总数准确。Canary 关系与写限制独立保留。
+- 所有创建入口进入 `/inference-fleets/new`，同时检查 `inference-fleets.create` 与后端部署开关。取消返回来源页面，成功返回模型服务 Tab 并刷新。
+- 精确旧根 `/inferences` 重定向至实例 Tab，保留查询、hash 和 state；`deploy=1` 旧部署链接移除该标记并保留预填参数，直接进入统一创建地址。所有 `/inferences/*` 子路由保持不变。
+- 创建 URL 保留 `catalog/model/variant/localPath/node/modelKey/labelPrefix` 预填参数，由全屏创建向导消费；显式配方不会被默认配方覆盖，硬件或节点不兼容时显示提示。
 
 关机和开机使用原成员命名空间。彻底删除时先卸载成员，再按创建时记录的 UID 核验专用命名空间，清空后回收，最后删除 Fleet。原本存在的命名空间或含其他资源的命名空间会保留。
 
@@ -36,11 +45,15 @@ npm run preview
 
 使用 `?many-gpus=1` 查看 13 种显卡的滚动列表。使用 `?empty=1` 从空列表开始，使用 `?readonly=1` 查看只读页面。`?auth=session` 模拟用户会话过期。
 
-调用示例夹具使用 `?invocation=default`、`?invocation=none` 或 `?invocation=retry`，分别模拟有适用 Key、无适用 Key和接口失败后重试。不带该参数时可检查宿主只提供 Fleet 运维的界面。
+创建向导为全屏三步：
 
-进入“检查并创建”后自动生成部署预览。左侧显示服务设置和模型，右侧将配方、硬件和成员部署信息合并展示。修改服务名称或模型权重目录，停止输入 500ms 后自动重新生成；加载状态显示在预览标题中，预览就绪后才可创建。
+1. **选模型与配方**：同时展示模型、GPU 库存和兼容配方；硬件勾选与右侧配方焦点独立。
+2. **配置参数**：左侧切换所选 GPU 组，右侧复用基础配置、运行与资源、KV 缓存、弹性与 SLO、访问与运行保障控件。支持可点击运行时拓扑、三栏 YAML 与最大化，以及非硬件通用配置同步。
+3. **检查并创建**：显示服务设置、真实成员 release、最终 YAML 与部署摘要；同名服务可合入，也可选择可用候选名独立新建。
 
-在成员的“部署详情 → YAML”中点击“编辑 YAML”。编辑器使用 CodeMirror 6，支持 YAML 高亮、两空格缩进、折叠、搜索和撤销。点击“保存并提交”或按 Ctrl/⌘+S，会向 Swiss 提交配置覆盖并重新生成此成员的计划与 Diff；最终点击“创建模型服务”时才安装修改后的配置。取消编辑保留原预览，提交失败保留编辑内容。
+参数草稿按 GPU 组保存，不依赖最终服务名称。切换成员、返回第一步、改名及切换新建/合入后，保留所选组的参数；最终绑定服务命名空间和 release 后重新调用 Swiss compose/diff。未生成有效预览时不能提交。创建仍使用原有分步安装、持久化恢复与失败清理流程。
+
+通用配置同步只复制允许的非硬件设置；不复制 GPU 型号、卡数、配方、PD/多节点拓扑或服务身份。每个目标成员仍需通过其自身引擎能力和容量校验。
 
 ## 插件构建
 
@@ -70,3 +83,17 @@ Kubernetes API 隧道通过 `--server` 和 `--tls-server-name` 配置，Cilium �
 见 [聚合列表与快速创建](docs/design.md)。
 
 前端实现与联调使用 [前端接口契约](docs/frontend-api.md)，后端实现使用 [后端实施方案](docs/backend-implementation.md)。
+
+## 统一插件迁移（Stage 2）
+
+`src/inferences` 和 `src/swiss` 包含 Console 当前工作区的模块与测试，已删除生产入口不可达的 Swiss 旧路由、组件和 standalone 适配器。所有页面使用 Stage 1 SDK 的宿主 API、权限、翻译和共享组件；编辑器业务类型位于 `src/memberConfigTypes.ts`。插件注册 Fleet 与 inference 共 13 条路由、三个侧栏分区、模型广场顶栏、首页概览和 Playground 目标提供者。
+
+本地 SDK/UI 依赖路径为 `../console/web/packages/{plugin-sdk,ui}`，SDK 应先由 Console Stage 1 构建。本仓安装使用 `npm install`，不需要修改 Console 源码。`npm test` 包含原有 Node 测试、迁移模块 Vitest 测试和独立 preview 启动测试。
+
+`npm run build` 生成 UMD、全 `src/` 的 Tailwind 候选类及四份自定义 CSS；Swiss standalone 主题不打包。`npm run verify:build` 根据构建 metafile 检查共享依赖（含 `recharts`、`d3-*`、`yaml`、`tailwind-merge`、`clsx` 不进入 UMD）、初始化完整 UMD 并核对注册与 CSS 输出。普通工具类仍由宿主合并 candidates 后统一编译。
+
+Stage 1 尚无读取宿主资源扩展注册表的 SDK 接口。目前本地 `src/inferences/extensions` 保留扩展算法和类型，但不能接收其它插件的策略、标签页及展示贡献。完整扩展兼容需要后续宿主公开读取接口，再将本地消费者接到宿主注册表；此阶段没有改动 Console 或部署替换内置模块。
+
+### Slim bundle
+
+插件复用新版 SDK 暴露的宿主 `Recharts`、`YAML`、`TailwindMerge`、`Clsx`，部署前宿主须已提供这些共享库。已清理不可达源码文件及仅覆盖旧模块的测试，并移除 CodeMirror 直接依赖。
