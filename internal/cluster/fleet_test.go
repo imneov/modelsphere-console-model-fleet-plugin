@@ -1,7 +1,9 @@
 package cluster
 
 import (
+	"encoding/json"
 	"errors"
+	"fmt"
 	"reflect"
 	"sort"
 	"testing"
@@ -11,6 +13,7 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/dynamic/fake"
 	ktesting "k8s.io/client-go/testing"
 )
@@ -152,5 +155,92 @@ func TestModelFleetsPreserveKubernetesErrors(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+func TestAppendModelFleetMembersAtomicPatch(t *testing.T) {
+	for _, annotations := range []bool{false, true} {
+		for _, existing := range []bool{false, true} {
+			t.Run(fmt.Sprintf("annotations=%t/members=%t", annotations, existing), func(t *testing.T) {
+				obj := modelFleetFixture("llm-route", "qwen")
+				obj.SetUID("original")
+				obj.SetResourceVersion("7")
+				if annotations {
+					obj.SetAnnotations(map[string]string{"keep": "value"})
+				}
+				if existing {
+					_ = unstructured.SetNestedSlice(obj.Object, []any{map[string]any{"name": "first"}}, "spec", "members")
+				}
+				before := obj.DeepCopy()
+				client := fleetClient(obj)
+				updated, err := NewKubeFrom(client).AppendModelFleetMembers(t.Context(), obj, []any{map[string]any{"name": "second"}, map[string]any{"name": "third"}}, "receipt")
+				if err != nil {
+					t.Fatal(err)
+				}
+				members, _, _ := unstructured.NestedSlice(updated.Object, "spec", "members")
+				want := 2
+				if existing {
+					want = 3
+				}
+				if len(members) != want || !reflect.DeepEqual(before, obj) || updated.GetAnnotations()["console.modelsphere.dev/fleet-creation"] != "receipt" {
+					t.Fatalf("append: %+v", updated)
+				}
+				if annotations && updated.GetAnnotations()["keep"] != "value" {
+					t.Fatal("lost unrelated annotation")
+				}
+				action := client.Actions()[0].(ktesting.PatchAction)
+				opts := action.(interface{ GetPatchOptions() metav1.PatchOptions }).GetPatchOptions()
+				if opts.FieldManager != "console-inference-fleets" || opts.FieldValidation != metav1.FieldValidationStrict || action.GetPatchType() != types.JSONPatchType {
+					t.Fatalf("patch: %+v", action)
+				}
+				var patch []map[string]any
+				if err := json.Unmarshal(action.GetPatch(), &patch); err != nil {
+					t.Fatal(err)
+				}
+				if patch[0]["op"] != "test" || patch[0]["path"] != "/metadata/uid" || patch[1]["op"] != "test" || patch[1]["path"] != "/metadata/resourceVersion" {
+					t.Fatalf("unguarded patch: %s", action.GetPatch())
+				}
+				// The patch must fail atomically against either a replacement or a changed resource version.
+				for _, field := range []string{"uid", "resourceVersion"} {
+					stale := obj.DeepCopy()
+					if field == "uid" {
+						stale.SetUID("replacement")
+					} else {
+						stale.SetResourceVersion("8")
+					}
+					staleClient := fleetClient(stale)
+					if _, err := NewKubeFrom(staleClient).AppendModelFleetMembers(t.Context(), obj, []any{map[string]any{"name": "new"}}, "other"); err == nil {
+						t.Fatalf("accepted stale %s", field)
+					}
+					current, err := staleClient.Resource(ModelFleetsGVR).Namespace("llm-route").Get(t.Context(), "qwen", metav1.GetOptions{})
+					if err != nil || !reflect.DeepEqual(current.Object, stale.Object) {
+						t.Fatalf("failed append mutated fleet: %v", err)
+					}
+				}
+			})
+		}
+	}
+}
+
+func TestAppendModelFleetMembersRequiresIdentityAndMembers(t *testing.T) {
+	client := fleetClient()
+	obj := modelFleetFixture("llm-route", "qwen")
+	obj.SetUID("uid")
+	obj.SetResourceVersion("7")
+	for _, field := range []string{"namespace", "name", "uid", "resourceVersion"} {
+		missing := obj.DeepCopy()
+		unstructured.RemoveNestedField(missing.Object, "metadata", field)
+		if _, err := NewKubeFrom(client).AppendModelFleetMembers(t.Context(), missing, []any{map[string]any{"name": "new"}}, ""); err == nil {
+			t.Fatalf("accepted missing %s", field)
+		}
+	}
+	if _, err := NewKubeFrom(client).AppendModelFleetMembers(t.Context(), nil, []any{map[string]any{"name": "new"}}, ""); err == nil {
+		t.Fatal("accepted nil object")
+	}
+	if _, err := NewKubeFrom(client).AppendModelFleetMembers(t.Context(), obj, nil, ""); err == nil {
+		t.Fatal("accepted empty members")
+	}
+	if len(client.Actions()) != 0 {
+		t.Fatal("invalid append reached API")
 	}
 }

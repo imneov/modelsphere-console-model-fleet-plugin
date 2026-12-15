@@ -1,9 +1,11 @@
-import { normalizedRoute, type Fleet, type FleetApi, type MemberRecipe, type ReleaseReference, type SwissDeployment, type SwissReleaseStatus } from "./api";
+import { normalizedRoute, type Fleet, type FleetApi, type MemberRecipe, type ReleaseReference, type SwissDeployment, type SwissObject, type SwissPlan, type SwissReleaseStatus } from "./api";
 
 export interface MemberService extends ReleaseReference {
   status?: SwissReleaseStatus;
   deployment?: SwissDeployment;
   recipe?: MemberRecipe;
+  objects?: SwissObject[];
+  plan?: SwissPlan;
 }
 
 export function memberRecipePath(recipe: MemberRecipe) {
@@ -117,7 +119,7 @@ async function tryRead<T>(read: () => Promise<T>, signal: AbortSignal): Promise<
   }
 }
 
-export async function loadMemberServices(api: FleetApi, fleet: Fleet, signal: AbortSignal, { includeStatus = true } = {}): Promise<Map<string, MemberService>> {
+export async function loadMemberServices(api: FleetApi, fleet: Fleet, signal: AbortSignal, { includeStatus = true, includeResources = false } = {}): Promise<Map<string, MemberService>> {
   signal.throwIfAborted();
   const routes = new Map(fleet.spec.members.map(({ name, backend: { modelRouteRef } }) => [
     name, modelRouteRef.includes("/") ? modelRouteRef : `${fleet.metadata.namespace}/${modelRouteRef}`,
@@ -125,15 +127,19 @@ export async function loadMemberServices(api: FleetApi, fleet: Fleet, signal: Ab
   const matches = new Map<string, MemberService>();
   const ambiguous = new Set<string>();
   const objectLookups = new Map<string, Promise<Set<string>>>();
+  const rawObjects = new Map<string, SwissObject[]>();
 
   function modelRoutes(ref: ReleaseReference) {
     const key = releaseKey(ref);
     const existing = objectLookups.get(key);
     if (existing) return existing;
-    const read = tryRead(() => api.releaseObjects(ref, signal), signal).then((objects) => new Set(
-      objects?.flatMap(({ ref }) => ref.kind === "ModelRoute" && ref.apiVersion === "routing.modelsphere.dev/v1alpha1"
-        ? [`${ref.namespace}/${ref.name}`] : []),
-    ));
+    const read = tryRead(() => api.releaseObjects(ref, signal), signal).then((objects) => {
+      if (objects) rawObjects.set(key, objects);
+      return new Set(
+        objects?.flatMap(({ ref }) => ref.kind === "ModelRoute" && ref.apiVersion === "routing.modelsphere.dev/v1alpha1"
+          ? [`${ref.namespace}/${ref.name}`] : []),
+      );
+    });
     objectLookups.set(key, read);
     return read;
   }
@@ -200,7 +206,7 @@ export async function loadMemberServices(api: FleetApi, fleet: Fleet, signal: Ab
     await matchCandidates([...direct.values()], unresolved());
   }
 
-  const details = new Map<string, Promise<Pick<MemberService, "status" | "recipe">>>();
+  const details = new Map<string, Promise<Pick<MemberService, "status" | "recipe" | "objects" | "plan">>>();
   const recipes = new Map<string, Promise<MemberRecipe | undefined>>();
   await inBatches([...matches], signal, async ([name, match]) => {
     const key = releaseKey(match);
@@ -208,12 +214,13 @@ export async function loadMemberServices(api: FleetApi, fleet: Fleet, signal: Ab
       includeStatus ? tryRead(() => api.releaseStatus(match, { signal }), signal) : Promise.resolve(undefined),
       tryRead(() => api.releasePlan(match, signal), signal),
     ]).then(async ([status, plan]) => {
-      if (!plan) return { status };
+      const resourceExtras = includeResources ? { objects: rawObjects.get(key), plan: plan ?? undefined } : {};
+      if (!plan) return { status, ...resourceExtras };
       const source = plan.source;
       const recipeKey = JSON.stringify([source.catalogName || source.catalog || "", source.model, source.variant, source.version]);
       const recipeRead = recipes.get(recipeKey) ?? tryRead(() => api.memberRecipe(source, signal), signal);
       recipes.set(recipeKey, recipeRead);
-      return { status, recipe: await recipeRead ?? source };
+      return { status, recipe: await recipeRead ?? source, ...resourceExtras };
     });
     details.set(key, read);
     matches.set(name, { ...match, ...await read });

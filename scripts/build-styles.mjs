@@ -1,4 +1,4 @@
-import { readFile, writeFile } from "node:fs/promises";
+import { readFile, writeFile, readdir } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { dirname, resolve } from "node:path";
 import { compile } from "tailwindcss";
@@ -30,3 +30,10 @@ const compiler = await compile(`
 const css = compiler.build(candidates.filter((candidate) => candidate.startsWith("fleet:")));
 const creationCss = await readFile(new URL("../src/creation.css", import.meta.url), "utf8");
 await writeFile(new URL("inference-fleets.css", frontend), `${css}\n${creationCss}`);
+
+// Only module-local styles belong here. Swiss standalone theme/preflight stays out.
+const inferenceRoot = new URL("../src/inferences/", import.meta.url);
+for (const file of (await readdir(inferenceRoot, { recursive: true })).filter((file) => file.endsWith(".css")).sort()) {
+  const content = await readFile(new URL(file, inferenceRoot), "utf8");
+  await writeFile(new URL(`inferences-${file.replaceAll("/", "-")}`, frontend), content);
+}

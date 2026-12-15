@@ -1,6 +1,7 @@
 import { parse, stringify } from "yaml";
 import { planValues, type FleetApi } from "./api";
-import { stableJSON, type MemberPreview } from "./creation";
+import { projectMemberConfig } from "./memberConfig";
+import { stableJSON, type GpuGroup, type MemberPreview, type Recipe } from "./creation";
 
 type Values = Record<string, unknown>;
 const isMap = (value: unknown): value is Values => value !== null && typeof value === "object" && !Array.isArray(value);
@@ -19,7 +20,7 @@ function merge(previous: Values, next: Values): Values {
   ]));
 }
 
-export async function saveDeploymentYaml(api: FleetApi, member: MemberPreview, text: string): Promise<MemberPreview> {
+export async function saveDeploymentYaml(api: FleetApi, member: MemberPreview, text: string, context?: { group: GpuGroup; recipe: Recipe; modelName: string }): Promise<MemberPreview> {
   const values: unknown = parse(text);
   if (!isMap(values)) throw new Error("部署 YAML 需要是键值配置。");
   const patch = changes(planValues(member.plan), values);
@@ -32,12 +33,10 @@ export async function saveDeploymentYaml(api: FleetApi, member: MemberPreview, t
   };
   const plan = await api.compose(planRequest);
   const diff = await api.diff(plan.hash);
-  if (diff.planHash !== plan.hash) throw new Error("部署 Diff 与修改后的计划不匹配，请重新保存。");
-  if (diff.exists) throw new Error(`部署 ${member.namespace}/${member.release} 已存在，请重新生成部署预览。`);
-  if (!diff.changed) throw new Error("修改后的部署计划未生成可安装的资源。");
-  return {
-    ...member, planRequest, plan, diff, planHash: plan.hash,
-    chart: `${plan.chart.name} ${plan.chart.version}`, variant: plan.source.variant,
-    version: plan.source.version, warnings: plan.warnings ?? [],
-  };
+  const recipe = context?.recipe ?? await api.recipeVersion(planRequest.catalog || "", planRequest.model, planRequest.variant, planRequest.version);
+  const site = context ? undefined : await api.loadWizard();
+  const group = context?.group ?? (await api.loadGpuGroups(site!.clusterName)).find((item) => item.id === member.groupId || (!member.groupId && item.product === member.device));
+  if (!group) throw new Error("成员的 GPU 资源组已失效，请重新生成预览。");
+  const modelName = context?.modelName ?? String((planValues(member.plan).model as Values | undefined)?.name || member.plan.source.model);
+  return projectMemberConfig(member, planRequest, plan, diff, modelName, group, recipe);
 }

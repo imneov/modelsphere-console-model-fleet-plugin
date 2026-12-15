@@ -280,17 +280,56 @@ export function mockTransport(
         if (options.readOnly) return error(403, "没有创建成员部署的权限", "Forbidden");
         if (!/^[a-z](?:[a-z0-9-]*[a-z0-9])?$/.test(body.name) || body.name.length > 50
           || ["default", "llm-route", fleetNamespace].includes(body.name) || body.name.startsWith("kube-")) return error(400, "服务名称不合法或为保留名称", "InvalidRequest");
-        if (state.fleets.some((fleet) => fleet.metadata.name === body.name || fleet.spec.modelName === body.name)) return error(409, "服务名称已存在", "FleetAlreadyExists");
+        const appendBlocked = (target?: Fleet) => {
+          if (!target) return undefined;
+          if (target.deletion) return error(409, "模型服务正在删除", "FleetDeleting");
+          if (target.startup && target.startup.phase !== "completed") return error(409, "模型服务正在开机", "FleetStartupInProgress");
+          if (target.shutdown && target.startup?.phase !== "completed") {
+            return target.shutdown.phase === "completed"
+              ? error(409, "模型服务已关闭", "FleetStopped")
+              : error(409, "模型服务正在关机", "FleetShuttingDown");
+          }
+          if (target.spec.members.length > 0 && target.spec.members.every(({ disabled }) => disabled)) {
+            return error(409, "模型服务已关闭", "FleetStopped");
+          }
+          return undefined;
+        };
+        const fleet = state.fleets.find((fleet) => fleet.metadata.name === body.name);
         if (parts[2] === "validate-name") {
-          if (state.namespaces?.[body.name]) return error(409, "同名命名空间已存在", "NamespaceConflict");
-          return json({ name: body.name });
+          const blocked = appendBlocked(fleet);
+          if (blocked) return blocked;
+          if (fleet) {
+            if (fleet.spec.members.length >= 32) return error(409, "成员数量已达上限", "FleetMemberLimitReached");
+            const memberNames = fleet.spec.members.map(({ name }) => name);
+            const releaseNames = fleet.creation?.request.members.map(({ release }) => release) ?? [];
+            const indices = [...memberNames.map((name) => /^member-(\d+)$/.exec(name)?.[1]),
+              ...releaseNames.map((name) => name.startsWith(`${body.name}-`) ? name.slice(body.name.length + 1) : undefined)]
+              .filter((value): value is string => value !== undefined && /^\d+$/.test(value)).map(Number);
+            return json({ name: body.name, mode: "append", namespaceExists: true, nextMemberIndex: Math.max(0, ...indices) + 1,
+              existingFleet: { name: fleet.metadata.name, namespace: fleet.metadata.namespace, uid: fleet.metadata.uid,
+                modelName: fleet.spec.modelName ?? fleet.creation?.request.modelName ?? fleet.metadata.name,
+                memberCount: memberNames.length, memberNames, releaseNames } });
+          }
+          if (state.fleets.some((item) => item.spec.modelName === body.name)) return error(409, "服务名称已存在", "FleetAlreadyExists");
+          const namespace = state.namespaces?.[body.name];
+          if (namespace?.operationId) return error(409, "同名命名空间属于另一个创建操作", "NamespaceConflict");
+          return json({ name: body.name, mode: "create", namespaceExists: namespace !== undefined, nextMemberIndex: 1 });
         }
+        if (body.appendToFleet === true) {
+          if (!fleet) return error(409, "模型服务已变化", "FleetChanged");
+          const blocked = appendBlocked(fleet);
+          if (blocked) return blocked;
+          return json({ namespace: body.name, reused: true });
+        }
+        if (fleet?.deletion) return error(409, "模型服务正在删除", "FleetDeleting");
+        if (fleet) return error(409, "服务名称已存在", "FleetAlreadyExists");
       }
       if (parts.length === 3 && parts[2] === "prepare-namespace" && method === "POST") {
         if (options.readOnly) return error(403, "没有创建成员部署的权限", "Forbidden");
         state.namespaces ??= {};
         const ns = state.namespaces[body.name] ??= { operationId: body.operationId, uid: crypto.randomUUID() };
-        if (!ns.operationId || ns.operationId !== body.operationId) return error(409, "成员命名空间属于另一个创建操作", "NamespaceConflict");
+        if (!ns.operationId) return json({ namespace: body.name, reused: true });
+        if (ns.operationId !== body.operationId) return error(409, "成员命名空间属于另一个创建操作", "NamespaceConflict");
         save(state);
         return json({ namespace: body.name, ...(ns.operationId && { managedNamespaceUID: ns.uid }) });
       }
@@ -395,11 +434,38 @@ export function mockTransport(
         save(state);
         return json(fleet.shutdown, 202);
       }
-      if (collection && method === "POST") {
+      const appendMembers = parts.length === 5 && parts[4] === "members" && method === "POST";
+      if ((collection && method === "POST") || appendMembers) {
         if (options.readOnly) return error(403, "没有创建 Fleet 的权限", "Forbidden");
-        const request = body as FleetCreateRequest;
-        if (state.fleets.some((fleet) => fleet.metadata.name === request.name)) return error(409, "同名 Fleet 已存在", "FleetAlreadyExists");
-        if (state.fleets.some((fleet) => fleet.spec.modelName === request.modelName)) return error(409, "模型名已被其他 Fleet 使用", "ModelNameConflict");
+        const request = body as FleetCreateRequest & { expectedUid?: string };
+        const existing = appendMembers ? state.fleets.find((fleet) => fleet.metadata.namespace === parts[2] && fleet.metadata.name === parts[3]) : undefined;
+        if (appendMembers) {
+          if (!existing) return error(404, "模型服务不存在", "FleetNotFound");
+          if (request.expectedUid && existing.metadata.uid !== request.expectedUid) return error(409, "模型服务已变化", "FleetChanged");
+          if (existing.deletion) return error(409, "模型服务正在删除", "FleetDeleting");
+          if (existing.startup && existing.startup.phase !== "completed") return error(409, "模型服务正在开机", "FleetStartupInProgress");
+          if (existing.shutdown && existing.startup?.phase !== "completed") {
+            return existing.shutdown.phase === "completed"
+              ? error(409, "模型服务已关闭", "FleetStopped")
+              : error(409, "模型服务正在关机", "FleetShuttingDown");
+          }
+          if (existing.spec.members.length > 0 && existing.spec.members.every(({ disabled }) => disabled)) {
+            return error(409, "模型服务已关闭", "FleetStopped");
+          }
+          if (existing.spec.modelName !== request.modelName) return error(409, "模型服务已变化", "FleetChanged");
+          if (!request.operationId) return error(400, "缺少操作标识", "InvalidRequest");
+          const recorded = existing.creation?.appends?.find(({ operationId }) => operationId === request.operationId);
+          if (recorded) return JSON.stringify(recorded.members) === JSON.stringify(request.members)
+            ? json(existing) : error(409, "添加操作记录不一致", "OperationConflict");
+          if (existing.spec.members.length + request.members.length > 32) return error(409, "成员数量已达上限", "FleetMemberLimitReached");
+          if (request.members.some((member) => existing.spec.members.some(({ name }) => name === member.name)
+              || existing.creation?.request.members.some(({ namespace, release }) => namespace === member.namespace && release === member.release))) {
+            return error(409, "成员已存在", "MemberAlreadyExists");
+          }
+        } else {
+          if (state.fleets.some((fleet) => fleet.metadata.name === request.name)) return error(409, "同名 Fleet 已存在", "FleetAlreadyExists");
+          if (state.fleets.some((fleet) => fleet.spec.modelName === request.modelName)) return error(409, "模型名已被其他 Fleet 使用", "ModelNameConflict");
+        }
         const members: Fleet["spec"]["members"] = [];
         for (const member of request.members) {
           const release = state.releases[keyOf(member)];
@@ -414,6 +480,16 @@ export function mockTransport(
             hardware: { vendor: "nvidia", model: model.gpuProduct, ...(typeof values.replicaCount === "number" && { replicas: values.replicaCount }) },
             backend: { modelRouteRef: route.ref.namespace === fleetNamespace ? route.ref.name : `${route.ref.namespace}/${route.ref.name}` },
           });
+        }
+        if (existing) {
+          existing.spec.members.push(...members);
+          existing.metadata.generation++;
+          existing.creation ??= { request: { name: existing.metadata.name, modelName: request.modelName, members: [] } };
+          existing.creation.request.members.push(...request.members);
+          (existing.creation.appends ??= []).push({ operationId: request.operationId!, members: structuredClone(request.members) });
+          state.pending[existing.metadata.name] = Date.now() + 1800;
+          save(state);
+          return json(existing);
         }
         const { operationId, managedNamespaceUID, ...original } = request;
         const fleet: Fleet = {
