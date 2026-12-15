@@ -35,6 +35,10 @@ const messages = new Map([
   ["Waiting for Fleet gateway cleanup", "正在清理模型服务配置。"],
   ["gateway withdrawal changed before uninstall", "卸载推理实例前，模型服务的关闭状态发生了变化。"],
   ["Fleet and member deployments deleted", "模型服务和推理实例已删除"],
+  ["no member has a ready backend", "暂无就绪的推理后端，请查看资源状态与调度事件。"],
+  ["no ready backends", "暂无就绪的推理后端，请查看资源状态与调度事件。"],
+  ["waiting for member backends to become ready", "正在等待推理后端就绪。"],
+  ["all members are disabled", "模型服务已停止接收请求。"],
 ]);
 
 export function fleetOperationMessage(message?: string) {

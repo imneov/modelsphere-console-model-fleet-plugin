@@ -40,6 +40,7 @@ export interface FleetShowcaseProps {
   permissionsLoading?: boolean;
   canView: boolean;
   playgroundPath?: (modelName: string) => string;
+  fleetDetailPath?: (fleet: Fleet) => string;
 }
 
 type ShowcaseRow = Fleet & { key: string; models?: FleetModels; modelsLoading: boolean };
@@ -202,7 +203,7 @@ function FleetShowcaseCard({
  * Consumer-facing read-only showcase of published ModelFleets (parallel to GPUStack /models/user-models).
  * Contains no operational mutations (no create, shutdown, startup, delete, or ops detail management).
  */
-export function FleetShowcase({ api, permissionsLoading = false, canView, playgroundPath }: FleetShowcaseProps) {
+export function FleetShowcase({ api, permissionsLoading = false, canView, playgroundPath, fleetDetailPath }: FleetShowcaseProps) {
   const location = useLocation();
   const locale = useContext(FleetStatusLocale);
   const [backend, setBackend] = useState<{ target?: FleetTarget; error?: string }>();
@@ -318,7 +319,7 @@ export function FleetShowcase({ api, permissionsLoading = false, canView, playgr
     refresh();
   };
 
-  const playgroundUrlFor = (fleet: ShowcaseRow) => {
+  const playgroundUrlFor = (fleet: Fleet) => {
     if (!playgroundPath) return undefined;
     const status = publishedStatus(fleet);
     if (status.variant === "default" || fleet.deletion) return undefined;
@@ -474,6 +475,9 @@ export function FleetShowcase({ api, permissionsLoading = false, canView, playgr
         <FleetInvocationSheet
           fleet={selectedFleet}
           withdrawn={gatewayWithdrawn(selectedFleet)}
+          ready={publishedStatus(selectedFleet).variant === "success"}
+          playgroundUrl={playgroundUrlFor(selectedFleet)}
+          detailPath={fleetDetailPath?.(selectedFleet)}
           onClose={() => setInvocationFleet(null)}
         />
       )}

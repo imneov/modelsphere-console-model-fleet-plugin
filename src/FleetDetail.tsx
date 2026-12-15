@@ -1,13 +1,14 @@
 import { TuningBadge } from "./TuningBadge";
 import { useEffect, useMemo, useState } from "react";
 import { Link, useLocation, useNavigate, useSearchParams } from "react-router";
-import { Alert, AlertDescription, Badge, Button, CopyButton, DetailHeader, PanelTabs, PropertyList, ResourceTable, SectionCard, Tabs, TabsContent, type ResourceColumn, type StatusVariant } from "@modelsphere/ui";
+import { Alert, AlertDescription, Badge, Button, CopyButton, DetailHeader, PanelTabs, PropertyList, ResourceTable, SectionCard, Tabs, TabsContent, Tooltip, TooltipContent, TooltipTrigger, type ResourceColumn, type StatusVariant } from "@modelsphere/ui";
 import { planValues, planWeightPath, type Fleet, type FleetApi, type ReleaseReference, type SwissNode, type SwissObject, type SwissPod } from "./api";
 import { FleetStatusIndicator, useStatusLabel } from "./FleetStatus";
 import { publishedStatus } from "./FleetList";
-import { FleetInvocationSheet } from "./FleetInvocationSheet";
+import { consoleOpenAIEndpoint, FleetInvocationSheet } from "./FleetInvocationSheet";
 import { fleetOperationMessage } from "./fleetOperationMessage";
 import { fleetModelKey, fleetServiceName, loadMemberServices, memberHealth, memberRecipePath, type MemberService } from "./memberServices";
+import { workloadApi, type K8sEvent } from "@inferences/workload-api";
 
 interface FleetDetailProps {
   fleet: Fleet;
@@ -34,6 +35,20 @@ function formatDuration(seconds?: number): string {
   const days = Math.floor(hours / 24);
   const remHours = hours % 24;
   return remHours ? `${days} 天 ${remHours} 小时` : `${days} 天`;
+}
+
+function isPodScheduled(pod: SwissPod): boolean {
+  const phase = (pod.phase ?? "").toLowerCase();
+  return Boolean(pod.node) && phase !== "pending" && phase !== "failed" && phase !== "succeeded";
+}
+
+function formatGpuSummary(allocated?: number, requested?: number, loading?: boolean): string {
+  if (allocated === undefined && requested === undefined) return loading ? "读取中…" : "—";
+  const alloc = allocated ?? 0;
+  const req = requested ?? alloc;
+  if (alloc === 0 && req > 0) return `0 卡（申请 ${number(req)} 卡）`;
+  if (req > alloc) return `${number(alloc)} / ${number(req)} 卡`;
+  return `${number(alloc)} 卡`;
 }
 
 function podStatus(pod: SwissPod): { label: string; variant: StatusVariant; animated?: boolean } {
@@ -142,11 +157,12 @@ export function FleetDetail({ fleet, memberApi, memberServicePath, playgroundPat
   const navigate = useNavigate();
   const [search, setSearch] = useSearchParams();
   const rawTab = search.get("tab") ?? "";
-  const tab = ["members", "resources", "status"].includes(rawTab) ? rawTab : "overview";
+  const tab = ["members", "resources", "events", "status"].includes(rawTab) ? rawTab : "overview";
   const [invocation, setInvocation] = useState(false);
   const [reload, setReload] = useState(0);
   const [services, setServices] = useState<Map<string, MemberService>>();
   const [nodes, setNodes] = useState<SwissNode[]>();
+  const [events, setEvents] = useState<(K8sEvent & { key: string; namespace: string })[]>();
   const [memberError, setMemberError] = useState("");
   const key = JSON.stringify([fleetModelKey(fleet), fleet.status?.members]);
 
@@ -155,19 +171,73 @@ export function FleetDetail({ fleet, memberApi, memberServicePath, playgroundPat
     const request = new AbortController();
     setServices(undefined);
     setNodes(undefined);
+    setEvents(undefined);
     setMemberError("");
     Promise.all([
       loadMemberServices(memberApi, fleet, request.signal, { includeResources: true }),
       memberApi.listNodes ? memberApi.listNodes(request.signal).catch(() => [] as SwissNode[]) : Promise.resolve([] as SwissNode[]),
     ]).then(([serviceResult, nodeResult]) => {
-      if (!request.signal.aborted) {
-        setServices(serviceResult);
-        setNodes(nodeResult);
+      if (request.signal.aborted) return;
+      setServices(serviceResult);
+      setNodes(nodeResult);
+
+      const namespaceScopes = new Map<string, { releases: Set<string>; podNames: Set<string>; dedicated: boolean }>();
+      for (const service of serviceResult.values()) {
+        if (!service.namespace) continue;
+        const entry = namespaceScopes.get(service.namespace) ?? {
+          releases: new Set<string>(),
+          podNames: new Set<string>(),
+          dedicated: service.namespace === fleet.metadata.name,
+        };
+        if (service.release) entry.releases.add(service.release);
+        for (const pod of service.status?.pods ?? []) entry.podNames.add(pod.name);
+        namespaceScopes.set(service.namespace, entry);
       }
+      if (!namespaceScopes.size) {
+        setEvents([]);
+        return;
+      }
+      void Promise.allSettled(
+        [...namespaceScopes.entries()].map(async ([namespace, scope]) => {
+          const result = await workloadApi.events(namespace, "");
+          return (result.items ?? [])
+            .filter((item) => {
+              if (scope.dedicated) return true;
+              if (scope.podNames.has(item.name)) return true;
+              if (item.kind === "PodGroup") return true;
+              for (const release of scope.releases) {
+                if (item.name === release || item.name.startsWith(`${release}-`)) return true;
+              }
+              return false;
+            })
+            .map((item, idx) => ({
+              ...item,
+              namespace,
+              key: `${namespace}/${item.kind}/${item.name}/${item.reason}/${item.lastTimestamp ?? idx}`,
+            }));
+        }),
+      ).then((results) => {
+        if (request.signal.aborted) return;
+        const seen = new Set<string>();
+        const merged = results
+          .flatMap((result) => (result.status === "fulfilled" ? result.value : []))
+          .filter((item) => {
+            if (seen.has(item.key)) return false;
+            seen.add(item.key);
+            return true;
+          })
+          .sort((a, b) => {
+            const warnDiff = Number(b.type === "Warning") - Number(a.type === "Warning");
+            if (warnDiff !== 0) return warnDiff;
+            return Date.parse(b.lastTimestamp || b.firstTimestamp || "") - Date.parse(a.lastTimestamp || a.firstTimestamp || "");
+          });
+        setEvents(merged);
+      });
     }, () => {
       if (!request.signal.aborted) {
         setServices(new Map());
         setNodes([]);
+        setEvents([]);
         setMemberError("无法读取推理服务与资源详情，请刷新重试。");
       }
     });
@@ -185,9 +255,11 @@ export function FleetDetail({ fleet, memberApi, memberServicePath, playgroundPat
   const conditions = fleet.status?.conditions ?? [];
   const current = (condition: (typeof conditions)[number]) => (condition.observedGeneration ?? fleet.status?.observedGeneration) === fleet.metadata.generation;
   const withdrawn = conditions.some((condition) => current(condition) && condition.type === "GatewaySynced" && condition.status === "True" && condition.reason === "AllMembersDisabled");
-  const endpoint = withdrawn ? undefined : fleet.status?.endpoint;
+  const internalEndpoint = withdrawn ? undefined : fleet.status?.endpoint;
+  const endpoint = withdrawn ? undefined : consoleOpenAIEndpoint(internalEndpoint);
   const isReady = status.variant === "success";
   const playgroundUrl = playgroundPath && isReady ? playgroundPath(fleetServiceName(fleet)) : undefined;
+  const warningEvents = (events ?? []).filter((item) => item.type === "Warning");
 
   const nodeByName = useMemo(() => {
     const map = new Map<string, SwissNode>();
@@ -224,7 +296,7 @@ export function FleetDetail({ fleet, memberApi, memberServicePath, playgroundPat
       : undefined;
     const exactPodGpus = pods.map((pod) => (service ? gpuByPod.get(`${service.namespace}/${pod.name}`)?.gpus : undefined));
     const allPodsHaveExactGpus = pods.length > 0 && exactPodGpus.every((count): count is number => count !== undefined);
-    const estimatedGpus = service?.status?.total === 0 && pods.length === 0
+    const requestedGpus = service?.status?.total === 0 && pods.length === 0
       ? 0
       : allPodsHaveExactGpus
         ? exactPodGpus.reduce((sum, count) => sum + (count ?? 0), 0)
@@ -233,8 +305,14 @@ export function FleetDetail({ fleet, memberApi, memberServicePath, playgroundPat
           : recipeCardsPerReplica !== undefined && service?.status?.total !== undefined
             ? recipeCardsPerReplica * service.status.total
             : undefined;
+    const allocatedGpus = pods.length > 0
+      ? pods.reduce((sum, pod, index) => {
+        if (!isPodScheduled(pod)) return sum;
+        return sum + (exactPodGpus[index] ?? uniformGpusPerPod ?? 0);
+      }, 0)
+      : requestedGpus !== undefined ? 0 : undefined;
     const memberNodes = [...new Set(pods.map((pod) => pod.node).filter((n): n is string => Boolean(n)))];
-    return { ...member, live, service, pods, gpus: estimatedGpus, memberNodes, recipeCardsPerReplica, uniformGpusPerPod };
+    return { ...member, live, service, pods, gpus: allocatedGpus, requestedGpus, memberNodes, recipeCardsPerReplica, uniformGpusPerPod };
   });
   type Row = (typeof rows)[number];
 
@@ -247,7 +325,9 @@ export function FleetDetail({ fleet, memberApi, memberServicePath, playgroundPat
     servicePath?: string;
     hardwareModel: string;
     nodeInfo?: SwissNode;
+    scheduled: boolean;
     gpus?: number;
+    requestedGpus?: number;
     gpuProduct: string;
   }
 
@@ -256,6 +336,8 @@ export function FleetDetail({ fleet, memberApi, memberServicePath, playgroundPat
       const namespace = row.service?.namespace ?? fleet.metadata.namespace;
       const exact = gpuByPod.get(`${namespace}/${pod.name}`);
       const nodeName = pod.node || exact?.nodeName;
+      const scheduled = isPodScheduled(pod);
+      const requested = exact?.gpus ?? row.uniformGpusPerPod;
       return {
         key: `${namespace}/${pod.name}`,
         pod,
@@ -265,7 +347,9 @@ export function FleetDetail({ fleet, memberApi, memberServicePath, playgroundPat
         servicePath: row.service && memberServicePath ? memberServicePath(row.service) : undefined,
         hardwareModel: row.hardware.model,
         nodeInfo: nodeName ? nodeByName.get(nodeName) : undefined,
-        gpus: exact?.gpus ?? row.uniformGpusPerPod,
+        scheduled,
+        gpus: scheduled ? requested : 0,
+        requestedGpus: requested,
         gpuProduct: exact?.gpuProduct || row.hardware.model,
       };
     }),
@@ -321,14 +405,23 @@ export function FleetDetail({ fleet, memberApi, memberServicePath, playgroundPat
     return items;
   }, [fleet, rows, memberServicePath, statusLabel, status.variant, status.animated, endpoint, withdrawn]);
 
+  const loadingMembers = Boolean(memberApi && !services);
   const totalGpus = rows.some((r) => r.gpus !== undefined)
     ? rows.reduce((sum, r) => sum + (r.gpus ?? 0), 0)
     : undefined;
+  const totalRequestedGpus = rows.some((r) => r.requestedGpus !== undefined)
+    ? rows.reduce((sum, r) => sum + (r.requestedGpus ?? 0), 0)
+    : undefined;
+  const gpuSummaryText = formatGpuSummary(totalGpus, totalRequestedGpus, loadingMembers);
   const gpusByModel = useMemo(() => {
-    const totals = new Map<string, number>();
+    const totals = new Map<string, { allocated: number; requested: number }>();
     for (const row of rows) {
-      if (row.gpus === undefined) continue;
-      totals.set(row.hardware.model, (totals.get(row.hardware.model) ?? 0) + row.gpus);
+      if (row.gpus === undefined && row.requestedGpus === undefined) continue;
+      const prev = totals.get(row.hardware.model) ?? { allocated: 0, requested: 0 };
+      totals.set(row.hardware.model, {
+        allocated: prev.allocated + (row.gpus ?? 0),
+        requested: prev.requested + (row.requestedGpus ?? row.gpus ?? 0),
+      });
     }
     return [...totals.entries()];
   }, [rows]);
@@ -346,8 +439,8 @@ export function FleetDetail({ fleet, memberApi, memberServicePath, playgroundPat
         {(service.recipe.optimized || service.recipe.uplift !== undefined) && <TuningBadge uplift={service.recipe.uplift} />}
       </div>}
     </div> },
-    { key: "gpus", title: "占用算力", width: 130, render: ({ gpus, memberNodes }) => <div className="fleet:min-w-0">
-      <div className="fleet:font-medium fleet:tabular-nums">{gpus !== undefined ? `${number(gpus)} 卡` : "—"}</div>
+    { key: "gpus", title: "占用算力", width: 155, render: ({ gpus, requestedGpus, memberNodes }) => <div className="fleet:min-w-0">
+      <div className="fleet:font-medium fleet:tabular-nums">{formatGpuSummary(gpus, requestedGpus)}</div>
       {memberNodes.length > 0 && <p className="fleet:mt-0.5 fleet:truncate fleet:text-xs fleet:text-muted-foreground" title={memberNodes.join(", ")}>{memberNodes.join(", ")}</p>}
     </div> },
     { key: "replicas", title: "就绪 / 总副本", width: 115, align: "right", render: ({ live, service }) => `${number(live?.readyReplicas)} / ${number(service?.status?.total)}` },
@@ -384,12 +477,32 @@ export function FleetDetail({ fleet, memberApi, memberServicePath, playgroundPat
         {sub && <div className="fleet:mt-0.5 fleet:truncate fleet:text-xs fleet:text-muted-foreground">{sub}</div>}
       </div>;
     } },
-    { key: "gpu", title: "占用 GPU", width: 185, render: ({ gpus, gpuProduct }) => <div className="fleet:flex fleet:flex-wrap fleet:items-center fleet:gap-1">
-      <span className="fleet:font-medium fleet:tabular-nums">{gpus !== undefined ? `${number(gpus)} 卡` : "—"}</span>
+    { key: "gpu", title: "占用 GPU", width: 205, render: ({ scheduled, gpus, requestedGpus, gpuProduct }) => <div className="fleet:flex fleet:flex-wrap fleet:items-center fleet:gap-1">
+      <span className={`fleet:font-medium fleet:tabular-nums ${!scheduled && (requestedGpus ?? 0) > 0 ? "fleet:text-muted-foreground" : ""}`}>
+        {scheduled
+          ? (gpus !== undefined ? `${number(gpus)} 卡` : "—")
+          : requestedGpus !== undefined
+            ? `0 / ${number(requestedGpus)} 卡（未调度）`
+            : "0 卡"}
+      </span>
       <Badge variant="outline" className="fleet:max-w-[140px] fleet:truncate fleet:font-normal">{gpuProduct}</Badge>
     </div> },
     { key: "restarts", title: "重启", width: 65, align: "right", render: ({ pod }) => <span className={pod.restarts ? "fleet:font-medium fleet:tabular-nums fleet:text-warning" : "fleet:tabular-nums"}>{number(pod.restarts)}</span> },
-    { key: "age", title: "运行时长", width: 95, align: "right", render: ({ pod }) => <span className="fleet:tabular-nums fleet:text-muted-foreground">{formatDuration(pod.ageSeconds)}</span> },
+    { key: "age", title: "运行时长", width: 95, align: "right", render: ({ scheduled, pod }) => {
+      if (!scheduled) {
+        return (
+          <Tooltip>
+            <TooltipTrigger render={<span className="fleet:cursor-default fleet:text-xs fleet:text-muted-foreground" />}>
+              未启动
+            </TooltipTrigger>
+            <TooltipContent>
+              {pod.ageSeconds !== undefined ? `Pod 已创建等待 ${formatDuration(pod.ageSeconds)}，尚未调度运行` : "Pod 尚未调度运行"}
+            </TooltipContent>
+          </Tooltip>
+        );
+      }
+      return <span className="fleet:tabular-nums fleet:text-muted-foreground">{formatDuration(pod.ageSeconds)}</span>;
+    } },
     { key: "actions", title: "操作", width: 80, align: "right", fixed: "right", render: ({ servicePath, pod }) => {
       const logUrl = podLogPath(servicePath, pod.name);
       return logUrl ? <Link className="fleet:text-xs fleet:font-medium fleet:text-primary fleet:hover:underline" to={logUrl}>查看日志</Link> : <span className="fleet:text-xs fleet:text-muted-foreground">—</span>;
@@ -410,13 +523,24 @@ export function FleetDetail({ fleet, memberApi, memberServicePath, playgroundPat
     { key: "created", title: "创建时间", width: 165, render: ({ created }) => <span className="fleet:tabular-nums fleet:text-xs fleet:text-muted-foreground">{date(created)}</span> },
   ];
 
+  const eventColumns: ResourceColumn<K8sEvent & { key: string; namespace: string }>[] = [
+    { key: "type", title: "级别", width: 85, render: (ev) => <Badge variant={ev.type === "Warning" ? "warning" : "outline"}>{ev.type === "Warning" ? "告警" : "正常"}</Badge> },
+    { key: "object", title: "关联对象", width: 220, render: (ev) => <div className="fleet:min-w-0">
+      <div className="fleet:truncate fleet:font-mono fleet:text-xs fleet:font-medium" title={`${ev.kind}/${ev.name}`}>{ev.kind}/{ev.name}</div>
+      <div className="fleet:mt-0.5 fleet:truncate fleet:text-xs fleet:text-muted-foreground">{ev.namespace}</div>
+    </div> },
+    { key: "reason", title: "原因", width: 150, render: (ev) => <span className="fleet:font-medium fleet:text-xs">{ev.reason || "—"}</span> },
+    { key: "message", title: "事件详情", width: 380, render: (ev) => <span className="fleet:block fleet:whitespace-normal fleet:break-words fleet:text-xs fleet:text-muted-foreground">{ev.message || "—"}</span> },
+    { key: "count", title: "次数", width: 65, align: "right", render: (ev) => <span className="fleet:tabular-nums">{number(ev.count)}</span> },
+    { key: "time", title: "最近发生", width: 165, render: (ev) => <span className="fleet:tabular-nums fleet:text-xs fleet:text-muted-foreground">{date(ev.lastTimestamp || ev.firstTimestamp)}</span> },
+  ];
+
   const models = [...new Set([...services?.values() ?? []].flatMap(({ recipe }) => recipe ? [recipe.modelLabel || recipe.model] : []))];
   const engines = [...new Set([...services?.values() ?? []].map((s) => engineSummary(s)).filter(Boolean))];
   const weightPaths = [...new Set([...services?.values() ?? []].map((s) => s.plan ? planWeightPath(s.plan) : undefined).filter((p): p is string => Boolean(p)))];
   const hardware = [...new Set(fleet.spec.members.map(({ hardware }) => hardware.model))];
   const modelIncomplete = rows.some(({ service }) => !service?.recipe);
   const refresh = () => { onRefresh(); setReload((value) => value + 1); };
-  const loadingMembers = Boolean(memberApi && !services);
 
   const headerActions = [
     ...(playgroundUrl ? [{ key: "playground", label: "打开实验场", onClick: () => navigate(playgroundUrl) }] : []),
@@ -434,14 +558,30 @@ export function FleetDetail({ fleet, memberApi, memberServicePath, playgroundPat
           actions={headerActions}
           meta={[
             { label: "推理服务", value: `${fleet.spec.members.length} 个 · ${hardware.length} 种硬件` },
-            { label: "占用算力", value: totalGpus !== undefined ? `${number(totalGpus)} 卡` : loadingMembers ? "读取中…" : "—" },
+            { label: "占用算力", value: gpuSummaryText },
             { label: "就绪副本", value: number(fleet.status?.totalCapacity?.readyReplicas) },
             { label: "并发容量", value: number(fleet.status?.totalCapacity?.maxConcurrency) },
           ]} />
+        {!isReady && warningEvents.length > 0 && (
+          <Alert variant="warning">
+            <AlertDescription className="fleet:flex fleet:flex-wrap fleet:items-start fleet:justify-between fleet:gap-2">
+              <div className="fleet:min-w-0 fleet:flex-1 fleet:space-y-1">
+                <p className="fleet:text-xs fleet:font-semibold">
+                  检测到 {warningEvents.length} 条调度/运行告警（{warningEvents[0].kind} · {warningEvents[0].reason}）
+                </p>
+                <p className="fleet:break-words fleet:text-xs">{warningEvents[0].message}</p>
+              </div>
+              <Button type="button" variant="outline" size="sm" onClick={() => setTab("events")}>
+                查看全部事件
+              </Button>
+            </AlertDescription>
+          </Alert>
+        )}
         <PanelTabs items={[
           { value: "overview", label: "概览" },
           { value: "members", label: "推理服务", count: rows.length },
           { value: "resources", label: "资源状态", count: podRows.length || clusterObjectRows.length },
+          { value: "events", label: "调度与事件", count: events?.length },
           { value: "status", label: "运行状态" },
         ]} />
         <TabsContent value="overview">
@@ -473,14 +613,14 @@ export function FleetDetail({ fleet, memberApi, memberServicePath, playgroundPat
               </div>}>
                 <PropertyList columns={1} labelClassName="fleet:w-24" items={[
                   { label: "启用服务", value: `${rows.filter(({ disabled }) => !disabled).length} / ${rows.length}` },
-                  { label: "占用算力", value: totalGpus !== undefined ? `${number(totalGpus)} 卡` : loadingMembers ? "读取中…" : "—" },
+                  { label: "占用算力", value: gpuSummaryText },
                   { label: "运行实例", value: podRows.length ? `${readyPodCount} / ${podRows.length} 就绪` : loadingMembers ? "读取中…" : "—" },
                   { label: "就绪副本", value: number(fleet.status?.totalCapacity?.readyReplicas) },
                   { label: "并发容量", value: number(fleet.status?.totalCapacity?.maxConcurrency) },
                 ]} />
                 <div className="fleet:mt-4 fleet:flex fleet:flex-wrap fleet:gap-1.5">
                   {gpusByModel.length > 0
-                    ? gpusByModel.map(([model, cards]) => <Badge variant="outline" key={model}>{model} × {cards}</Badge>)
+                    ? gpusByModel.map(([model, cards]) => <Badge variant="outline" key={model}>{model} × {cards.allocated}{cards.requested > cards.allocated ? ` / ${cards.requested}` : ""}</Badge>)
                     : hardware.map((model) => <Badge variant="outline" key={model}>{model}</Badge>)}
                 </div>
               </SectionCard>
@@ -504,10 +644,10 @@ export function FleetDetail({ fleet, memberApi, memberServicePath, playgroundPat
             {(memberError || !memberApi) && <Alert variant="warning"><AlertDescription>{memberError || "当前无法读取集群实例与节点资源状态，仅展示模型服务自身资源。"}</AlertDescription></Alert>}
             <div className="fleet:grid fleet:gap-3 fleet:sm:grid-cols-2 fleet:lg:grid-cols-4">
               <div className="fleet:rounded-lg fleet:border fleet:border-border fleet:bg-card fleet:p-4">
-                <div className="fleet:text-xs fleet:text-muted-foreground">已占用 GPU</div>
-                <div className="fleet:mt-1 fleet:text-xl fleet:font-semibold fleet:tabular-nums">{totalGpus !== undefined ? `${number(totalGpus)} 卡` : loadingMembers ? "读取中…" : "—"}</div>
+                <div className="fleet:text-xs fleet:text-muted-foreground">已分配 GPU</div>
+                <div className="fleet:mt-1 fleet:text-xl fleet:font-semibold fleet:tabular-nums">{gpuSummaryText}</div>
                 <div className="fleet:mt-1 fleet:truncate fleet:text-xs fleet:text-muted-foreground" title={hardware.join(" / ")}>
-                  {gpusByModel.length ? gpusByModel.map(([m, c]) => `${m} × ${c}`).join(" · ") : hardware.join(" · ") || "—"}
+                  {gpusByModel.length ? gpusByModel.map(([m, c]) => `${m} × ${c.allocated}${c.requested > c.allocated ? `/${c.requested}` : ""}`).join(" · ") : hardware.join(" · ") || "—"}
                 </div>
               </div>
               <div className="fleet:rounded-lg fleet:border fleet:border-border fleet:bg-card fleet:p-4">
@@ -558,6 +698,22 @@ export function FleetDetail({ fleet, memberApi, memberServicePath, playgroundPat
             </SectionCard>
           </div>
         </TabsContent>
+        <TabsContent value="events">
+          <SectionCard
+            title="集群调度与运行事件"
+            summary={events === undefined ? "读取中…" : `共 ${events.length} 条${warningEvents.length ? ` · ${warningEvents.length} 条告警` : ""}`}
+          >
+            <ResourceTable
+              data={events ?? []}
+              columns={eventColumns}
+              rowKey="key"
+              loading={events === undefined}
+              showRefresh
+              onRefresh={refresh}
+              emptyTitle="暂无相关集群事件"
+            />
+          </SectionCard>
+        </TabsContent>
         <TabsContent value="status">
           <SectionCard title="控制器状态" summary={`配置代次 ${fleet.metadata.generation} · 已观察 ${fleet.status?.observedGeneration ?? "—"}`}>
             {conditions.length ? <div className="fleet:divide-y fleet:divide-border">{conditions.map((condition) => <div key={condition.type} className="fleet:space-y-2 fleet:py-3 fleet:first:pt-0 fleet:last:pb-0">
@@ -569,6 +725,14 @@ export function FleetDetail({ fleet, memberApi, memberServicePath, playgroundPat
         </TabsContent>
       </Tabs>
     </div>
-    {invocation && <FleetInvocationSheet fleet={fleet} withdrawn={withdrawn} onClose={() => setInvocation(false)} />}
+    {invocation && (
+      <FleetInvocationSheet
+        fleet={fleet}
+        withdrawn={withdrawn}
+        ready={isReady}
+        playgroundUrl={playgroundUrl}
+        onClose={() => setInvocation(false)}
+      />
+    )}
   </div>;
 }

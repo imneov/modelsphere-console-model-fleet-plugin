@@ -11,7 +11,8 @@ import {
 } from "@modelsphere/ui";
 import { ArrowUpToLine, Check, GitCompare, CircleHelp, ChevronLeft, ChevronRight, Pencil, Pin, Search, X } from "lucide-react";
 import { buildExecutionSteps } from "./executionSteps";
-import { formatApiError, planValues, planWeightPath, type FleetApi, type SwissPlanRequest } from "./api";
+import { formatApiError, planValues, planWeightPath, type DownloadedModelFile, type FleetApi, type SwissNode, type SwissPlanRequest } from "./api";
+import { formatModelSize, groupDownloadedPaths, matchesCatalogModel } from "./modelStore";
 import { bindSingleBackend } from "./singleBackend";
 import { countRange, DeploymentReview, modelTagLabels, ReviewProperties, ReviewRecipeBadges, type SelectionRow } from "./DeploymentReview";
 import {
@@ -143,10 +144,12 @@ function Stepper({ step, model, rows, onChange }: { step: Step; model?: WizardMo
 type ModelPickerNavigation = { locateSelected: () => void };
 const stepLoadingClassName = "fleet:min-h-24 fleet:flex-1 fleet:p-4 fleet:text-center";
 
-function ModelPicker({ catalogs, catalog, models, error, selected, onCatalogChange, onRetry, onSelect, navigationRef }: {
+function ModelPicker({ catalogs, catalog, models, inventory, downloadedModels, error, selected, onCatalogChange, onRetry, onSelect, navigationRef }: {
   catalogs: WizardSiteData["catalogs"];
   catalog: string | undefined;
   models?: WizardModel[];
+  inventory?: GpuGroup[];
+  downloadedModels: DownloadedModelFile[];
   error: string;
   selected?: WizardModel;
   onCatalogChange: (catalog: string) => void;
@@ -156,31 +159,71 @@ function ModelPicker({ catalogs, catalog, models, error, selected, onCatalogChan
 }) {
   const [search, setSearch] = useState("");
   const [tag, setTag] = useState("");
+  const [compatibleOnly, setCompatibleOnly] = useState(false);
+  const [downloadedOnly, setDownloadedOnly] = useState(false);
   const [locateRequest, setLocateRequest] = useState(0);
   const [scrolled, setScrolled] = useState(false);
   const selectedCard = useRef<HTMLButtonElement>(null);
   const gridRef = useRef<HTMLDivElement>(null);
   const tags = useMemo(() => [...new Set(models?.flatMap((model) => model.tags))].sort(), [models]);
+  const compatibleModelIds = useMemo(() => {
+    if (!models || !inventory?.length) return undefined;
+    return new Set(
+      models
+        .filter((model) => inventory.some((group) => matchingRecipes(model, group).length > 0))
+        .map((model) => model.id),
+    );
+  }, [models, inventory]);
+  const downloadedByModelId = useMemo(() => {
+    const map = new Map<string, DownloadedModelFile[]>();
+    if (!models || !downloadedModels.length) return map;
+    for (const model of models) {
+      const matched = downloadedModels.filter((file) => matchesCatalogModel(file, model));
+      if (matched.length) map.set(model.id, matched);
+    }
+    return map;
+  }, [models, downloadedModels]);
   const visible = useMemo(() => {
     const terms = search.trim().toLowerCase().split(/\s+/).filter(Boolean);
-    return (models ?? []).filter((model) => (!tag || model.tags.includes(tag))
-      && terms.every((term) => [model.label, model.name, model.catalog, model.source?.hf ?? "", ...model.tags, ...model.tags.map((item) => modelTagLabels[item] ?? item)].some((value) => value.toLowerCase().includes(term))))
-      .sort((a, b) => Number(b.variants.length > 0) - Number(a.variants.length > 0));
-  }, [models, search, tag]);
+    return (models ?? [])
+      .filter((model) => (!tag || model.tags.includes(tag))
+        && (!compatibleOnly || !compatibleModelIds || compatibleModelIds.has(model.id))
+        && (!downloadedOnly || downloadedByModelId.has(model.id))
+        && terms.every((term) => [model.label, model.name, model.catalog, model.source?.hf ?? "", ...model.tags, ...model.tags.map((item) => modelTagLabels[item] ?? item)].some((value) => value.toLowerCase().includes(term))))
+      .sort((a, b) => {
+        const aCompat = compatibleModelIds ? Number(compatibleModelIds.has(a.id)) : 0;
+        const bCompat = compatibleModelIds ? Number(compatibleModelIds.has(b.id)) : 0;
+        if (bCompat !== aCompat) return bCompat - aCompat;
+        const aDl = Number(downloadedByModelId.has(a.id));
+        const bDl = Number(downloadedByModelId.has(b.id));
+        if (bDl !== aDl) return bDl - aDl;
+        return Number(b.variants.length > 0) - Number(a.variants.length > 0);
+      });
+  }, [models, search, tag, compatibleOnly, downloadedOnly, compatibleModelIds, downloadedByModelId]);
 
   useImperativeHandle(navigationRef, () => ({
     locateSelected() {
       if (!selected) return;
       setSearch("");
       setTag("");
+      setCompatibleOnly(false);
+      setDownloadedOnly(false);
       if (catalogs.some(({ name }) => name === selected.catalog) && selected.catalog !== catalog) onCatalogChange(selected.catalog);
       setLocateRequest((request) => request + 1);
     },
   }), [catalog, catalogs, onCatalogChange, selected]);
 
+  const autoScrolledId = useRef<string>(undefined);
   useEffect(() => {
-    if (locateRequest) selectedCard.current?.scrollIntoView({ behavior: "smooth", block: "center", inline: "nearest" });
-  }, [locateRequest]);
+    if (locateRequest) {
+      selectedCard.current?.scrollIntoView({ behavior: "smooth", block: "center", inline: "nearest" });
+      return;
+    }
+    if (selected?.id && autoScrolledId.current !== selected.id && selectedCard.current) {
+      autoScrolledId.current = selected.id;
+      selectedCard.current.scrollIntoView({ block: "center", inline: "nearest" });
+    }
+  }, [locateRequest, selected?.id, visible.length]);
 
   return <div className="fleet-wizard-step0-grid">
     <div className="fleet-wizard-col">
@@ -213,7 +256,20 @@ function ModelPicker({ catalogs, catalog, models, error, selected, onCatalogChan
             <InputGroupInput type="search" aria-label="搜索模型" placeholder="搜索模型名称、来源或标签…" value={search} onChange={(event) => setSearch(event.target.value)} />
           </InputGroup>
         </div>
-        <div className="fleet-model-tags"><button type="button" aria-pressed={!tag} onClick={() => setTag("")}>全部</button>{tags.map((item) => <button key={item} type="button" aria-pressed={tag === item} onClick={() => setTag(item)}>{modelTagLabels[item] ?? item}</button>)}</div>
+        <div className="fleet-model-tags">
+          <button type="button" aria-pressed={!tag && !compatibleOnly && !downloadedOnly} onClick={() => { setTag(""); setCompatibleOnly(false); setDownloadedOnly(false); }}>全部</button>
+          {compatibleModelIds && (
+            <button type="button" aria-pressed={compatibleOnly} onClick={() => setCompatibleOnly((value) => !value)}>
+              本集群显卡可用 ({compatibleModelIds.size})
+            </button>
+          )}
+          {downloadedModels.length > 0 && (
+            <button type="button" aria-pressed={downloadedOnly} onClick={() => setDownloadedOnly((value) => !value)}>
+              本地已下载 ({downloadedByModelId.size})
+            </button>
+          )}
+          {tags.map((item) => <button key={item} type="button" aria-pressed={tag === item} onClick={() => setTag((current) => current === item ? "" : item)}>{modelTagLabels[item] ?? item}</button>)}
+        </div>
         {error ? <ErrorNotice onRetry={onRetry}>{error}</ErrorNotice>
           : !models ? <Spinner text="正在读取模型目录…" wrapperClassName={stepLoadingClassName} />
           : !visible.length ? <Empty><EmptyHeader><EmptyTitle>{models.length ? "没有匹配的模型" : "当前目录没有模型"}</EmptyTitle></EmptyHeader></Empty>
@@ -225,6 +281,8 @@ function ModelPicker({ catalogs, catalog, models, error, selected, onCatalogChan
             >
               {visible.map((model) => {
                 const isSelected = selected?.id === model.id;
+                const matchedFiles = downloadedByModelId.get(model.id);
+                const compatible = !compatibleModelIds || compatibleModelIds.has(model.id);
                 return <button
                   key={model.id}
                   ref={isSelected ? selectedCard : undefined}
@@ -235,13 +293,17 @@ function ModelPicker({ catalogs, catalog, models, error, selected, onCatalogChan
                 >
                   <div className="fleet:flex fleet:items-start fleet:justify-between fleet:gap-2">
                     <span className="fleet:min-w-0 fleet:truncate fleet:text-sm fleet:font-semibold fleet:text-foreground" title={model.label}>{model.label}</span>
-                    <Badge variant={isSelected ? "info" : "outline"} className="fleet:shrink-0">
-                      {model.variants.length} 个配方
-                    </Badge>
+                    <span className="fleet:flex fleet:shrink-0 fleet:items-center fleet:gap-1">
+                      {matchedFiles && <Badge variant="success" className="fleet:h-5 fleet:px-1.5 fleet:text-[11px]" title={matchedFiles.map((f) => `${f.node}: ${f.fullPath}`).join("\n")}>已下载</Badge>}
+                      <Badge variant={isSelected ? "info" : "outline"} className="fleet:shrink-0">
+                        {model.variants.length} 个配方
+                      </Badge>
+                    </span>
                   </div>
                   <span className="fleet:truncate fleet:font-mono fleet:text-xs fleet:text-muted-foreground" title={model.source?.hf || model.catalog}>
                     {model.source?.hf || model.catalog}
                   </span>
+                  {!compatible && <span className="fleet:text-[11px] fleet:text-muted-foreground">当前集群显卡暂无兼容配方</span>}
                   {model.description && <p className="fleet:line-clamp-2 fleet:text-xs fleet:leading-5 fleet:text-muted-foreground">{model.description}</p>}
                   {!!model.tags.length && <div className="fleet:mt-0.5 fleet:flex fleet:flex-wrap fleet:gap-1">
                     {[...new Set(model.tags)].slice(0, 3).map((item) => <Badge key={item} variant="secondary" className="fleet:h-5 fleet:px-1.5 fleet:text-[11px] fleet:font-normal">{modelTagLabels[item] ?? item}</Badge>)}
@@ -269,7 +331,7 @@ function HardwareRecipes({ inventory, error, model, groups, rows, focused, onFoc
   const recipes = model && active ? matchingRecipes(model, active) : [];
   return <>
     <section className="fleet-selection-panel" aria-label="硬件选择">
-      <header><div className="fleet:flex fleet:justify-between fleet:items-center"><h3>2. 硬件</h3><Badge variant="outline">已选 {rows.length} / {inventory?.length ?? 0} 种</Badge></div><p>勾选要部署的 GPU 硬件（支持多选）；点击某硬件在右侧选择对应配方。</p></header>
+      <header><div className="fleet:flex fleet:justify-between fleet:items-center"><h3>2. 硬件</h3><Badge variant="outline">已选 {rows.length} / {inventory?.length ?? 0} 种</Badge></div><p>勾选要部署的 GPU 硬件（支持多选）；空闲卡数为节点级可分配数，实际调度受集群配额约束。</p></header>
       <div className="fleet-selection-scroll">
         {error ? <ErrorNotice onRetry={onRetry}>{error}</ErrorNotice> : !inventory ? <Spinner text="正在读取 GPU 资源…"/> : !inventory.length ? <p>当前集群没有 GPU 资源。</p> : inventory.map((group) => {
           const compatible = model ? matchingRecipes(model, group) : [];
@@ -302,9 +364,10 @@ function HardwareRecipes({ inventory, error, model, groups, rows, focused, onFoc
   </>;
 }
 
-function MemberParameters({ api, model, rows, groups, drafts, focused, onFocus, serviceModelName, prefill, onDraft, onValidity, onSelection }: {
+function MemberParameters({ api, model, rows, groups, drafts, focused, onFocus, serviceModelName, prefill, prefillRevision, downloadedModels, clusterNodes, onSelectDownloadedPath, onDraft, onValidity, onSelection }: {
   api: FleetApi; model: WizardModel; rows: SelectionRow[]; groups: Record<string, GroupDraft>; drafts: Record<string, MemberConfigDraft>;
-  focused?: string; onFocus: (id: string) => void; serviceModelName: string; prefill?: CreationPrefill;
+  focused?: string; onFocus: (id: string) => void; serviceModelName: string; prefill?: CreationPrefill; prefillRevision: number;
+  downloadedModels: DownloadedModelFile[]; clusterNodes: SwissNode[]; onSelectDownloadedPath: (path: string) => void;
   onDraft: (id: string, draft: MemberConfigDraft) => void; onValidity: (id: string, valid: boolean) => void;
   onSelection: (id: string, selection: {recipeId?: string;recipeVersion?:string;minCards:number;maxCards:number}) => void;
 }) {
@@ -312,6 +375,30 @@ function MemberParameters({ api, model, rows, groups, drafts, focused, onFocus, 
   const [syncRevision, setSyncRevision] = useState(0);
   const [synced, setSynced] = useState(false);
   const [syncError, setSyncError] = useState("");
+  const [showAllDownloads, setShowAllDownloads] = useState(false);
+  const groupedDownloads = useMemo(() => groupDownloadedPaths(downloadedModels, model), [downloadedModels, model]);
+  const matchingDownloads = groupedDownloads.filter((item) => item.matchesModel);
+  const visibleDownloads = showAllDownloads || !matchingDownloads.length ? groupedDownloads : matchingDownloads;
+  const activeLocalPath = String(
+    (drafts[active?.group.id]?.editorState?.form as { localPath?: string } | undefined)?.localPath
+      ?? prefill?.localPath
+      ?? "",
+  ).trim();
+  const selectedProducts = useMemo(() => new Set(rows.map(({ group }) => group.product)), [rows]);
+  const compatibleNodeNames = useMemo(() => {
+    if (!clusterNodes.length) return undefined;
+    return new Set(
+      clusterNodes
+        .filter((node) => node.Name && node.Ready && node.Schedulable && node.GPUs > 0 && selectedProducts.has(node.GPUProduct))
+        .map((node) => node.Name!),
+    );
+  }, [clusterNodes, selectedProducts]);
+  const selectedDownloadInfo = activeLocalPath ? groupedDownloads.find((item) => item.fullPath === activeLocalPath) : undefined;
+  const pathMissingOnGpuNodes = Boolean(
+    selectedDownloadInfo && compatibleNodeNames && compatibleNodeNames.size > 0
+      && selectedDownloadInfo.nodes.length > 0
+      && !selectedDownloadInfo.nodes.some((node) => compatibleNodeNames.has(node)),
+  );
   const toolbarActions = rows.length > 1 && <div className="fleet-member-sync"><Button type="button" size="sm" variant="outline" disabled={!drafts[active?.group.id]?.hasCommonChanges || rows.some(({group}) => !drafts[group.id]?.editorState || !!drafts[group.id]?.error)} onClick={() => {
         if (!active) return;
         setSynced(false);
@@ -342,8 +429,52 @@ function MemberParameters({ api, model, rows, groups, drafts, focused, onFocus, 
     <div className="fleet-member-editor">
       {syncError && <ErrorNotice>{syncError}</ErrorNotice>}
       {synced && <Alert><AlertDescription>已将非硬件绑定通用配置同步至其余推理服务（各服务独立的 GPU 型号、卡数与配方保持不变）。</AlertDescription></Alert>}
+      {groupedDownloads.length > 0 && (
+        <div className="fleet:rounded-md fleet:border fleet:border-border fleet:bg-muted/25 fleet:px-3 fleet:py-2.5 fleet:text-xs">
+          <div className="fleet:flex fleet:flex-wrap fleet:items-center fleet:justify-between fleet:gap-2">
+            <span className="fleet:font-medium fleet:text-foreground">
+              从「模型文件」快速选用本地权重路径{matchingDownloads.length ? `（匹配当前模型 ${matchingDownloads.length} 个）` : ""}
+            </span>
+            {matchingDownloads.length > 0 && groupedDownloads.length > matchingDownloads.length && (
+              <Button type="button" variant="ghost" size="sm" className="fleet:h-6 fleet:px-2 fleet:text-xs" onClick={() => setShowAllDownloads((v) => !v)}>
+                {showAllDownloads ? "仅看当前模型" : `查看全部已下载 (${groupedDownloads.length})`}
+              </Button>
+            )}
+          </div>
+          <div className="fleet:mt-2 fleet:flex fleet:flex-wrap fleet:gap-1.5">
+            {visibleDownloads.slice(0, 8).map((item) => {
+              const selectedPath = activeLocalPath === item.fullPath;
+              const size = formatModelSize(item.sizeBytes);
+              const onGpu = !compatibleNodeNames || !compatibleNodeNames.size || item.nodes.some((n) => compatibleNodeNames.has(n));
+              return (
+                <button
+                  key={item.fullPath}
+                  type="button"
+                  aria-pressed={selectedPath}
+                  onClick={() => onSelectDownloadedPath(item.fullPath)}
+                  className={`fleet:inline-flex fleet:max-w-full fleet:items-center fleet:gap-1.5 fleet:rounded-md fleet:border fleet:px-2.5 fleet:py-1 fleet:text-left fleet:transition-colors ${
+                    selectedPath
+                      ? "fleet:border-primary fleet:bg-primary/10 fleet:text-foreground"
+                      : "fleet:border-border fleet:bg-background fleet:text-muted-foreground fleet:hover:border-primary/50 fleet:hover:text-foreground"
+                  }`}
+                  title={`${item.fullPath}${item.nodes.length ? ` · 节点：${item.nodes.join(", ")}` : ""}`}
+                >
+                  <span className="fleet:truncate fleet:font-mono">{item.fullPath}</span>
+                  {item.nodes.length > 0 && <Badge variant={onGpu ? "outline" : "warning"} className="fleet:h-4 fleet:px-1 fleet:text-[10px] fleet:font-normal">{item.nodes.join(",")}</Badge>}
+                  {size && <span className="fleet:shrink-0 fleet:text-[10px] fleet:text-muted-foreground">{size}</span>}
+                </button>
+              );
+            })}
+          </div>
+          {pathMissingOnGpuNodes && selectedDownloadInfo && (
+            <p className="fleet:mt-2 fleet:text-warning">
+              注意：路径 <code>{selectedDownloadInfo.fullPath}</code> 当前仅记录在节点 {selectedDownloadInfo.nodes.join("、")}，所选 GPU 节点（{[...selectedProducts].join(" / ")}）可能未存放该权重，建议先在「模型文件」分发至目标 GPU 节点。
+            </p>
+          )}
+        </div>
+      )}
       {rows.map((row) => <div key={row.group.id} hidden={row.group.id !== active?.group.id} className="fleet-member-editor-instance">
-        <MemberParameterEditor key={`${model.id}:${row.group.id}:${groups[row.group.id].recipe.id}:${syncRevision}`} api={api} model={model} row={row} serviceModelName={serviceModelName} draft={drafts[row.group.id]} prefill={prefill} toolbarActions={toolbarActions} onDraft={onDraft} onValidity={onValidity} onSelection={onSelection}/>
+        <MemberParameterEditor key={`${model.id}:${row.group.id}:${groups[row.group.id].recipe.id}:${syncRevision}:${prefillRevision}`} api={api} model={model} row={row} serviceModelName={serviceModelName} draft={drafts[row.group.id]} prefill={prefill} toolbarActions={toolbarActions} onDraft={onDraft} onValidity={onValidity} onSelection={onSelection}/>
       </div>)}
     </div>
   </div>;
@@ -524,7 +655,7 @@ function ExecutionProgress({ execution, running, cleaning, onRetry, onRestart, o
           );
         })}
       </ol>
-      {completed && <p className="fleet:mt-3 fleet:border-t fleet:border-border fleet:pt-3 fleet:text-sm fleet:text-muted-foreground">返回列表查看网关同步情况，并通过“调用示例”获取访问地址和请求示例。</p>}
+      {completed && <p className="fleet:mt-3 fleet:border-t fleet:border-border fleet:pt-3 fleet:text-sm fleet:text-muted-foreground">部署配置已下发，正在拉起推理实例。前往服务详情页可查看实例调度、事件日志与调用示例。</p>}
     </section>
     {execution.error && <ErrorNotice>{execution.error}</ErrorNotice>}
     {persistenceError && <ErrorNotice>{persistenceError}</ErrorNotice>}
@@ -536,8 +667,8 @@ function ExecutionProgress({ execution, running, cleaning, onRetry, onRestart, o
     </FormSection>}
     <div className="fleet:flex fleet:flex-wrap fleet:items-center fleet:justify-end fleet:gap-2">
       {completed ? <>
-        <p role="status" className="fleet:text-sm fleet:text-muted-foreground">全部步骤已完成，正在返回模型服务列表…</p>
-        <Button type="button" onClick={onCompleteNow}>立即返回模型服务</Button>
+        <p role="status" className="fleet:text-sm fleet:text-muted-foreground">配置已下发，正在跳转至服务详情页…</p>
+        <Button type="button" onClick={onCompleteNow}>立即查看服务详情</Button>
       </> : <>
         {hasAllocatedResources && onAbortAndCleanup ? (
           <Button type="button" variant="destructive" disabled={busy || !canRun} onClick={onAbortAndCleanup}>
@@ -570,7 +701,7 @@ type QuickCreateProps = {
   actor: OperationActor;
   canCreate: boolean;
   onBack: (targetId?: string) => void;
-  onComplete: (targetId?: string) => void;
+  onComplete: (targetId?: string, createdFleet?: { name: string; namespace: string }) => void;
   recoveryKey: string;
 };
 
@@ -588,6 +719,8 @@ function QuickCreateWizard({ api, actor, prefill, canCreate, onBack, onComplete,
   const [inventory, setInventory] = useState<GpuGroup[]>();
   const [inventoryError, setInventoryError] = useState("");
   const [inventoryReload, setInventoryReload] = useState(0);
+  const [downloadedModels, setDownloadedModels] = useState<DownloadedModelFile[]>([]);
+  const [clusterNodes, setClusterNodes] = useState<SwissNode[]>([]);
   const [weightDefaults, setWeightDefaults] = useState<{ recipeKey: string; paths: string[] }>();
   const [recoveryContext, setRecoveryContext] = useState<SiteContext>();
   const [recoveryApi, setRecoveryApi] = useState<FleetApi>();
@@ -601,6 +734,8 @@ function QuickCreateWizard({ api, actor, prefill, canCreate, onBack, onComplete,
   const [drafts, setDrafts] = useState<Record<string, MemberConfigDraft>>({});
   const [draftValidity, setDraftValidity] = useState<Record<string, boolean>>({});
   const [focusedGroup, setFocusedGroup] = useState<string>();
+  const [activePrefill, setActivePrefill] = useState<CreationPrefill | undefined>(prefill);
+  const [prefillRevision, setPrefillRevision] = useState(0);
   const [prefillNotice, setPrefillNotice] = useState("");
   const [appendName, setAppendName] = useState<string>();
   const [appendHardware, setAppendHardware] = useState<string>();
@@ -685,8 +820,8 @@ function QuickCreateWizard({ api, actor, prefill, canCreate, onBack, onComplete,
       const result = await api.loadWizard(controller.signal);
       if (controller.signal.aborted) return;
       setSite(result);
-      setCatalog(result.catalogs.find((entry) => entry.name === prefill?.catalog)?.name ?? (result.catalogs.find((entry) => entry.default) ?? result.catalogs[0])?.name);
-      if (prefill?.catalog && !result.catalogs.some((entry) => entry.name === prefill.catalog)) setPrefillNotice(`指定目录 ${prefill.catalog} 不存在，请重新选择模型。`);
+      setCatalog(result.catalogs.find((entry) => entry.name === activePrefill?.catalog)?.name ?? (result.catalogs.find((entry) => entry.default) ?? result.catalogs[0])?.name);
+      if (activePrefill?.catalog && !result.catalogs.some((entry) => entry.name === activePrefill.catalog)) setPrefillNotice(`指定目录 ${activePrefill.catalog} 不存在，请重新选择模型。`);
       setCatalogsLoaded(new Map());
       setCatalogError(undefined);
       setSelected(undefined);
@@ -716,8 +851,8 @@ function QuickCreateWizard({ api, actor, prefill, canCreate, onBack, onComplete,
 
   useEffect(() => {
     if (!pickingModel || selected || !models?.length) return;
-    const requested = prefill?.model ? models.find((model) => model.name === prefill.model) : undefined;
-    if (prefill?.model && !requested) setPrefillNotice(`指定模型 ${prefill.model} 不在当前目录，请重新选择。`);
+    const requested = activePrefill?.model ? models.find((model) => model.name === activePrefill.model) : undefined;
+    if (activePrefill?.model && !requested) setPrefillNotice(`指定模型 ${activePrefill.model} 不在当前目录，请重新选择。`);
     const first = requested ?? models.find((model) => model.variants.length > 0) ?? models[0];
     if (first) chooseModel(first, false);
   }, [pickingModel, selected, models]);
@@ -734,6 +869,18 @@ function QuickCreateWizard({ api, actor, prefill, canCreate, onBack, onComplete,
     });
     return () => controller.abort();
   }, [needsInventory, selectedApi, canCreate, inventory, inventoryReload, site]);
+
+  useEffect(() => {
+    if (!needsInventory || !canCreate || !site?.allowDeploy || !selectedApi) return;
+    const controller = new AbortController();
+    selectedApi.listDownloadedModels?.(controller.signal).then((items) => {
+      if (!controller.signal.aborted) setDownloadedModels(items);
+    }, () => {});
+    selectedApi.listNodes?.(controller.signal).then((nodes) => {
+      if (!controller.signal.aborted) setClusterNodes(nodes);
+    }, () => {});
+    return () => controller.abort();
+  }, [needsInventory, selectedApi, canCreate, site]);
 
   useEffect(() => {
     if (step !== 2 || execution || !selectedApi || !targetModel) return;
@@ -793,11 +940,11 @@ function QuickCreateWizard({ api, actor, prefill, canCreate, onBack, onComplete,
   useEffect(() => {
     if (!data || !targetModel || initializedResources.current === targetModel.id) return;
     initializedResources.current = targetModel.id;
-    if (prefill?.variant && targetModel.name === prefill.model) {
-      const recipe = targetModel.variants.find((item) => item.id === prefill.variant);
+    if (activePrefill?.variant && targetModel.name === activePrefill.model) {
+      const recipe = targetModel.variants.find((item) => item.id === activePrefill.variant);
       const group = recipe && data.gpuGroups.find((item) => matchingRecipes({ ...targetModel, variants: [recipe] }, item).length && !recipeCapacityError(recipe, item));
       if (recipe && group) { setGroups({ [group.id]: recipeDefaults(recipe) }); setFocusedGroup(group.id); }
-      else setPrefillNotice(`指定配方 ${prefill.variant} 与当前 GPU 库存不兼容，请重新选择硬件与配方。`);
+      else setPrefillNotice(`指定配方 ${activePrefill.variant} 与当前 GPU 库存不兼容，请重新选择硬件与配方。`);
       return;
     }
     for (const group of data.gpuGroups) {
@@ -829,11 +976,12 @@ function QuickCreateWizard({ api, actor, prefill, canCreate, onBack, onComplete,
       if (executionRecord(recoveryKey)?.id === execution.id) localStorage.removeItem(recoveryKey);
     } catch { /* The persisted completion can be safely ignored on the next visit. */ }
     const targetId = execution.preview.targetId;
+    const createdFleet = { name: execution.request.name, namespace: execution.preview.fleetNamespace };
     const id = execution.id;
     const timer = window.setTimeout(() => {
       if (completedId.current === id) return;
       completedId.current = id;
-      onCompleteRef.current(targetId);
+      onCompleteRef.current(targetId, createdFleet);
     }, 900);
     return () => window.clearTimeout(timer);
   }, [execution?.id, execution?.phase, execution?.preview.targetId, recoveryKey]);
@@ -875,7 +1023,23 @@ function QuickCreateWizard({ api, actor, prefill, canCreate, onBack, onComplete,
             catalog: targetModel.catalog, model: targetModel.name,
             members: rows.map(({ selection }) => selection),
           }, drafts);
-          if (isCurrent()) { setPreview(result); if (result.mode === "append") setAppendName(result.appendTarget?.name); }
+          if (!isCurrent()) return;
+          if (result.mode === "append") {
+            setAppendName(result.appendTarget?.name);
+            // Safe default: never silently convert an unedited new-service flow into appending to an existing Fleet.
+            if (!modelNameEdited.current) {
+              const servedNames = [...new Set(rows.map(({ recipe }) => recipe.servedName).filter(Boolean))];
+              const servedName = servedNames.length === 1 ? servedNames[0] : undefined;
+              const next = candidateServiceNames(servedName || targetModel.name, targetModel.name, [data.fleetNamespace])
+                .find((name) => !attemptedServiceNames.current.has(name));
+              if (next) {
+                setServiceNameConflict("");
+                setFields((value) => ({ ...value, modelName: next }));
+                return;
+              }
+            }
+          }
+          setPreview(result);
         } catch (error) {
           if (!isCurrent()) return;
           if (isServiceNameConflictError(error)) {
@@ -940,9 +1104,40 @@ function QuickCreateWizard({ api, actor, prefill, canCreate, onBack, onComplete,
     setStep(next);
   }
 
+  function clearNodeBinding() {
+    setActivePrefill((current) => {
+      if (!current) return undefined;
+      const { node: _node, modelKey: _modelKey, labelPrefix: _labelPrefix, ...rest } = current;
+      return Object.keys(rest).length ? rest : undefined;
+    });
+    setDrafts({});
+    setDraftValidity({});
+    setPrefillRevision((revision) => revision + 1);
+    setPreview(undefined);
+    setProblem("");
+  }
+
+  function clearAllPrefill() {
+    setActivePrefill(undefined);
+    setPrefillNotice("");
+    setDrafts({});
+    setDraftValidity({});
+    setFields((current) => ({ ...current, localPath: "" }));
+    setPrefillRevision((revision) => revision + 1);
+    setPreview(undefined);
+    setProblem("");
+  }
+
   function chooseModel(model: WizardModel, userInitiated = true) {
     if (selected?.id === model.id) return;
     if (userInitiated) setTouched(true);
+    const keepPrefill = !userInitiated && (!activePrefill?.model || activePrefill.model === model.name);
+    const nextPrefill = keepPrefill ? activePrefill : undefined;
+    if (!keepPrefill && activePrefill) {
+      setActivePrefill(undefined);
+      setPrefillRevision((revision) => revision + 1);
+      if (userInitiated) setPrefillNotice("");
+    }
     modelNameEdited.current = false;
     attemptedServiceNames.current.clear();
     setServiceNameConflict("");
@@ -955,7 +1150,7 @@ function QuickCreateWizard({ api, actor, prefill, canCreate, onBack, onComplete,
     setDraftValidity({});
     setFocusedGroup(undefined);
     setAppendName(undefined);
-    setFields({ modelName: defaultServiceName(model.name, site ? [site.fleetNamespace] : undefined), localPath: prefill?.localPath ?? "" });
+    setFields({ modelName: defaultServiceName(model.name, site ? [site.fleetNamespace] : undefined), localPath: nextPrefill?.localPath ?? "" });
     setShowMoreConfig(false);
     setPreview(undefined);
     setProblem("");
@@ -1217,7 +1412,7 @@ function QuickCreateWizard({ api, actor, prefill, canCreate, onBack, onComplete,
         : saved.error ? <div className="fleet-wizard-body"><ErrorNotice>{saved.error}</ErrorNotice></div>
         : execution ? <div className="fleet-wizard-body">
           {(loadError || contextError || context && !context.allowDeploy) && <div className="fleet:mx-auto fleet:w-full fleet:max-w-5xl fleet:pb-4"><ErrorNotice onRetry={loadError ? () => setReload((value) => value + 1) : undefined}>{loadError || contextError || "当前站点已禁用部署。"}</ErrorNotice></div>}
-          <ExecutionProgress execution={execution} running={working && !cleaning} cleaning={cleaning} reading={reading} canRun={canRun} persistenceError={persistenceError} onBack={() => onBack(execution.preview.targetId)} onCompleteNow={() => { if (completedId.current !== execution.id) { completedId.current = execution.id; onComplete(execution.preview.targetId); } }} onRetry={() => void run(execution, !!execution.recovery)} onRestart={() => void restart()} onAbortAndCleanup={execution.mode !== "append" && execution.request.managedNamespaceUID && executionApi?.cleanupFailedCreation ? () => void abortAndCleanup() : undefined} />
+          <ExecutionProgress execution={execution} running={working && !cleaning} cleaning={cleaning} reading={reading} canRun={canRun} persistenceError={persistenceError} onBack={() => onBack(execution.preview.targetId)} onCompleteNow={() => { if (completedId.current !== execution.id) { completedId.current = execution.id; onComplete(execution.preview.targetId, { name: execution.request.name, namespace: execution.preview.fleetNamespace }); } }} onRetry={() => void run(execution, !!execution.recovery)} onRestart={() => void restart()} onAbortAndCleanup={execution.mode !== "append" && execution.request.managedNamespaceUID && executionApi?.cleanupFailedCreation ? () => void abortAndCleanup() : undefined} />
         </div>
         : reading ? <div className="fleet-wizard-body" data-fill="true"><Spinner size="lg" className="fleet:size-12 fleet:shrink-0" wrapperClassName="fleet:min-h-0 fleet:flex-1 fleet:gap-4 fleet:p-5 fleet:text-center" text="正在读取站点配置…" /></div>
         : loadError || !site?.allowDeploy ? <div className="fleet-wizard-body"><ErrorNotice onRetry={() => setReload((value) => value + 1)}>
@@ -1230,15 +1425,46 @@ function QuickCreateWizard({ api, actor, prefill, canCreate, onBack, onComplete,
               <h2 ref={heading} tabIndex={-1} className="fleet:sr-only">{steps[step]}</h2>
               <fieldset disabled={working} className={`fleet:min-w-0 ${fillStep || loadingStep ? "fleet:flex fleet:min-h-0 fleet:flex-1 fleet:flex-col" : "fleet:space-y-4"}`}>
                 {prefillNotice && <Alert variant="warning"><AlertDescription>{prefillNotice}</AlertDescription></Alert>}
+                {step < 2 && (activePrefill?.node || activePrefill?.localPath) && (
+                  <Alert variant={activePrefill?.node ? "warning" : "default"}>
+                    <AlertDescription className="fleet:flex fleet:flex-wrap fleet:items-center fleet:justify-between fleet:gap-2">
+                      <span className="fleet:min-w-0 fleet:text-xs">
+                        已关联本地模型预填：
+                        {activePrefill.localPath && <>路径 <code className="fleet:mx-1 fleet:font-mono">{activePrefill.localPath}</code></>}
+                        {activePrefill.node && <>· 指定节点 <code className="fleet:mx-1 fleet:font-mono">{activePrefill.node}</code></>}
+                      </span>
+                      <span className="fleet:flex fleet:shrink-0 fleet:items-center fleet:gap-1.5">
+                        {activePrefill.node && (
+                          <Button type="button" variant="outline" size="sm" className="fleet:h-7 fleet:text-xs" onClick={clearNodeBinding}>
+                            解除节点绑定，改为自动调度
+                          </Button>
+                        )}
+                        <Button type="button" variant="ghost" size="sm" className="fleet:h-7 fleet:text-xs" onClick={clearAllPrefill}>
+                          清除预填
+                        </Button>
+                      </span>
+                    </AlertDescription>
+                  </Alert>
+                )}
                 {step === 0 && <div className="fleet-selection-columns">
-                  <ModelPicker catalogs={site.catalogs} catalog={catalog} models={models} error={catalogMessage} selected={resolvedSelected}
+                  <ModelPicker catalogs={site.catalogs} catalog={catalog} models={models} inventory={inventory} downloadedModels={downloadedModels} error={catalogMessage} selected={resolvedSelected}
                     onCatalogChange={(name) => { setCatalog(name); setCatalogError(undefined); }}
                     onRetry={() => { setCatalogError(undefined); setCatalogReload((value) => value + 1); }}
                     onSelect={(model) => chooseModel(model, true)} navigationRef={modelPicker} />
                   <HardwareRecipes inventory={inventory} error={inventoryError} model={targetModel} groups={groups} rows={rows} focused={focusedGroup} onFocus={setFocusedGroup} onChange={editGroup}
                     onRetry={() => { setInventoryError(""); setInventoryReload((value) => value + 1); }}/>
                 </div>}
-                {step === 1 && data && targetModel && selectedApi && <MemberParameters api={selectedApi} model={targetModel} rows={rows} groups={groups} drafts={drafts} focused={focusedGroup} onFocus={setFocusedGroup} serviceModelName={fields.modelName} prefill={prefill}
+                {step === 1 && data && targetModel && selectedApi && <MemberParameters api={selectedApi} model={targetModel} rows={rows} groups={groups} drafts={drafts} focused={focusedGroup} onFocus={setFocusedGroup} serviceModelName={fields.modelName} prefill={activePrefill} prefillRevision={prefillRevision}
+                  downloadedModels={downloadedModels}
+                  clusterNodes={clusterNodes}
+                  onSelectDownloadedPath={(path) => {
+                    setActivePrefill((current) => ({ ...current, localPath: path }));
+                    setFields((current) => ({ ...current, localPath: path }));
+                    setDrafts({});
+                    setDraftValidity({});
+                    setPrefillRevision((revision) => revision + 1);
+                    setPreview(undefined);
+                  }}
                   onDraft={(groupId, draft) => { setDrafts((current) => ({ ...current, [groupId]: draft })); setTouched(true); }}
                   onValidity={(groupId, valid) => setDraftValidity((current) => current[groupId] === valid ? current : { ...current, [groupId]: valid })}
                   onSelection={(groupId, selection) => {
@@ -1277,7 +1503,9 @@ function QuickCreateWizard({ api, actor, prefill, canCreate, onBack, onComplete,
               )}
               {step === 1 && (
                 <p role="status" className="fleet:min-w-0 fleet:truncate fleet:text-xs fleet:text-muted-foreground">
-                  {rows.length > 0 ? <>已选 <strong className="fleet:font-medium fleet:text-foreground fleet:tabular-nums">{rows.length}</strong> 种显卡 · 共 <strong className="fleet:font-medium fleet:text-foreground fleet:tabular-nums">{countRange(selectedMinCards, selectedMaxCards)}</strong> 卡</> : "请选择至少一个可用 GPU 资源组"}
+                  {!rows.length ? "请选择至少一个可用 GPU 资源组"
+                    : rows.some(({ group }) => draftValidity[group.id] !== true) ? "请完成各成员参数配置并处理上方校验提示后再继续"
+                    : <>已选 <strong className="fleet:font-medium fleet:text-foreground fleet:tabular-nums">{rows.length}</strong> 种显卡 · 共 <strong className="fleet:font-medium fleet:text-foreground fleet:tabular-nums">{countRange(selectedMinCards, selectedMaxCards)}</strong> 卡</>}
                 </p>
               )}
               {step === 2 && (
@@ -1293,7 +1521,7 @@ function QuickCreateWizard({ api, actor, prefill, canCreate, onBack, onComplete,
                   上一步
                 </Button>
               )}
-              <Button type="submit" disabled={working || resolvingVersion || (step === 0 && (!selected || !rows.length || rows.some(({range}) => range.error))) || (step === 1 && (!rows.length || rows.some(({ range }) => range.error))) || (step === 2 && (!!serviceNameError || previewing || !preview))}>
+              <Button type="submit" disabled={working || resolvingVersion || (step === 0 && (!selected || !rows.length || rows.some(({range}) => range.error))) || (step === 1 && (!rows.length || rows.some(({ range }) => range.error) || rows.some(({ group }) => draftValidity[group.id] !== true))) || (step === 2 && (!!serviceNameError || previewing || !preview))}>
                 {working ? <><Spinner className="fleet:size-4" />{preview?.mode === "append" ? "正在添加资源…" : "正在处理…"}</> : step < 2 ? <>{step === 0 ? "下一步：配置参数" : "下一步：检查并创建"}<ChevronRight aria-hidden className="fleet:size-4" /></> : preview?.mode === "append" ? "确认合入模型服务" : "创建模型服务"}
               </Button>
             </div>
