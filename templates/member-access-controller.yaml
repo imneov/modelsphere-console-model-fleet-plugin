@@ -1,18 +1,39 @@
 {{- if eq (include "fleetd.autoMemberAccess" .) "true" -}}
 {{- $name := include "fleetd.accessController" . -}}
 {{- $role := include "fleetd.memberClusterRole" . -}}
+{{- $nsCleanup := and .Values.inferenceFleets.rbac.allowDelete .Values.inferenceFleets.rbac.allowNamespaceCleanup -}}
+{{- $legacyNames := list -}}
+{{- if and (not $nsCleanup) .Release.IsUpgrade -}}
+  {{- $prefix := printf "%s-" $role -}}
+  {{- range (lookup "rbac.authorization.k8s.io/v1" "ClusterRole" "" "").items | default list -}}
+    {{- if hasPrefix $prefix .metadata.name -}}
+      {{- $legacyNames = append $legacyNames .metadata.name -}}
+    {{- end -}}
+  {{- end -}}
+  {{- range (lookup "rbac.authorization.k8s.io/v1" "ClusterRoleBinding" "" "").items | default list -}}
+    {{- if hasPrefix $prefix .metadata.name -}}
+      {{- $legacyNames = append $legacyNames .metadata.name -}}
+    {{- end -}}
+  {{- end -}}
+  {{- $legacyNames = uniq $legacyNames | sortAlpha -}}
+{{- end -}}
 apiVersion: v1
 kind: ServiceAccount
 metadata:
   name: {{ $name }}
+  namespace: {{ .Release.Namespace | quote }}
+  labels:
+    {{- include "fleetd.labels" . | nindent 4 }}
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRole
 metadata:
   name: {{ $role }}
+  labels:
+    {{- include "fleetd.labels" . | nindent 4 }}
 rules:
   {{- include "fleetd.memberWorkloadRules" . | nindent 2 }}
-  {{- if and .Values.inferenceFleets.rbac.allowDelete .Values.inferenceFleets.rbac.allowNamespaceCleanup }}
+  {{- if $nsCleanup }}
   # This role is bound only by RoleBindings in plugin-managed member namespaces.
   - apiGroups: ["*"]
     resources: ["*"]
@@ -23,10 +44,12 @@ apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRole
 metadata:
   name: {{ $name }}-{{ .Release.Namespace }}
+  labels:
+    {{- include "fleetd.labels" . | nindent 4 }}
 rules:
   - apiGroups: [""]
     resources: [namespaces]
-    verbs: [get, list{{ if .Values.inferenceFleets.rbac.allowDelete }}, patch{{ if .Values.inferenceFleets.rbac.allowNamespaceCleanup }}, delete{{ end }}{{ end }}]
+    verbs: [get, list{{- if $nsCleanup }}, patch, delete{{- end }}]
   - apiGroups: [rbac.authorization.k8s.io]
     resources: [clusterroles]
     resourceNames: [{{ $role | quote }}]
@@ -38,19 +61,27 @@ rules:
     resources: [rolebindings]
     resourceNames: [{{ printf "%s-fleet-members" (include "fleetd.fullname" .) | quote }}]
     verbs: [get, list, delete]
+  {{- if $nsCleanup }}
   - apiGroups: [rbac.authorization.k8s.io]
     resources: [clusterroles, clusterrolebindings]
-    verbs: [get, delete{{ if .Values.inferenceFleets.rbac.allowDelete }}, create{{ end }}]
-  {{- if .Values.inferenceFleets.rbac.allowDelete }}
+    verbs: [get, create, delete]
   - apiGroups: [rbac.authorization.k8s.io]
     resources: [clusterroles]
     verbs: [update]
+  {{- else if $legacyNames }}
+  # Scoped strictly to pre-existing per-namespace grants from an earlier upgrade so the controller can revoke them.
+  - apiGroups: [rbac.authorization.k8s.io]
+    resources: [clusterroles, clusterrolebindings]
+    resourceNames: {{ $legacyNames | toJson }}
+    verbs: [get, delete]
   {{- end }}
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRoleBinding
 metadata:
   name: {{ $name }}-{{ .Release.Namespace }}
+  labels:
+    {{- include "fleetd.labels" . | nindent 4 }}
 roleRef:
   apiGroup: rbac.authorization.k8s.io
   kind: ClusterRole
@@ -64,6 +95,9 @@ apiVersion: v1
 kind: ConfigMap
 metadata:
   name: {{ $name }}
+  namespace: {{ .Release.Namespace | quote }}
+  labels:
+    {{- include "fleetd.labels" . | nindent 4 }}
 data:
   fleetd.yaml: |
     consoleNamespace: {{ include "fleetd.consoleNamespace" . | quote }}
@@ -80,6 +114,9 @@ apiVersion: apps/v1
 kind: Deployment
 metadata:
   name: {{ $name }}
+  namespace: {{ .Release.Namespace | quote }}
+  labels:
+    {{- include "fleetd.labels" . | nindent 4 }}
 spec:
   replicas: 1
   selector:
@@ -122,6 +159,9 @@ apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
   name: {{ $name }}
+  namespace: {{ .Release.Namespace | quote }}
+  labels:
+    {{- include "fleetd.labels" . | nindent 4 }}
 spec:
   podSelector:
     matchLabels: {app.kubernetes.io/name: {{ $name | quote }}, app.kubernetes.io/instance: {{ .Release.Name | quote }}}

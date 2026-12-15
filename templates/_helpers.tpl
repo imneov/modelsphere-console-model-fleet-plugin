@@ -21,11 +21,9 @@ serviceAccountNamespace: {{ .Release.Namespace | quote }}
 {{- if eq (include "fleetd.autoMemberAccess" .) "true" }}
 automatic: true
 clusterRole: {{ include "fleetd.memberClusterRole" . | quote }}
-{{- if .Values.inferenceFleets.rbac.allowDelete }}
-namespaceVerbs: {{ if .Values.inferenceFleets.rbac.allowNamespaceCleanup }}[patch, delete]{{ else }}[patch]{{ end }}
-{{- if .Values.inferenceFleets.rbac.allowNamespaceCleanup }}
+{{- if and .Values.inferenceFleets.rbac.allowDelete .Values.inferenceFleets.rbac.allowNamespaceCleanup }}
+namespaceVerbs: [patch, delete]
 listAllNamespaceResources: true
-{{- end }}
 {{- end }}
 {{- end }}
 rules:

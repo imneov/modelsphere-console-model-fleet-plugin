@@ -239,3 +239,64 @@ func TestPrometheusConfigValidationAndChartRender(t *testing.T) {
 	}
 	t.Fatal("console-fleetd ConfigMap not found in rendered chart")
 }
+
+func TestFleetChartLeastPrivilegeDefaultsAndOptInCleanup(t *testing.T) {
+	defaultObjs := renderFleetChart(t, "{}")
+	var foundAccessRole bool
+	for _, obj := range defaultObjs {
+		meta, _ := obj["metadata"].(map[string]any)
+		if obj["kind"] == "Namespace" {
+			t.Fatalf("default chart render must not create Namespace unless inferenceFleets.createNamespace=true: %+v", meta)
+		}
+		if obj["kind"] == "ClusterRole" && meta["name"] == "console-fleetd-access-modelsphere" {
+			foundAccessRole = true
+			for _, rawRule := range obj["rules"].([]any) {
+				rule := rawRule.(map[string]any)
+				resources := rule["resources"].([]any)
+				verbs := rule["verbs"].([]any)
+				_, hasResourceNames := rule["resourceNames"]
+				for _, res := range resources {
+					if res == "namespaces" {
+						for _, v := range verbs {
+							if v == "patch" || v == "delete" {
+								t.Fatalf("default access ClusterRole must not grant namespaces %v: %+v", v, rule)
+							}
+						}
+					}
+					if (res == "clusterroles" || res == "clusterrolebindings") && !hasResourceNames {
+						t.Fatalf("default access ClusterRole must not grant unrestricted %v access: %+v", res, rule)
+					}
+				}
+			}
+		}
+	}
+	if !foundAccessRole {
+		t.Fatal("expected member-access ClusterRole in default render")
+	}
+
+	optInObjs := renderFleetChart(t, "inferenceFleets:\n  createNamespace: true\n  rbac:\n    allowNamespaceCleanup: true\n")
+	var foundNS, foundCleanupDelete bool
+	for _, obj := range optInObjs {
+		meta, _ := obj["metadata"].(map[string]any)
+		if obj["kind"] == "Namespace" && meta["name"] == "llm-route" {
+			foundNS = true
+		}
+		if obj["kind"] == "ClusterRole" && meta["name"] == "console-fleetd-access-modelsphere" {
+			for _, rawRule := range obj["rules"].([]any) {
+				rule := rawRule.(map[string]any)
+				for _, res := range rule["resources"].([]any) {
+					if res == "namespaces" {
+						for _, v := range rule["verbs"].([]any) {
+							if v == "delete" {
+								foundCleanupDelete = true
+							}
+						}
+					}
+				}
+			}
+		}
+	}
+	if !foundNS || !foundCleanupDelete {
+		t.Fatalf("opt-in render missing expected resources: foundNS=%v foundCleanupDelete=%v", foundNS, foundCleanupDelete)
+	}
+}

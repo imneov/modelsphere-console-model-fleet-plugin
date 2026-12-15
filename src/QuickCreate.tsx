@@ -361,7 +361,7 @@ function HardwareRecipes({ inventory, error, model, groups, rows, focused, onFoc
     <section className="fleet-selection-panel" aria-label="硬件选择">
       <header><div className="fleet:flex fleet:justify-between fleet:items-center"><h3>2. 硬件</h3><Badge variant="outline">已选 {rows.length} / {inventory?.length ?? 0} 种</Badge></div><p>勾选要部署的 GPU 硬件（支持多选）；空闲卡数为节点级可分配数，实际调度受集群配额约束。</p></header>
       <div className="fleet-selection-scroll">
-        {error ? <ErrorNotice onRetry={onRetry}>{error}</ErrorNotice> : !inventory ? <Spinner text="正在读取 GPU 资源…"/> : !inventory.length ? <p>当前集群没有 GPU 资源。</p> : inventory.map((group) => {
+        {error ? <ErrorNotice onRetry={onRetry}>{error}</ErrorNotice> : !inventory ? <Spinner text="正在读取 GPU 资源…" wrapperClassName={stepLoadingClassName} /> : !inventory.length ? <p>当前集群没有 GPU 资源。</p> : inventory.map((group) => {
           const compatible = model ? matchingRecipes(model, group) : [];
           const available = model ? defaultAvailableRecipe(model, group) : undefined;
           const choice = groups[group.id];

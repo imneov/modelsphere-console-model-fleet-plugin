@@ -19,6 +19,8 @@ console:
 
 inferenceFleets:
   namespace: llm-route
+  # Set true to have this chart create inferenceFleets.namespace when it does not yet exist.
+  createNamespace: false
   defaultTarget: ""
   swissBackend: swiss
   gateway:
@@ -34,7 +36,9 @@ inferenceFleets:
     allowCreate: true
     allowShutdown: true
     allowDelete: true
-    allowNamespaceCleanup: true
+    # Opt-in: deleting empty managed member namespaces requires cluster-wide namespace/ClusterRole
+    # permissions on the member-access controller. Keep false by default for least privilege.
+    allowNamespaceCleanup: false
     # Authorize newly created member namespaces through a separate controller.
     autoAuthorizeMembers: true
     # Optional grants for existing, unmanaged member namespaces.

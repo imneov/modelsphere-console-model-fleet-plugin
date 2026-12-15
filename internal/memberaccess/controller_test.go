@@ -9,8 +9,11 @@ import (
 	rbacv1 "k8s.io/api/rbac/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/kubernetes/fake"
+	k8stesting "k8s.io/client-go/testing"
 )
 
 func fixture(t *testing.T) (*Controller, *corev1.Namespace) {
@@ -132,5 +135,35 @@ func TestNamespacePermissionDowngrade(t *testing.T) {
 	}
 	if _, err := c.Client.RbacV1().ClusterRoles().Get(ctx, role.Name, metav1.GetOptions{}); !apierrors.IsNotFound(err) {
 		t.Fatal("namespace writes retained", err)
+	}
+}
+
+func TestLeastPrivilegeWithoutNamespaceVerbsToleratesClusterRoleForbidden(t *testing.T) {
+	c, ns := fixture(t)
+	c.Access.NamespaceVerbs = nil
+	fc := c.Client.(*fake.Clientset)
+	for _, res := range []string{"clusterroles", "clusterrolebindings"} {
+		resource := res
+		fc.PrependReactor("*", resource, func(action k8stesting.Action) (bool, runtime.Object, error) {
+			return true, nil, apierrors.NewForbidden(schema.GroupResource{Group: "rbac.authorization.k8s.io", Resource: resource}, "", nil)
+		})
+	}
+	ctx := t.Context()
+	if err := c.Reconcile(ctx); err != nil {
+		t.Fatalf("Reconcile() under least-privilege RBAC failed: %v", err)
+	}
+	if _, err := c.Client.RbacV1().RoleBindings(ns.Name).Get(ctx, c.Access.Name, metav1.GetOptions{}); err != nil {
+		t.Fatalf("expected member RoleBinding to be created: %v", err)
+	}
+	// Revoking namespace ownership also succeeds without cluster-wide ClusterRole/ClusterRoleBinding access.
+	delete(ns.Annotations, OwnerAnnotation)
+	if _, err := c.Client.CoreV1().Namespaces().Update(ctx, ns, metav1.UpdateOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.Reconcile(ctx); err != nil {
+		t.Fatalf("Reconcile() revocation under least-privilege RBAC failed: %v", err)
+	}
+	if _, err := c.Client.RbacV1().RoleBindings(ns.Name).Get(ctx, c.Access.Name, metav1.GetOptions{}); !apierrors.IsNotFound(err) {
+		t.Fatalf("expected member RoleBinding to be revoked, got err=%v", err)
 	}
 }

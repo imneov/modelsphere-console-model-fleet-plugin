@@ -191,6 +191,9 @@
   .fleet\:min-h-\[288px\] {
     min-height: 288px;
   }
+  .fleet\:min-h-\[360px\] {
+    min-height: 360px;
+  }
   .fleet\:w-24 {
     width: calc(var(--spacing, 0.25rem) * 24);
   }

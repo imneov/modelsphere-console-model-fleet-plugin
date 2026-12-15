@@ -1,6 +1,15 @@
 {{- $fleets := .Values.inferenceFleets -}}
 {{- $cleanup := and $fleets.rbac.allowDelete $fleets.rbac.allowNamespaceCleanup -}}
 {{- $memberNamespaces := include "fleetd.memberNamespaces" . | fromYamlArray -}}
+{{- if and $fleets.createNamespace $fleets.namespace (ne $fleets.namespace .Release.Namespace) -}}
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: {{ $fleets.namespace | quote }}
+  labels:
+    {{- include "fleetd.labels" . | nindent 4 }}
+---
+{{- end }}
 {{- if and $fleets.rbac.create $fleets.namespace -}}
 apiVersion: rbac.authorization.k8s.io/v1
 kind: Role

@@ -14,6 +14,7 @@ import {
   FloatingField,
   FormSection,
   SectionCard,
+  Spinner,
 } from "@modelsphere/ui";
 import type {
   DraftMemberConfigEditorProps,
@@ -898,7 +899,11 @@ function MemberConfigEditorBody(props: InferenceMemberConfigEditorProps) {
             <AlertDescription>{error || props.draft?.error}</AlertDescription>
           </Alert>
         )}
-        {loading && <p role="status">正在加载成员配置…</p>}
+        {loading && (
+          <div className="fleet:flex fleet:h-full fleet:min-h-[360px] fleet:w-full fleet:items-center fleet:justify-center">
+            <Spinner size="lg" className="fleet:size-10 fleet:shrink-0" text="正在加载配置参数…" />
+          </div>
+        )}
         {!loading && context && entry && variant && (
           <fieldset
             disabled={busy || recipeLoading}

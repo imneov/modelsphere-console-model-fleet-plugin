@@ -251,6 +251,9 @@ func verifyCreationMemberOwnership(ctx context.Context, client *fleetSwissClient
 
 func reclaimFailedCreationNamespace(ctx context.Context, kube *cluster.Kube, scope fleetScope, initial *unstructured.Unstructured, claim string) (string, string, error) {
 	name := initial.GetName()
+	if scope.config.MemberAccess != nil && scope.config.MemberAccess.Automatic && len(scope.config.MemberAccess.NamespaceVerbs) == 0 {
+		return "retained", "Namespace " + name + " retained: automatic namespace cleanup is disabled", nil
+	}
 	nsClient := kube.Dynamic().Resource(fleetNamespacesGVR)
 
 	var groups []*metav1.APIResourceList
@@ -319,6 +322,9 @@ func reclaimFailedCreationNamespace(ctx context.Context, kube *cluster.Kube, sco
 		if apierrors.IsNotFound(err) {
 			return "removed", "Namespace " + name + " removed", nil
 		}
+		if apierrors.IsForbidden(err) || apierrors.IsUnauthorized(err) {
+			return "retained", "Namespace " + name + " retained (" + remaining + "); namespace ownership release is not authorized", nil
+		}
 		if err != nil {
 			return "blocked", "Namespace " + name + " retained (" + remaining + "); failed to release ownership: " + err.Error(), nil
 		}
@@ -329,6 +335,9 @@ func reclaimFailedCreationNamespace(ctx context.Context, kube *cluster.Kube, sco
 	err = nsClient.Delete(ctx, name, metav1.DeleteOptions{Preconditions: &metav1.Preconditions{UID: &uid, ResourceVersion: &rv}})
 	if apierrors.IsNotFound(err) {
 		return "removed", "Namespace " + name + " removed", nil
+	}
+	if apierrors.IsForbidden(err) || apierrors.IsUnauthorized(err) {
+		return "retained", "Namespace " + name + " retained: namespace deletion is not authorized", nil
 	}
 	if err != nil {
 		return "", "", fleetNamespaceAPIError(err)

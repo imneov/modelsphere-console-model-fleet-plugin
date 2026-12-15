@@ -66,7 +66,7 @@ npm run package
 
 插件自行添加的 Tailwind 工具类使用 `fleet:` 前缀（例如 `fleet:py-2`、`fleet:sm:p-4`）。独立样式表只编译此前缀，避免覆盖宿主 UI 组件的同名工具类；主题变量仍由宿主提供。
 
-默认安装启用创建、开关机、彻底删除和命名空间回收。独立控制器自动授权由插件管理的成员命名空间，创建流程等待授权生效后继续部署。回收会发现目标集群实际安装的资源类型。历史或共享空间仍可通过 `inferenceFleets.rbac.memberNamespaces` 显式授权。见[成员命名空间授权](docs/plugin-backend-migration.md#成员命名空间授权)。
+默认安装启用创建、开关机和彻底删除（`inferenceFleets.rbac.allowNamespaceCleanup` 默认为 `false` 以遵循最小权限原则，避免默认授予控制器全集群命名空间删除与 ClusterRole/ClusterRoleBinding 写权限；如需删除服务时自动回收空成员命名空间，显式开启 `--set inferenceFleets.rbac.allowNamespaceCleanup=true`）。安装前需确保 `inferenceFleets.namespace`（默认 `llm-route`）已存在，或设置 `--set inferenceFleets.createNamespace=true`。独立控制器自动授权由插件管理的成员命名空间，创建流程等待授权生效后继续部署；历史或共享空间仍可通过 `inferenceFleets.rbac.memberNamespaces` 显式授权。见[成员命名空间授权](docs/plugin-backend-migration.md#成员命名空间授权)。
 
 ## 通过隧道测试服务
 

@@ -294,3 +294,53 @@ func TestCleanupFailedCreationRefusesForeignRelease(t *testing.T) {
 		t.Fatalf("namespace must be kept when release ownership check fails, err=%v", err)
 	}
 }
+
+func TestCleanupFailedCreationRetainsNamespaceWhenCleanupDisabled(t *testing.T) {
+	srv, dyn := cleanupTestServer(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodGet && r.URL.Path == "/api/releases/qwen-noclean/qwen-noclean-01/status" {
+			writeJSON(w, http.StatusOK, map[string]any{
+				"release": "qwen-noclean-01", "namespace": "qwen-noclean", "exists": true, "revision": 1, "backend": "helm", "helmStatus": "failed",
+				"planStatus": map[string]any{"phase": "failed", "action": "install", "note": "inference-fleets:op-6:member-01"},
+			})
+			return
+		}
+		if r.Method == http.MethodDelete && r.URL.Path == "/api/releases/qwen-noclean/qwen-noclean-01" {
+			writeJSON(w, http.StatusOK, map[string]any{"status": "uninstalled"})
+			return
+		}
+		http.NotFound(w, r)
+	})
+	// Simulate default least-privilege install: automatic member access enabled, NamespaceVerbs empty (allowNamespaceCleanup=false).
+	srv.cfg.InferenceFleets.MemberAccess = &config.MemberAccess{
+		Automatic:               true,
+		Name:                    "fleet-members",
+		ClusterRole:             "fleet-members-role",
+		ServiceAccount:          "fleetd",
+		ServiceAccountNamespace: "console",
+	}
+	dyn.PrependReactor("create", "namespaces", func(a ktesting.Action) (bool, runtime.Object, error) {
+		obj := a.(ktesting.CreateAction).GetObject().(*unstructured.Unstructured)
+		obj.SetUID("ns-noclean-uid")
+		obj.SetResourceVersion("6")
+		return false, nil, nil
+	})
+
+	h := srv.Handler()
+	r := do(h, "POST", fleetOAPIPrefix+"/model-fleet-namespace-preparations", "admin", `{"name":"qwen-noclean","operationId":"op-6"}`)
+	if r.Code != http.StatusOK {
+		t.Fatalf("prepare failed: %d %s", r.Code, r.Body)
+	}
+
+	body := `{"name":"qwen-noclean","operationId":"op-6","members":[{"name":"member-01","namespace":"qwen-noclean","release":"qwen-noclean-01"}]}`
+	res := do(h, "POST", fleetOAPIPrefix+"/model-fleet-namespace-cleanups", "admin", body)
+	var got fleetCreationCleanupResult
+	if res.Code != http.StatusOK || json.Unmarshal(res.Body.Bytes(), &got) != nil {
+		t.Fatalf("cleanup failed: %d %s", res.Code, res.Body)
+	}
+	if got.NamespaceStatus != "retained" {
+		t.Fatalf("expected retained namespace when automatic cleanup is disabled, got %+v", got)
+	}
+	if len(got.Members) != 1 || got.Members[0].Status != "uninstalled" {
+		t.Fatalf("expected failed member release uninstalled, got %+v", got.Members)
+	}
+}

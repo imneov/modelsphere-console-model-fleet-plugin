@@ -1,0 +1,21 @@
+ModelSphere console-inference-fleets ({{ .Chart.Version }}) installed in namespace {{ .Release.Namespace }}.
+
+- Fleet namespace: {{ .Values.inferenceFleets.namespace }}
+  {{- if not .Values.inferenceFleets.createNamespace }}
+  Ensure namespace {{ .Values.inferenceFleets.namespace | quote }} exists before installing (or set inferenceFleets.createNamespace=true).
+  {{- end }}
+{{- if not (.Capabilities.APIVersions.Has "modelsphere.dev/v1alpha1/Plugin") }}
+- WARNING: Console CRD modelsphere.dev/v1alpha1/Plugin was not detected during install/render, so Plugin, ReverseProxy, and IAMRole resources were skipped.
+  Install Console >= 0.3.0 (with CRDs applied) and re-run `helm upgrade` to register this plugin in Console.
+{{- end }}
+- NetworkPolicy allows ingress to {{ include "fleetd.fullname" . }} from Console pods in namespace {{ include "fleetd.consoleNamespace" . | quote }} matching labels {{ .Values.console.podLabels | toJson }}.
+  If your Console release uses a different release name (default `console`), set `console.podLabels` accordingly.
+{{- if not .Values.inferenceFleets.rbac.allowNamespaceCleanup }}
+- Least-privilege RBAC active: `inferenceFleets.rbac.allowNamespaceCleanup=false` (default).
+  Deleting a ModelFleet removes its member workloads and ModelFleet CR while retaining empty member namespaces.
+  Set `--set inferenceFleets.rbac.allowNamespaceCleanup=true` only if you want fleetd to delete empty managed member namespaces.
+  {{- if .Release.IsUpgrade }}
+  If upgrading from <= 0.3.1 where `allowNamespaceCleanup` defaulted to `true`, live `helm upgrade` automatically scopes revocation to pre-existing `{{ include "fleetd.memberClusterRole" . }}-*` grants. For `helm template` / GitOps upgrades, remove any remaining legacy grants manually:
+    kubectl get clusterrolebinding,clusterrole -o name | grep '{{ include "fleetd.memberClusterRole" . }}-' | xargs -r kubectl delete
+  {{- end }}
+{{- end }}

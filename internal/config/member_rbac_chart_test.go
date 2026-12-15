@@ -137,7 +137,7 @@ func TestFleetMemberRBACRejectsUnboundedValues(t *testing.T) {
 }
 
 func TestAutomaticMemberAccessUsesSeparateIdentity(t *testing.T) {
-	objects := renderFleetChart(t, "{}")
+	objects := renderFleetChart(t, "inferenceFleets:\n  rbac:\n    allowNamespaceCleanup: true\n")
 	var automatic, controller, bound, listGranted bool
 	const memberRole = "console-fleetd-modelsphere-members"
 	for _, obj := range objects {

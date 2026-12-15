@@ -111,6 +111,19 @@ func (c *Controller) reconcileNamespace(ctx context.Context, ns *corev1.Namespac
 	getClusterBinding := func() (runtime.Object, error) {
 		return c.Client.RbacV1().ClusterRoleBindings().Get(ctx, name, metav1.GetOptions{})
 	}
+	active := ns.DeletionTimestamp == nil && ns.Annotations[OwnerAnnotation] == c.Access.Owner() && ns.Labels[ManagedByLabel] == Manager && claimPattern.MatchString(ns.Annotations[ClaimAnnotation])
+	if len(c.Access.NamespaceVerbs) == 0 {
+		if !active {
+			if err := c.remove(ctx, "rolebindings", ns.Name, binding, func() (runtime.Object, error) {
+				return c.Client.RbacV1().RoleBindings(ns.Name).Get(ctx, meta.Name, metav1.GetOptions{})
+			}); err != nil {
+				return err
+			}
+		} else if err := c.ensureBinding(ctx, binding); err != nil {
+			return err
+		}
+		return c.revokeNamespaceIfPermitted(ctx, name, role, clusterBinding, getRole, getClusterBinding)
+	}
 	gotRole, err := c.Client.RbacV1().ClusterRoles().Get(ctx, name, metav1.GetOptions{})
 	if err != nil && !apierrors.IsNotFound(err) {
 		return err
@@ -135,7 +148,6 @@ func (c *Controller) reconcileNamespace(ctx context.Context, ns *corev1.Namespac
 		}
 		return nil
 	}
-	active := ns.DeletionTimestamp == nil && ns.Annotations[OwnerAnnotation] == c.Access.Owner() && ns.Labels[ManagedByLabel] == Manager && claimPattern.MatchString(ns.Annotations[ClaimAnnotation])
 	if !active {
 		// Remove the binding before its role; a failed deletion must preserve the last verifiable grant.
 		if err := c.remove(ctx, "rolebindings", ns.Name, binding, func() (runtime.Object, error) {
@@ -147,9 +159,6 @@ func (c *Controller) reconcileNamespace(ctx context.Context, ns *corev1.Namespac
 	}
 	if err := c.ensureBinding(ctx, binding); err != nil {
 		return err
-	}
-	if len(c.Access.NamespaceVerbs) == 0 {
-		return revokeNamespace()
 	}
 	if previousRole == nil {
 		gotRole, err = c.Client.RbacV1().ClusterRoles().Create(ctx, role, metav1.CreateOptions{})
@@ -172,6 +181,42 @@ func (c *Controller) reconcileNamespace(ctx context.Context, ns *corev1.Namespac
 	}
 	if !sameGrant(got, clusterBinding) {
 		return fmt.Errorf("namespace permission binding conflicts with an existing object")
+	}
+	return nil
+}
+
+func (c *Controller) revokeNamespaceIfPermitted(
+	ctx context.Context,
+	name string,
+	role *rbacv1.ClusterRole,
+	clusterBinding *rbacv1.ClusterRoleBinding,
+	getRole, getClusterBinding func() (runtime.Object, error),
+) error {
+	gotRole, err := c.Client.RbacV1().ClusterRoles().Get(ctx, name, metav1.GetOptions{})
+	if apierrors.IsForbidden(err) {
+		return nil
+	}
+	if err != nil && !apierrors.IsNotFound(err) {
+		return err
+	}
+	var previousRole *rbacv1.ClusterRole
+	if err == nil {
+		previousRole = role.DeepCopy()
+		if len(gotRole.Rules) != 1 || len(gotRole.Rules[0].Verbs) == 0 || slices.ContainsFunc(gotRole.Rules[0].Verbs, func(v string) bool { return v != "patch" && v != "delete" }) {
+			return fmt.Errorf("namespace permission role has unexpected verbs")
+		}
+		previousRole.Rules[0].Verbs = gotRole.Rules[0].Verbs
+		if !sameGrant(gotRole, previousRole) {
+			return fmt.Errorf("namespace permission role conflicts with an existing object")
+		}
+	}
+	if err := c.remove(ctx, "clusterrolebindings", "", clusterBinding, getClusterBinding); err != nil && !apierrors.IsForbidden(err) {
+		return err
+	}
+	if previousRole != nil {
+		if err := c.remove(ctx, "clusterroles", "", previousRole, getRole); err != nil && !apierrors.IsForbidden(err) {
+			return err
+		}
 	}
 	return nil
 }
