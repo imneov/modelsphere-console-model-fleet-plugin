@@ -114,10 +114,10 @@ export function publishedStatus(fleet: Fleet): DisplayStatus {
   }
   if (gateway.reason === "AllMembersDisabled") return { label: "服务已关闭", variant: "default" };
   if (policy?.status === "False") {
-    return { label: "流量异常", variant: "warning", reason: policy.reason, message: policy.message };
+    return { label: "流量异常", variant: "warning", reason: policy.reason, message: fleetOperationMessage(policy.message) };
   }
   if (ready?.status === "True") return { label: "已就绪", variant: "success" };
-  return { label: "待就绪", variant: "info", animated: true, message: ready?.message };
+  return { label: "待就绪", variant: "info", animated: true, message: fleetOperationMessage(ready?.message) };
 }
 
 function statusIndicator(status: DisplayStatus) {
@@ -478,7 +478,7 @@ export function FleetList({
     page: 1,
   }));
   const handleRefresh = onRefresh ? () => { setModelReload((value) => value + 1); onRefresh(); } : undefined;
-  const playgroundUrlFor = (fleet: FleetRow) => {
+  const playgroundUrlFor = (fleet: Fleet) => {
     if (!playgroundPath) return undefined;
     const status = publishedStatus(fleet);
     if (status.variant === "default" || fleet.deletion) return undefined;
@@ -665,7 +665,16 @@ export function FleetList({
           ) : canCreate ? <Button onClick={onCreate}><Plus className="fleet:size-4" />创建模型服务</Button> : undefined}
         />
       </div>
-      {selectedFleet && <FleetInvocationSheet fleet={selectedFleet} withdrawn={gatewayWithdrawn(selectedFleet)} onClose={() => setInvocationFleet(null)} />}
+      {selectedFleet && (
+        <FleetInvocationSheet
+          fleet={selectedFleet}
+          withdrawn={gatewayWithdrawn(selectedFleet)}
+          ready={publishedStatus(selectedFleet).variant === "success"}
+          playgroundUrl={playgroundUrlFor(selectedFleet)}
+          detailPath={fleetDetailPath?.(selectedFleet)}
+          onClose={() => setInvocationFleet(null)}
+        />
+      )}
       {shutdownApi && powerFleet && powerAction?.action === "deletion" && (
         <FleetDeletionDialog key={powerFleet.metadata.uid} fleet={powerFleet} api={shutdownApi}
           canDelete={canDelete} onClose={() => setPowerAction(null)} onRefresh={onRefresh} />

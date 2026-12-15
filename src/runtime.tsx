@@ -60,6 +60,7 @@ function ModelServicesPage() {
         permissionsLoading={permissionsLoading}
         canView={!permissionsLoading && hasPermission(viewPermission)}
         playgroundPath={hasPermission("playground.use") ? (modelName) => `/playground?${new URLSearchParams({ model: modelName })}` : undefined}
+        fleetDetailPath={({ metadata }) => `${deploymentsPath}/${encodeURIComponent(metadata.name)}/details?${new URLSearchParams({ namespace: metadata.namespace })}`}
       />
     </FleetPage>
   );
@@ -125,8 +126,12 @@ function DeploymentsPage() {
             if ("delta" in action) navigate(action.delta);
             else navigate(action.to, { replace: action.replace, state: action.state });
           }}
-          onComplete={() => {
+          onComplete={(_targetId, createdFleet) => {
             setListVersion((value) => value + 1);
+            if (createdFleet?.name && createdFleet?.namespace) {
+              navigate(`${deploymentsPath}/${encodeURIComponent(createdFleet.name)}/details?${new URLSearchParams({ namespace: createdFleet.namespace })}`, { replace: true });
+              return;
+            }
             navigate(deploymentsPath, { replace: true, state: { afterCreate: true } });
           }}
         />

@@ -344,6 +344,17 @@ export interface SwissRecipeHistory {
   revisions: { version: string; digest: string; releaseDate?: string; commit?: string; subject?: string; current?: boolean }[];
 }
 
+export interface DownloadedModelFile {
+  key: string;
+  name: string;
+  source: string;
+  node: string;
+  state: string;
+  fullPath: string;
+  sizeBytes?: number;
+  matchedRecipe?: { catalog?: string; model?: string };
+}
+
 export interface FailedCreationCleanupResult {
   namespace: string;
   namespaceStatus: "removed" | "terminating" | "not-found" | "retained" | "blocked";
@@ -381,6 +392,7 @@ export interface FleetApi {
   releasePlan(member: ReleaseReference, signal?: AbortSignal): Promise<SwissPlan | null>;
   releaseObjects(member: ReleaseReference, signal?: AbortSignal): Promise<SwissObject[]>;
   listNodes?(signal?: AbortSignal): Promise<SwissNode[]>;
+  listDownloadedModels?(signal?: AbortSignal): Promise<DownloadedModelFile[]>;
   releaseRuns(member: ReleaseReference): Promise<SwissRuns>;
   releaseRevisions(member: ReleaseReference): Promise<SwissRevisions>;
   revisionPlan(member: ReleaseReference, revision: number): Promise<SwissPlan | null>;
@@ -1389,6 +1401,36 @@ export function createApi(transport: Transport, target: FleetTarget = legacyTarg
       }), 200);
       if (result.metadata.name !== name || result.metadata.namespace !== namespace) throw new ApiError("Console 返回的 Fleet 与添加请求不一致。", 200);
       return result;
+    },
+    async listDownloadedModels(signal) {
+      try {
+        const response = await transport("/oapis/model-store.modelsphere.dev/v1alpha1/api/v1/model-files?state=ready", { signal });
+        if (!response.ok) return [];
+        const payload = await response.json() as { items?: unknown[] };
+        if (!Array.isArray(payload?.items)) return [];
+        return payload.items.flatMap((entry): DownloadedModelFile[] => {
+          if (!entry || typeof entry !== "object") return [];
+          const item = entry as Record<string, unknown>;
+          const fullPath = typeof item.fullPath === "string" ? item.fullPath.trim() : "";
+          const state = typeof item.state === "string" ? item.state : "";
+          if (!fullPath || (state && state !== "ready")) return [];
+          const matched = item.matchedRecipe && typeof item.matchedRecipe === "object"
+            ? item.matchedRecipe as { catalog?: string; model?: string }
+            : undefined;
+          return [{
+            key: typeof item.key === "string" ? item.key : fullPath,
+            name: typeof item.name === "string" ? item.name : "",
+            source: typeof item.source === "string" ? item.source : "",
+            node: typeof item.node === "string" ? item.node : "",
+            state: state || "ready",
+            fullPath,
+            sizeBytes: typeof item.sizeBytes === "number" ? item.sizeBytes : undefined,
+            matchedRecipe: matched,
+          }];
+        });
+      } catch {
+        return [];
+      }
     },
     async getFleetDeletion({ name, namespace, uid }, signal) {
       try {

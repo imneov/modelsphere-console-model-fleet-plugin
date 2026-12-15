@@ -84,7 +84,7 @@ export function DeploymentReview({ model, site, rows, fields, onFieldChange, sho
       >
         <div className="fleet-review-settings-body fleet:space-y-4">
           <div className={serviceNameError ? "fleet-review-service-name fleet:pb-4" : "fleet-review-service-name"}>
-            <FloatingField label="服务名称" error={serviceNameError} required hint="直接用作资源名称和命名空间；以小写字母开头，仅含小写字母、数字或连字符，以字母或数字结尾，最多 50 个字符。">
+            <FloatingField label="服务名称" error={serviceNameError} required hint="即 API 调用中的 model 参数，并用作资源名称和命名空间；以小写字母开头，仅含小写字母、数字或连字符，以字母或数字结尾，最多 50 个字符。">
               <FieldInput aria-label="服务名称" value={fields.modelName} onChange={(event) => onFieldChange("modelName", event.target.value)} />
             </FloatingField>
             {preview && <div role="status" className="fleet-review-mode">

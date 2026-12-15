@@ -39,6 +39,9 @@
   .fleet\:m-4 {
     margin: calc(var(--spacing, 0.25rem) * 4);
   }
+  .fleet\:mx-1 {
+    margin-inline: var(--spacing, 0.25rem);
+  }
   .fleet\:mx-auto {
     margin-inline: auto;
   }
@@ -132,6 +135,9 @@
   .fleet\:h-5 {
     height: calc(var(--spacing, 0.25rem) * 5);
   }
+  .fleet\:h-6 {
+    height: calc(var(--spacing, 0.25rem) * 6);
+  }
   .fleet\:h-7 {
     height: calc(var(--spacing, 0.25rem) * 7);
   }
@@ -210,6 +216,9 @@
   }
   .fleet\:animate-spin {
     animation: var(--animate-spin, spin 1s linear infinite);
+  }
+  .fleet\:cursor-default {
+    cursor: default;
   }
   .fleet\:cursor-pointer {
     cursor: pointer;
@@ -349,6 +358,9 @@
   .fleet\:overflow-y-auto {
     overflow-y: auto;
   }
+  .fleet\:rounded {
+    border-radius: calc(var(--radius) - 2px);
+  }
   .fleet\:rounded-full {
     border-radius: 9999px;
   }
@@ -376,6 +388,9 @@
   .fleet\:border-border {
     border-color: var(--border);
   }
+  .fleet\:border-primary {
+    border-color: var(--primary);
+  }
   .fleet\:bg-background {
     background-color: var(--background);
   }
@@ -384,6 +399,22 @@
   }
   .fleet\:bg-muted {
     background-color: var(--muted);
+  }
+  .fleet\:bg-muted\/20 {
+    background-color: var(--muted);
+  }
+  @supports (color: color-mix(in lab, red, red)) {
+    .fleet\:bg-muted\/20 {
+      background-color: color-mix(in oklab, var(--muted) 20%, transparent);
+    }
+  }
+  .fleet\:bg-muted\/25 {
+    background-color: var(--muted);
+  }
+  @supports (color: color-mix(in lab, red, red)) {
+    .fleet\:bg-muted\/25 {
+      background-color: color-mix(in oklab, var(--muted) 25%, transparent);
+    }
   }
   .fleet\:bg-muted\/30 {
     background-color: var(--muted);
@@ -426,6 +457,9 @@
   .fleet\:p-0\.5 {
     padding: calc(var(--spacing, 0.25rem) * 0.5);
   }
+  .fleet\:p-2 {
+    padding: calc(var(--spacing, 0.25rem) * 2);
+  }
   .fleet\:p-3 {
     padding: calc(var(--spacing, 0.25rem) * 3);
   }
@@ -467,6 +501,9 @@
   }
   .fleet\:py-2 {
     padding-block: calc(var(--spacing, 0.25rem) * 2);
+  }
+  .fleet\:py-2\.5 {
+    padding-block: calc(var(--spacing, 0.25rem) * 2.5);
   }
   .fleet\:py-3 {
     padding-block: calc(var(--spacing, 0.25rem) * 3);
@@ -646,6 +683,14 @@
     @supports (color: color-mix(in lab, red, red)) {
       .fleet\:hover\:border-primary\/45:hover {
         border-color: color-mix(in oklab, var(--primary) 45%, transparent);
+      }
+    }
+    .fleet\:hover\:border-primary\/50:hover {
+      border-color: var(--primary);
+    }
+    @supports (color: color-mix(in lab, red, red)) {
+      .fleet\:hover\:border-primary\/50:hover {
+        border-color: color-mix(in oklab, var(--primary) 50%, transparent);
       }
     }
     .fleet\:hover\:text-foreground:hover {

@@ -154,5 +154,5 @@ test("marks exact failing step and supports append mode wording", () => {
   assert.equal(failedAtRoute[2].state, "failed");
   assert.equal(failedAtRoute[2].error, "route missing");
   assert.match(failedAtRoute[5].title, /^合入模型服务 /);
-  assert.equal(failedAtRoute[6].title, "完成资源添加");
+  assert.equal(failedAtRoute[6].title, "资源配置已下发");
 });
