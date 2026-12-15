@@ -1,13 +1,23 @@
 import type { FleetApi, FleetTarget } from "./api";
 import type { Execution, OperationActor } from "./creation";
 
+export async function resolveTargetApi(api: FleetApi, signal?: AbortSignal): Promise<{ api: FleetApi; defaultTarget: string; target?: FleetTarget }> {
+  const { defaultTarget, items } = await api.loadTargets(signal);
+  const current = items.find(({ id }) => id === defaultTarget);
+  if (current && current.id && current.id !== "default" && current.swissPrefix.startsWith("/api/inference-fleets/targets/")) {
+    return { api: api.forTarget(current), defaultTarget, target: current };
+  }
+  return { api, defaultTarget, target: current };
+}
+
 export async function loadSingleBackend(api: FleetApi, signal?: AbortSignal): Promise<FleetTarget> {
   const { defaultTarget, items } = await api.loadTargets(signal);
   const current = items.find(({ id }) => id === defaultTarget);
+  const remote = Boolean(current && current.id && current.id !== "default" && current.swissPrefix.startsWith("/api/inference-fleets/targets/"));
   return {
-    id: "",
-    label: "当前集群",
-    swissPrefix: current?.swissPrefix ? "/api/deploy" : "",
+    id: remote ? current!.id : "",
+    label: remote ? current!.label : "当前集群",
+    swissPrefix: remote ? current!.swissPrefix : (current?.swissPrefix ? "/api/deploy" : ""),
     canDeploy: current?.canDeploy ?? false,
     canShutdown: current?.canShutdown ?? false,
     canDelete: current?.canDelete ?? false,
