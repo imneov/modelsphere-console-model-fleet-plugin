@@ -47,10 +47,16 @@ After passing deletion preflight checks, a managed model pool enters the `cleani
 
 ### Invocation Examples for the Current User
 
+The detail page and the cURL, Python and Node.js examples use the Higress address published in `ModelFleet.status.endpoint`. This must be an HTTP(S) base URL ending in `/v1` that clients can reach. The plugin hides examples when the address is missing, invalid or withdrawn. The UI distinguishes a missing address from an invalid one. It reminds users to check network access and warns that HTTP sends API keys in cleartext. It never substitutes the Console origin. Playground stays on Console so users can select a saved key without exposing its value to the browser.
+
+Direct clients rely on gateway authorization. Changes to key or account status and model permissions take effect there after reconciliation. Verify that the gateway enforces the intended model scope before exposing it to clients.
+
 When the default target's `consoleAccessSite` is associated with a host that has managed inference enabled, the plugin uses `getInvocation` with the current session to read
 `GET /oapis/router.modelsphere.dev/v1alpha1/me/model-access?site={site}&fleetUID={uid}`.
-The response contains `defaultName`, Console's public `baseURL`, the current user's effective keys for this Fleet as `keys: [{id, name, masked}]`, and the key management entry point `apiKeysPath`.
+Use `defaultName`, the current user's effective keys for this Fleet as `keys: [{id, name, masked}]`, and the key management entry point `apiKeysPath`. Ignore the Console `baseURL` in this response.
 The example's `model` uses only the Fleet's default invocation name, and credentials come from the `MODELSPHERE_API_KEY` environment variable. The UI displays only key names and masks.
+
+If the address is missing or invalid, skip the invocation request but keep the key management link for managed users unless the Fleet is withdrawn.
 
 Even when the key list is empty, display the default invocation name and management entry point so users can create or update keys. Failed reads can be retried. If the host does not provide this capability or the current target has no associated site, the plugin retains its deployment, member, status, and operational features.
 

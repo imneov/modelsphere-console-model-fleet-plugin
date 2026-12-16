@@ -143,7 +143,9 @@ it("reports 0 allocated GPUs, unstarted age, localized status, and Volcano PodGr
   expect(container.textContent).toContain("暂无就绪的推理后端");
   expect(container.textContent).not.toContain("no member has a ready backend");
   expect(container.textContent).toContain("0 卡（申请 2 卡）");
-  expect(container.textContent).toContain(`${window.location.origin}/v1`);
+  expect(container.textContent).toContain(fleet.status!.endpoint);
+  expect(container.textContent).toContain("API 密钥将以明文传输");
+  expect(container.textContent).not.toContain(`${window.location.origin}/v1`);
 
   // Switch to Resources tab and verify Pending pod shows 0/2 unscheduled GPU and 未启动 instead of fake runtime.
   const resourcesTab = [...container.querySelectorAll('[role="tab"]')].find((el) => el.textContent?.includes("资源状态")) as HTMLElement;
