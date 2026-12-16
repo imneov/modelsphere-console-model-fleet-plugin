@@ -245,6 +245,10 @@ func verifyMissingMember(ctx context.Context, kube *cluster.Kube, fleet *unstruc
 	return nil
 }
 
+func (s fleetShutdownStatus) deletionIdleHelmStatus() bool {
+	return s.HelmStatus == "deployed" || s.HelmStatus == "failed"
+}
+
 func prepareFleetDeletionMember(ctx context.Context, c *fleetShutdownSwiss, fleet *unstructured.Unstructured, op *fleetShutdownOperation, i int) error {
 	member, state := &op.Members[i], &op.MemberStates[i]
 	status, err := c.memberStatus(ctx, member.fleetMemberInput)
@@ -261,7 +265,7 @@ func prepareFleetDeletionMember(ctx context.Context, c *fleetShutdownSwiss, flee
 	if err != nil {
 		return err
 	}
-	if status.pending() || status.phase() == "uninstalling" || strings.TrimSpace(status.UID) == "" || (status.Backend == "llmsvc" && !status.applied()) {
+	if status.pending() || status.phase() == "uninstalling" || !status.deletionIdleHelmStatus() || strings.TrimSpace(status.UID) == "" || (status.Backend == "llmsvc" && !status.applied()) {
 		return errors.New("deletion requires an idle, managed SGLang or vLLM member with a verified release identity")
 	}
 	if observation.Engine.Message != "" || observation.Cart.Message != "" {
@@ -353,7 +357,7 @@ func (s *Server) deleteFleetMember(ctx context.Context, record *fleetShutdownRec
 	if !state.MissingSince.IsZero() || strings.TrimSpace(state.ReleaseUID) == "" || strings.TrimSpace(status.UID) == "" || status.UID != state.ReleaseUID || status.Backend != state.Backend || status.External || status.EditedInPlace {
 		return false, errors.New("member release identity or revision changed since deletion was checked")
 	}
-	if status.phase() == "uninstalling" {
+	if status.phase() == "uninstalling" || status.HelmStatus == "uninstalling" {
 		if state.DeleteRequestedAt.IsZero() {
 			return false, errors.New("member uninstall was started outside this deletion")
 		}
@@ -371,7 +375,7 @@ func (s *Server) deleteFleetMember(ctx context.Context, record *fleetShutdownRec
 		}
 		return false, nil
 	}
-	if status.pending() {
+	if status.pending() || !status.deletionIdleHelmStatus() {
 		return false, errors.New("member has an unfinished deployment operation")
 	}
 	observation, err := c.observe(ctx, member.fleetMemberInput, state.Route, op.Model)
@@ -379,6 +383,7 @@ func (s *Server) deleteFleetMember(ctx context.Context, record *fleetShutdownRec
 		return false, err
 	}
 	if observation.Status.Backend != state.Backend || observation.Status.pending() || observation.Status.phase() == "uninstalling" ||
+		!observation.Status.deletionIdleHelmStatus() ||
 		(observation.Status.Backend == "llmsvc" && !observation.Status.applied()) {
 		return false, errors.New("member deployment changed or is no longer idle before uninstall")
 	}

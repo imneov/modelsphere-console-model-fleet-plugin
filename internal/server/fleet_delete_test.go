@@ -41,6 +41,8 @@ type deletionFixture struct {
 	typed               *k8sfake.Clientset
 	backend             string
 	uid                 string
+	helmStatus          string
+	omitPlanStatus      bool
 	uninstalling        bool
 	extraObjects        []map[string]any
 	manifestSummary     map[string]any
@@ -98,13 +100,14 @@ func newDeletionFixtureInNamespace(t *testing.T, memberNS string) *deletionFixtu
 		return false, nil, nil
 	})
 	f := &deletionFixture{
-		dyn:       dyn,
-		typed:     k8sfake.NewSimpleClientset(),
-		namespace: memberNS,
-		exists:    true,
-		revision:  1,
-		backend:   "helm",
-		uid:       "helm-release-uid",
+		dyn:        dyn,
+		typed:      k8sfake.NewSimpleClientset(),
+		namespace:  memberNS,
+		exists:     true,
+		revision:   1,
+		backend:    "helm",
+		uid:        "helm-release-uid",
+		helmStatus: "deployed",
 		manifestSummary: map[string]any{
 			"complete":      true,
 			"includesHooks": true,
@@ -137,7 +140,11 @@ func newDeletionFixtureInNamespace(t *testing.T, memberNS string) *deletionFixtu
 			if f.uninstalling {
 				phase, rev, model = "uninstalling", 0, ""
 			}
-			write(map[string]any{"exists": f.exists, "uid": f.uid, "release": "qwen", "namespace": memberNS, "revision": rev, "backend": f.backend, "model": model, "helmStatus": "deployed", "planStatus": map[string]any{"phase": phase}})
+			body := map[string]any{"exists": f.exists, "uid": f.uid, "release": "qwen", "namespace": memberNS, "revision": rev, "backend": f.backend, "model": model, "helmStatus": f.helmStatus}
+			if !f.omitPlanStatus {
+				body["planStatus"] = map[string]any{"phase": phase}
+			}
+			write(body)
 		case releasePath + "/plan":
 			plan := shutdownWorkerTestPlan(false)
 			plan["release"].(map[string]any)["namespace"] = memberNS
@@ -760,6 +767,56 @@ func TestFleetDeletionRejectsMissingOrReplacedReleaseUID(t *testing.T) {
 		f.step(t, shutdownBlocked)
 		if f.deletes != 0 || !strings.Contains(f.record(t).Operation.Message, "identity") {
 			t.Fatalf("accepted resumed record with empty ReleaseUID: %s", f.record(t).Operation.Message)
+		}
+	})
+}
+
+func TestFleetDeletionEnforcesIdleHelmStatusAllowlist(t *testing.T) {
+	for _, tc := range []struct {
+		name           string
+		helmStatus     string
+		omitPlanStatus bool
+	}{
+		{name: "uninstalling with applied planStatus", helmStatus: "uninstalling"},
+		{name: "uninstalling with omitted planStatus", helmStatus: "uninstalling", omitPlanStatus: true},
+		{name: "superseded", helmStatus: "superseded"},
+		{name: "uninstalled", helmStatus: "uninstalled"},
+		{name: "empty", helmStatus: ""},
+	} {
+		t.Run("preflight "+tc.name, func(t *testing.T) {
+			f := newDeletionFixture(t)
+			f.helmStatus = tc.helmStatus
+			f.omitPlanStatus = tc.omitPlanStatus
+			f.submit(t)
+			f.step(t, shutdownBlocked)
+			obj, err := f.s.kube.GetModelFleet(t.Context(), fleetTestNamespace, "qwen-dual")
+			if err != nil || fleetMembersDisabled(obj) || f.deletes != 0 {
+				t.Fatalf("accepted non-idle Helm status %q during preflight: %s (err %v)", tc.helmStatus, f.record(t).Operation.Message, err)
+			}
+		})
+	}
+
+	for _, status := range []string{"uninstalling", "superseded", ""} {
+		t.Run("before uninstall "+status, func(t *testing.T) {
+			f := newDeletionFixture(t)
+			f.submit(t)
+			f.withdraw(t)
+			f.helmStatus = status
+			f.step(t, shutdownBlocked)
+			if f.deletes != 0 {
+				t.Fatalf("uninstalled after Helm status became %q", status)
+			}
+		})
+	}
+
+	t.Run("failed helm status remains eligible", func(t *testing.T) {
+		f := newDeletionFixture(t)
+		f.helmStatus = "failed"
+		f.submit(t)
+		f.withdraw(t)
+		f.step(t, deletionUninstalling)
+		if f.deletes != 1 {
+			t.Fatalf("Swiss DELETE called %d times for failed Helm release, want 1", f.deletes)
 		}
 	})
 }
