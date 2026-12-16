@@ -300,25 +300,28 @@ func checkFleetDeletionObjects(observation *fleetShutdownObservation) error {
 	if summary == nil || !summary.Complete || !summary.IncludesHooks {
 		return errors.New("Swiss did not return a complete installed manifest and hook summary; cannot verify storage safety before deletion")
 	}
-	if summary.Error != "" {
+	if summary.Error != "" || len(summary.Kinds) == 0 {
 		return errors.New("could not verify all member release manifests and hooks")
 	}
 	for _, rawKind := range summary.Kinds {
-		kind := strings.TrimSpace(rawKind)
-		if kind == "" {
-			return errors.New("could not verify all member release manifests and hooks")
-		}
-		if err := rejectProtectedDeletionKind(kind); err != nil {
+		if err := rejectProtectedDeletionKind(rawKind); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
-func rejectProtectedDeletionKind(kind string) error {
-	switch strings.TrimSpace(kind) {
+func rejectProtectedDeletionKind(rawKind string) error {
+	kind := strings.TrimSpace(rawKind)
+	if kind == "" {
+		return errors.New("could not verify all member release manifests and hooks")
+	}
+	itemKind := strings.TrimSuffix(kind, "List")
+	switch itemKind {
 	case "PersistentVolume", "PersistentVolumeClaim", "Namespace":
-		return fmt.Errorf("member release manages %s; automatic deletion would risk stored data or shared resources", strings.TrimSpace(kind))
+		return fmt.Errorf("member release manages %s; automatic deletion would risk stored data or shared resources", itemKind)
+	case "":
+		return errors.New("member release contains an unexpanded List resource; cannot verify storage safety before deletion")
 	default:
 		return nil
 	}

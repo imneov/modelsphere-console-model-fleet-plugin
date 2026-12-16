@@ -701,14 +701,41 @@ func TestFleetDeletionRequiresManifestSummaryWithHooks(t *testing.T) {
 			wantError: "manifests and hooks",
 		},
 		{
+			name:      "empty kinds fails closed",
+			mutate:    func(f *deletionFixture) { f.manifestSummary["kinds"] = []string{} },
+			wantError: "manifests and hooks",
+		},
+		{
 			name:      "blank kind fails closed",
 			mutate:    func(f *deletionFixture) { f.manifestSummary["kinds"] = []string{"ConfigMap", " "} },
 			wantError: "manifests and hooks",
 		},
 		{
+			name:      "unexpanded List fails closed",
+			mutate:    func(f *deletionFixture) { f.manifestSummary["kinds"] = []string{"ConfigMap", "List"} },
+			wantError: "unexpanded List",
+		},
+		{
 			name:      "hook pvc absent from objects blocks deletion",
 			mutate:    func(f *deletionFixture) { f.manifestSummary["kinds"] = []string{"ConfigMap", "PersistentVolumeClaim"} },
 			wantError: "PersistentVolumeClaim",
+		},
+		{
+			name: "typed pvc list in summary blocks deletion",
+			mutate: func(f *deletionFixture) {
+				f.manifestSummary["kinds"] = []string{"ConfigMap", "PersistentVolumeClaimList"}
+			},
+			wantError: "PersistentVolumeClaim",
+		},
+		{
+			name:      "typed pv list in summary blocks deletion",
+			mutate:    func(f *deletionFixture) { f.manifestSummary["kinds"] = []string{"PersistentVolumeList"} },
+			wantError: "PersistentVolume",
+		},
+		{
+			name:      "typed namespace list in summary blocks deletion",
+			mutate:    func(f *deletionFixture) { f.manifestSummary["kinds"] = []string{"NamespaceList"} },
+			wantError: "Namespace",
 		},
 		{
 			name:      "hook namespace absent from objects blocks deletion",
@@ -836,6 +863,18 @@ func TestFleetDeletionRechecksInstalledObjectsBeforeUninstall(t *testing.T) {
 			name: "pvc hook in manifest summary",
 			mutate: func(f *deletionFixture) {
 				f.manifestSummary["kinds"] = []string{"ConfigMap", "PersistentVolumeClaim"}
+			},
+		},
+		{
+			name: "typed pv list in manifest summary",
+			mutate: func(f *deletionFixture) {
+				f.manifestSummary["kinds"] = []string{"ConfigMap", "PersistentVolumeList"}
+			},
+		},
+		{
+			name: "typed pvc list in objects",
+			mutate: func(f *deletionFixture) {
+				f.extraObjects = []map[string]any{{"ref": map[string]any{"apiVersion": "v1", "kind": "PersistentVolumeClaimList", "name": "qwen-data", "namespace": "models"}}}
 			},
 		},
 		{
