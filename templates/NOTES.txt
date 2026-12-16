@@ -10,6 +10,9 @@ ModelSphere console-inference-fleets ({{ .Chart.Version }}) installed in namespa
 {{- end }}
 - NetworkPolicy allows ingress to {{ include "fleetd.fullname" . }} from Console pods in namespace {{ include "fleetd.consoleNamespace" . | quote }} matching labels {{ .Values.console.podLabels | toJson }}.
   If your Console release uses a different release name (default `console`), set `console.podLabels` accordingly.
+{{- if eq (include "fleetd.autoMemberAccess" .) "true" }}
+- Automatic member-namespace RBAC is enforced by Kubernetes ValidatingAdmissionPolicy (requires Kubernetes >= 1.30). On older clusters, set `inferenceFleets.rbac.autoAuthorizeMembers=false` and list `inferenceFleets.rbac.memberNamespaces`.
+{{- end }}
 {{- if not .Values.inferenceFleets.rbac.allowNamespaceCleanup }}
 - Least-privilege RBAC active: `inferenceFleets.rbac.allowNamespaceCleanup=false` (default).
   Deleting a ModelFleet removes its member workloads and ModelFleet CR while retaining empty member namespaces.

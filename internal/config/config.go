@@ -76,7 +76,7 @@ func (c *Config) Validate() error {
 	seen := make(map[string]bool, len(c.Backends))
 	for _, backend := range c.Backends {
 		if backend.Name == "inference-fleets" || len(validation.IsDNS1123Label(backend.Name)) != 0 || seen[backend.Name] ||
-			!validURL(backend.URL) || !strings.HasPrefix(backend.Prefix, "/api/") {
+			!validURL(backend.URL) || !validBackendPrefix(backend.Prefix) {
 			return fmt.Errorf("%s: invalid or duplicate Swiss backend %q", c.origin(), backend.Name)
 		}
 		seen[backend.Name] = true
@@ -109,6 +109,18 @@ func (c *Config) Validate() error {
 		}
 	}
 	return nil
+}
+
+func validBackendPrefix(prefix string) bool {
+	if (!strings.HasPrefix(prefix, "/api/") && !strings.HasPrefix(prefix, "/oapis/")) || strings.HasSuffix(prefix, "/") {
+		return false
+	}
+	for _, segment := range strings.Split(prefix, "/") {
+		if segment == "." || segment == ".." {
+			return false
+		}
+	}
+	return true
 }
 
 func validURL(raw string) bool {

@@ -61,7 +61,7 @@ data:
     backends:
       {{- range $i, $backend := $backends }}
       - name: {{ required "a Swiss backend name is required" $backend.name | quote }}
-        prefix: {{ $backend.prefix | default "/api/deploy" | quote }}
+        prefix: {{ $backend.prefix | default "/oapis/swiss.modelsphere.dev/v1alpha1" | quote }}
         url: {{ required "a Swiss backend URL is required" $backend.url | quote }}
         {{- with $backend.apiKeyRef }}
         apiKeyEnv: {{ printf "FLEET_SWISS_KEY_%d" $i | quote }}

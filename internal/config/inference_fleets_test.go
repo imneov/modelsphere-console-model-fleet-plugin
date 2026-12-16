@@ -300,3 +300,113 @@ func TestFleetChartLeastPrivilegeDefaultsAndOptInCleanup(t *testing.T) {
 		t.Fatalf("opt-in render missing expected resources: foundNS=%v foundCleanupDelete=%v", foundNS, foundCleanupDelete)
 	}
 }
+
+func TestFleetChartMemberAccessValidatingAdmissionPolicies(t *testing.T) {
+	if _, err := exec.LookPath("helm"); err != nil {
+		t.Skip("helm is not installed")
+	}
+	objs := renderFleetChart(t, "{}")
+	wantPolicies := map[string]bool{
+		"console-fleetd-access-modelsphere-rolebindings":        false,
+		"console-fleetd-access-modelsphere-clusterroles":        false,
+		"console-fleetd-access-modelsphere-clusterrolebindings": false,
+		"console-fleetd-access-modelsphere-namespaces":          false,
+	}
+	wantBindings := map[string]bool{
+		"console-fleetd-access-modelsphere-rolebindings":        false,
+		"console-fleetd-access-modelsphere-clusterroles":        false,
+		"console-fleetd-access-modelsphere-clusterrolebindings": false,
+		"console-fleetd-access-modelsphere-namespaces":          false,
+	}
+	const wantAccessUser = `"system:serviceaccount:modelsphere:console-fleetd-access"`
+	for _, obj := range objs {
+		meta, _ := obj["metadata"].(map[string]any)
+		name, _ := meta["name"].(string)
+		switch obj["kind"] {
+		case "ValidatingAdmissionPolicy":
+			if _, ok := wantPolicies[name]; !ok {
+				t.Fatalf("unexpected ValidatingAdmissionPolicy %q", name)
+			}
+			wantPolicies[name] = true
+			spec := obj["spec"].(map[string]any)
+			if spec["failurePolicy"] != "Fail" {
+				t.Fatalf("policy %s failurePolicy = %v, want Fail", name, spec["failurePolicy"])
+			}
+			conds := spec["matchConditions"].([]any)
+			if len(conds) != 1 || !strings.Contains(conds[0].(map[string]any)["expression"].(string), wantAccessUser) {
+				t.Fatalf("policy %s matchConditions = %v, want %s", name, conds, wantAccessUser)
+			}
+			vals := spec["validations"].([]any)
+			var joined strings.Builder
+			for _, v := range vals {
+				joined.WriteString(v.(map[string]any)["expression"].(string))
+			}
+			exprs := joined.String()
+			switch {
+			case strings.HasSuffix(name, "-rolebindings"):
+				for _, needle := range []string{"namespaceObject", "console-inference-fleets", `"modelsphere/console-fleetd"`, `"console-fleetd-modelsphere-members"`, `"console-fleetd-fleet-members"`} {
+					if !strings.Contains(exprs, needle) {
+						t.Fatalf("rolebindings VAP missing %s in %s", needle, exprs)
+					}
+				}
+			case strings.HasSuffix(name, "-namespaces"):
+				for _, needle := range []string{"oldObject.metadata.labels", "oldObject.metadata.annotations", "object.metadata.labels"} {
+					if !strings.Contains(exprs, needle) {
+						t.Fatalf("namespaces VAP missing %s in %s", needle, exprs)
+					}
+				}
+			default:
+				if !strings.Contains(exprs, `"console-fleetd-modelsphere-members-"`) {
+					t.Fatalf("%s VAP missing member ClusterRole prefix check: %s", name, exprs)
+				}
+			}
+		case "ValidatingAdmissionPolicyBinding":
+			if _, ok := wantBindings[name]; !ok {
+				t.Fatalf("unexpected ValidatingAdmissionPolicyBinding %q", name)
+			}
+			wantBindings[name] = true
+			spec := obj["spec"].(map[string]any)
+			if spec["policyName"] != name || !reflect.DeepEqual(spec["validationActions"], []any{"Deny"}) {
+				t.Fatalf("binding %s spec = %v", name, spec)
+			}
+		}
+	}
+	for name, seen := range wantPolicies {
+		if !seen {
+			t.Fatalf("missing ValidatingAdmissionPolicy %s", name)
+		}
+	}
+	for name, seen := range wantBindings {
+		if !seen {
+			t.Fatalf("missing ValidatingAdmissionPolicyBinding %s", name)
+		}
+	}
+
+	dir := filepath.Join("..", "..")
+	out, err := exec.Command("helm", "template", "console", dir, "--namespace", "modelsphere", "--kube-version", "1.29.0").CombinedOutput()
+	if err == nil || !strings.Contains(string(out), "Kubernetes >= 1.30") {
+		t.Fatalf("expected Kubernetes < 1.30 to fail when autoAuthorizeMembers=true, err=%v out=%s", err, out)
+	}
+	out, err = exec.Command("helm", "template", "console", dir, "--namespace", "modelsphere", "--kube-version", "1.29.0", "--set", "inferenceFleets.rbac.autoAuthorizeMembers=false").CombinedOutput()
+	if err != nil {
+		t.Fatalf("expected Kubernetes < 1.30 to succeed when autoAuthorizeMembers=false: %v\n%s", err, out)
+	}
+	if strings.Contains(string(out), "ValidatingAdmissionPolicy") {
+		t.Fatalf("autoAuthorizeMembers=false must not render ValidatingAdmissionPolicy:\n%s", out)
+	}
+}
+
+func TestFleetChartDefaultSwissBackendPrefix(t *testing.T) {
+	objs := renderFleetChart(t, "swiss:\n  endpoint: http://swissd.modelsphere.svc:8080\n")
+	for _, obj := range objs {
+		meta, _ := obj["metadata"].(map[string]any)
+		if obj["kind"] == "ConfigMap" && meta["name"] == "console-fleetd" {
+			cfg := loadRenderedConfig(t, obj)
+			if len(cfg.Backends) != 1 || cfg.Backends[0].Prefix != "/oapis/swiss.modelsphere.dev/v1alpha1" {
+				t.Fatalf("rendered swiss backends = %+v, want /oapis/swiss.modelsphere.dev/v1alpha1", cfg.Backends)
+			}
+			return
+		}
+	}
+	t.Fatal("console-fleetd ConfigMap not found")
+}

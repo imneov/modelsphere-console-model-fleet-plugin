@@ -11,7 +11,7 @@ registerHooks({
   },
 });
 
-const { createApi } = await import("../src/api.ts");
+const { createApi, createConsoleApi } = await import("../src/api.ts");
 const { loadSingleBackend, bindSingleBackend, resolveTargetApi } = await import("../src/singleBackend.ts");
 const { mockTargetsTransport, mockTransport, newMockState, secondSite } = await import("../preview/data.ts");
 
@@ -20,7 +20,7 @@ const target = (id, overrides = {}) => ({
   canDeploy: true, canShutdown: true, canDelete: true, ...overrides,
 });
 
-test("single backend uses the default Fleet scope and fixed Swiss prefix even with additional targets", async () => {
+test("single backend uses the default Fleet scope and console Swiss prefix even with additional targets", async () => {
   const calls = [];
   const state = newMockState([]);
   const transport = mockTargetsTransport([
@@ -30,7 +30,7 @@ test("single backend uses the default Fleet scope and fixed Swiss prefix even wi
   const api = createApi((path, init) => { calls.push(path); return transport(path, init); });
   const backend = await loadSingleBackend(api);
   assert.equal(backend.id, "");
-  assert.equal(backend.swissPrefix, "/api/deploy");
+  assert.equal(backend.swissPrefix, "/oapis/swiss.modelsphere.dev/v1alpha1");
   await api.listFleets();
   const site = await api.loadWizard();
   await api.loadGpuGroups(site.clusterName);
@@ -39,6 +39,25 @@ test("single backend uses the default Fleet scope and fixed Swiss prefix even wi
   assert.ok(calls.includes("/api/deploy/nodes"));
   assert.ok(calls.includes("/oapis/inference-fleets.modelsphere.dev/v1alpha1/model-fleets"));
   assert.ok(calls.every((path) => !path.includes("?target=") && !path.includes("/targets/default/") && !path.includes("/targets/other/")));
+});
+
+test("createConsoleApi supports targets already using /oapis/swiss.modelsphere.dev/v1alpha1 and falls back on 0.2.x", async () => {
+  const calls = [];
+  const state = newMockState([]);
+  const mock = mockTransport(() => state);
+  const api = createConsoleApi((path, init) => {
+    calls.push(path);
+    if (path.startsWith("/oapis/swiss.modelsphere.dev/v1alpha1/")) {
+      return Response.json({ error: "not found" }, { status: 404 });
+    }
+    return mock(path, init);
+  }).forTarget({
+    id: "", label: "当前集群", swissPrefix: "/oapis/swiss.modelsphere.dev/v1alpha1",
+    canDeploy: true, canShutdown: true, canDelete: true,
+  });
+  await api.loadWizard();
+  assert.ok(calls.includes("/oapis/swiss.modelsphere.dev/v1alpha1/cluster?catalogRefs=false"));
+  assert.ok(calls.includes("/api/deploy/cluster?catalogRefs=false"));
 });
 
 test("remote defaultTarget scopes wizard and fleet requests via forTarget", async () => {

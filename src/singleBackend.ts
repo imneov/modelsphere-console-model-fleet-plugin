@@ -17,7 +17,7 @@ export async function loadSingleBackend(api: FleetApi, signal?: AbortSignal): Pr
   return {
     id: remote ? current!.id : "",
     label: remote ? current!.label : "当前集群",
-    swissPrefix: remote ? current!.swissPrefix : (current?.swissPrefix ? "/api/deploy" : ""),
+    swissPrefix: remote ? current!.swissPrefix : (current?.swissPrefix ? "/oapis/swiss.modelsphere.dev/v1alpha1" : ""),
     canDeploy: current?.canDeploy ?? false,
     canShutdown: current?.canShutdown ?? false,
     canDelete: current?.canDelete ?? false,

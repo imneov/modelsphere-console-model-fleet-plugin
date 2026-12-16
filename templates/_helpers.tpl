@@ -113,7 +113,7 @@ app.kubernetes.io/managed-by: {{ .Release.Service | quote }}
   {{- if eq .name $name -}}{{- $explicit = true -}}{{- end -}}
 {{- end -}}
 {{- if and $name $swiss.endpoint (not $explicit) -}}
-  {{- $backends = prepend $backends (dict "name" $name "url" (printf "%s/api" (trimSuffix "/api" (trimSuffix "/" $swiss.endpoint))) "prefix" "/api/deploy" "apiKeyRef" $swiss.apiKeyRef "apiKeyKey" $swiss.apiKeyKey) -}}
+  {{- $backends = prepend $backends (dict "name" $name "url" (printf "%s/api" (trimSuffix "/api" (trimSuffix "/" $swiss.endpoint))) "prefix" "/oapis/swiss.modelsphere.dev/v1alpha1" "apiKeyRef" $swiss.apiKeyRef "apiKeyKey" $swiss.apiKeyKey) -}}
 {{- end -}}
 {{- toYaml $backends -}}
 {{- end -}}

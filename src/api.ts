@@ -931,11 +931,17 @@ async function consoleRouteMissing(response: Response) {
 export function createConsoleApi(transport: Transport): FleetApi {
   let useLegacySwiss = false;
   return createApi(async (path, init) => {
-    if (useLegacySwiss || !path.startsWith(`${legacySwissPrefix}/`)) return transport(path, init);
-    const response = await transport(`${consoleSwissPrefix}${path.slice(legacySwissPrefix.length)}`, init);
+    const fromLegacy = path.startsWith(`${legacySwissPrefix}/`);
+    const fromConsole = path.startsWith(`${consoleSwissPrefix}/`);
+    if (!fromLegacy && !fromConsole) return transport(path, init);
+    const suffix = fromLegacy ? path.slice(legacySwissPrefix.length) : path.slice(consoleSwissPrefix.length);
+    const consolePath = `${consoleSwissPrefix}${suffix}`;
+    const legacyPath = `${legacySwissPrefix}${suffix}`;
+    if (useLegacySwiss) return transport(legacyPath, init);
+    const response = await transport(consolePath, init);
     if (init?.method !== "GET" || !await consoleRouteMissing(response)) return response;
     init.signal?.throwIfAborted();
-    const fallback = await transport(path, init);
+    const fallback = await transport(legacyPath, init);
     if (fallback.ok) useLegacySwiss = true;
     return fallback;
   });
