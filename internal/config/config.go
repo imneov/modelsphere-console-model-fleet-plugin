@@ -111,8 +111,13 @@ func (c *Config) Validate() error {
 	return nil
 }
 
+const consoleSwissOAPIPrefix = "/oapis/swiss.modelsphere.dev/v1alpha1"
+
 func validBackendPrefix(prefix string) bool {
-	if (!strings.HasPrefix(prefix, "/api/") && !strings.HasPrefix(prefix, "/oapis/")) || strings.HasSuffix(prefix, "/") {
+	if prefix == consoleSwissOAPIPrefix {
+		return true
+	}
+	if !strings.HasPrefix(prefix, "/api/") || strings.HasSuffix(prefix, "/") {
 		return false
 	}
 	for _, segment := range strings.Split(prefix, "/") {
