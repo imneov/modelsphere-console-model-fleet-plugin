@@ -5,7 +5,7 @@ import { Alert, AlertDescription, Badge, Button, CopyButton, DetailHeader, Panel
 import { planValues, planWeightPath, type Fleet, type FleetApi, type ReleaseReference, type SwissNode, type SwissObject, type SwissPod } from "./api";
 import { FleetStatusIndicator, useStatusLabel } from "./FleetStatus";
 import { publishedStatus } from "./FleetList";
-import { FleetInvocationSheet } from "./FleetInvocationSheet";
+import { FleetInvocationSheet, GatewayNotice } from "./FleetInvocationSheet";
 import { fleetGatewayEndpoint } from "./invocationExample";
 import type { InvocationScope } from "./modelAccess";
 import { fleetOperationMessage } from "./fleetOperationMessage";
@@ -414,7 +414,7 @@ export function FleetDetail({ fleet, memberApi, memberServicePath, playgroundPat
         namespace: fleet.metadata.namespace,
         owner: "模型服务自身",
         status: { label: statusLabel, variant: status.variant, animated: status.animated },
-        summary: endpoint ? `入口 ${endpoint}` : withdrawn ? "已停止接收请求" : "等待网关同步",
+        summary: endpoint ? `入口 ${endpoint}` : withdrawn ? "已停止接收请求" : fleet.status?.endpoint?.trim() ? "网关地址格式无效" : "等待网关同步",
         created: fleet.metadata.creationTimestamp,
       },
     ];
@@ -641,10 +641,12 @@ export function FleetDetail({ fleet, memberApi, memberServicePath, playgroundPat
                 {playgroundUrl && <Button variant="outline" size="sm" onClick={() => navigate(playgroundUrl)}>打开实验场</Button>}
                 <Button variant="outline" size="sm" onClick={() => setInvocationOpen(true)}>调用示例</Button>
               </div>}>
-                {endpoint ? <PropertyList columns={1} labelClassName="fleet:w-24" valueClassName="fleet:whitespace-normal fleet:break-all" items={[
-                  { label: "Base URL", value: <span className="fleet:inline-flex fleet:items-center fleet:gap-2"><code>{endpoint}</code><CopyButton text={endpoint} aria-label="复制访问地址" /></span> },
+                {endpoint && <PropertyList columns={1} labelClassName="fleet:w-24" valueClassName="fleet:whitespace-normal fleet:break-all" items={[
+                  { label: "网关 API 地址", value: <span className="fleet:inline-flex fleet:items-center fleet:gap-2"><code>{endpoint}</code><CopyButton text={endpoint} aria-label="复制访问地址" /></span> },
                   { label: "调用模型名", value: <span className="fleet:inline-flex fleet:items-center fleet:gap-2"><code>{fleetServiceName(fleet)}</code><CopyButton text={fleetServiceName(fleet)} aria-label="复制模型名称" /></span> },
-                ]} /> : <p className="fleet:text-sm fleet:text-muted-foreground">{withdrawn ? "模型服务已停止接收请求。" : "模型服务暂未提供访问地址。"}</p>}
+                ]} />}
+                {withdrawn ? <p className="fleet:text-sm fleet:text-muted-foreground">模型服务已停止接收请求。</p>
+                  : <GatewayNotice endpoint={endpoint} published={fleet.status?.endpoint} />}
               </SectionCard>
             </div>
             <div className="fleet:space-y-4">

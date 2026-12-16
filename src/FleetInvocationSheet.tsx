@@ -131,14 +131,32 @@ export function FleetInvocationSheet({
             {endpoint ? (
               <FallbackInvocationBody fleet={fleet} endpoint={endpoint} />
             ) : !withdrawn && (
-              <Alert><AlertDescription>暂未获取到可用的网关地址。</AlertDescription></Alert>
+              <GatewayNotice published={fleet.status?.endpoint} />
             )}
-            <InvocationActions showKeys={!!endpoint} playgroundUrl={trialUrl} onNavigate={go} />
+            <InvocationActions showKeys={!!endpoint || (!!scope && !withdrawn)} playgroundUrl={trialUrl} onNavigate={go} />
           </SheetBody>
         )}
       </SheetContent>
     </Sheet>
   );
+}
+
+export function GatewayNotice({ endpoint, published }: { endpoint?: string; published?: string }) {
+  if (!endpoint) {
+    return (
+      <Alert>
+        <AlertDescription>{published?.trim()
+          ? "网关地址格式无效，请检查是否为以 /v1 结尾的 HTTP(S) 地址。"
+          : "暂未获取到网关地址，请等待网关同步。"}</AlertDescription>
+      </Alert>
+    );
+  }
+  const networkHint = "请确保客户端所在网络可以访问该网关地址。";
+  return endpoint.startsWith("http://") ? (
+    <Alert variant="warning">
+      <AlertDescription>当前网关使用 HTTP，API 密钥将以明文传输，请仅在可信网络中使用。{networkHint}</AlertDescription>
+    </Alert>
+  ) : <p className="fleet:text-xs fleet:text-muted-foreground">{networkHint}</p>;
 }
 
 function StatusBanner({
@@ -244,8 +262,9 @@ function ScopedInvocationBody({
   return (
     <SheetBody className="fleet:space-y-5 fleet:p-4">
       {banner}
-      <CopyField label="API Base URL" value={endpoint} copyLabel="复制访问地址" />
+      <CopyField label="网关 API 地址" value={endpoint} copyLabel="复制访问地址" />
       <CopyField label="默认调用名" value={data.defaultName} />
+      <GatewayNotice endpoint={endpoint} />
       {data.keys.length ? (
         <div className="fleet:space-y-2">
           <p className="fleet:text-sm fleet:font-medium">可调用此模型池的 API Key</p>
@@ -297,8 +316,9 @@ function FallbackInvocationBody({ fleet, endpoint }: { fleet: Fleet; endpoint: s
   const snippet = buildSnippet(lang, endpoint, model);
   return (
     <>
-      <CopyField label="API Base URL" value={endpoint} copyLabel="复制访问地址" />
+      <CopyField label="网关 API 地址" value={endpoint} copyLabel="复制访问地址" />
       <CopyField label="模型名称" value={model} copyLabel="复制模型名称" />
+      <GatewayNotice endpoint={endpoint} />
       <div className="fleet:space-y-2">
         <SnippetTabs lang={lang} setLang={setLang} snippet={snippet} />
         <p className="fleet:text-xs fleet:text-muted-foreground">

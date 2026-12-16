@@ -73,11 +73,12 @@ it("uses the published gateway in the base URL and all three client examples", a
   expect(document.body.textContent).not.toContain("ms_...");
   expect(document.body.querySelector('[data-slot="sheet-footer"]')).toBeNull();
   const body = document.body.querySelector('[data-slot="sheet-body"]');
-  expect([...body!.querySelectorAll("p")].slice(0, 2).map((label) => label.textContent)).toEqual(["API Base URL", "模型名称"]);
+  expect([...body!.querySelectorAll("p")].slice(0, 2).map((label) => label.textContent)).toEqual(["网关 API 地址", "模型名称"]);
   expect(body?.lastElementChild?.previousElementSibling?.textContent).toContain("将 <API_KEY> 替换为在「获取 API 密钥」中创建的平台密钥。");
   const actions = [...body!.lastElementChild!.querySelectorAll("button")];
   expect(actions.map((button) => button.textContent?.trim())).toEqual(["获取 API 密钥", "去 Playground 试跑"]);
   expect(document.body.textContent).not.toContain("集群内推理网关直连地址");
+  expect(body?.textContent).toContain("API 密钥将以明文传输");
   expect(body?.querySelector("code")?.textContent).toBe(endpoint);
   expect(document.body.textContent).toContain(`${endpoint}/chat/completions`);
 
@@ -156,6 +157,8 @@ it("uses Console for key scope and Playground navigation, and the Fleet gateway 
   expect(document.body.textContent).not.toContain("https://console.example/v1");
   expect(document.body.textContent).toContain(`${endpoint}/chat/completions`);
   expect(document.body.querySelector('[data-slot="sheet-body"] code')?.textContent).toBe(endpoint);
+  expect(document.body.textContent).toContain("客户端所在网络");
+  expect(document.body.textContent).not.toContain("明文传输");
   expect(document.body.textContent).toContain("qwen3-chat");
   expect(document.body.textContent).toContain("MODELSPHERE_API_KEY");
   expect(document.body.querySelector('[data-slot="sheet-body"]')?.lastElementChild?.textContent).toContain("获取 API 密钥");
@@ -175,12 +178,14 @@ it("uses Console for key scope and Playground navigation, and the Fleet gateway 
 
 it.each([
   { endpoint: undefined, withdrawn: false, managed: false },
+  { endpoint: undefined, withdrawn: false, managed: true },
   { endpoint: "https://example.org/not-an-api", withdrawn: false, managed: true },
   { endpoint: baseFleet.status!.endpoint, withdrawn: true, managed: true },
 ])("does not substitute Console when the gateway is unavailable (%o)", async ({ endpoint, withdrawn, managed }) => {
   const getInvocation = vi.fn();
   await act(() => root.render(
     <MemoryRouter>
+      <LocationTracker />
       <FleetInvocationSheet
         fleet={{ ...baseFleet, status: { ...baseFleet.status, endpoint } }}
         scope={managed ? { api: { getInvocation }, account: "uid-user", site: "pilot" } : undefined}
@@ -191,8 +196,14 @@ it.each([
     </MemoryRouter>,
   ));
   expect(getInvocation).not.toHaveBeenCalled();
-  expect(document.body.textContent).toContain(withdrawn ? "模型服务已关闭" : "暂未获取到可用的网关地址");
-  expect(document.body.textContent).not.toContain("/v1");
+  expect(document.body.textContent).toContain(withdrawn ? "模型服务已关闭" : endpoint ? "网关地址格式无效" : "请等待网关同步");
+  expect(document.body.querySelector("code")).toBeNull();
   expect(document.body.querySelector('[role="tablist"]')).toBeNull();
   expect(document.body.textContent?.includes("去 Playground")).toBe(!withdrawn);
+  const keys = [...document.body.querySelectorAll("button")].find((b) => b.textContent?.includes("获取 API 密钥"));
+  expect(!!keys).toBe(managed && !withdrawn);
+  if (keys) {
+    await act(() => keys.click());
+    expect(lastLocation).toBe("/router/api-keys");
+  }
 });
