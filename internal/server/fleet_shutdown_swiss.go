@@ -82,14 +82,22 @@ func (s fleetShutdownStatus) applied() bool {
 	return s.Backend == "helm" && s.HelmStatus == "deployed" && (s.phase() == "" || s.phase() == "applied")
 }
 
+type fleetSwissManifestSummary struct {
+	Complete      bool     `json:"complete"`
+	IncludesHooks bool     `json:"includesHooks"`
+	Kinds         []string `json:"kinds,omitempty"`
+	Error         string   `json:"error,omitempty"`
+}
+
 type fleetShutdownObservation struct {
-	Status     fleetShutdownStatus
-	Plan       fleetShutdownPlan
-	RouteUID   string
-	RouteReady bool
-	Objects    []fleetSwissObject
-	Engine     fleetShutdownWorkload
-	Cart       fleetShutdownWorkload
+	Status          fleetShutdownStatus
+	Plan            fleetShutdownPlan
+	RouteUID        string
+	RouteReady      bool
+	Objects         []fleetSwissObject
+	ManifestSummary *fleetSwissManifestSummary
+	Engine          fleetShutdownWorkload
+	Cart            fleetShutdownWorkload
 }
 
 type fleetShutdownDiff struct {
@@ -256,12 +264,14 @@ func (c *fleetShutdownSwiss) observeRelease(ctx context.Context, member fleetMem
 	observation.Cart = c.workload(read, member, cartSelector, fleetValue(values, "cart", "enabled") == true, status.podCount(true))
 	cancel()
 	var objects struct {
-		Objects []fleetSwissObject `json:"objects"`
+		Objects         []fleetSwissObject         `json:"objects"`
+		ManifestSummary *fleetSwissManifestSummary `json:"manifestSummary"`
 	}
 	if err := c.call(ctx, path+"/objects", nil, nil, &objects, 20*time.Second); err != nil {
 		return observation, err
 	}
 	observation.Objects = objects.Objects
+	observation.ManifestSummary = objects.ManifestSummary
 	route, err := resolveFleetRoute(objects.Objects, status.Route)
 	if err != nil {
 		return observation, err

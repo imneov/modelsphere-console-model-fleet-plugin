@@ -28,21 +28,23 @@ const fleetDeletionPath = fleetOAPIPrefix + "/namespaces/llm-route/model-fleets/
 const fleetDeletionBody = `{"uid":"uid-qwen-dual","generation":1,"confirmName":"qwen-dual"}`
 
 type deletionFixture struct {
-	s            *Server
-	dyn          *dynamicfake.FakeDynamicClient
-	handler      http.Handler
-	token        string
-	deletes      int
-	fail         bool
-	exists       bool
-	omitExists   bool
-	revision     int
-	namespace    string
-	typed        *k8sfake.Clientset
-	backend      string
-	uid          string
-	uninstalling bool
-	extraObjects []map[string]any
+	s                   *Server
+	dyn                 *dynamicfake.FakeDynamicClient
+	handler             http.Handler
+	token               string
+	deletes             int
+	fail                bool
+	exists              bool
+	omitExists          bool
+	revision            int
+	namespace           string
+	typed               *k8sfake.Clientset
+	backend             string
+	uid                 string
+	uninstalling        bool
+	extraObjects        []map[string]any
+	manifestSummary     map[string]any
+	omitManifestSummary bool
 }
 
 func newDeletionFixture(t *testing.T) *deletionFixture {
@@ -95,7 +97,20 @@ func newDeletionFixtureInNamespace(t *testing.T, memberNS string) *deletionFixtu
 		obj.SetResourceVersion("1")
 		return false, nil, nil
 	})
-	f := &deletionFixture{dyn: dyn, typed: k8sfake.NewSimpleClientset(), namespace: memberNS, exists: true, revision: 1, backend: "helm"}
+	f := &deletionFixture{
+		dyn:       dyn,
+		typed:     k8sfake.NewSimpleClientset(),
+		namespace: memberNS,
+		exists:    true,
+		revision:  1,
+		backend:   "helm",
+		uid:       "helm-release-uid",
+		manifestSummary: map[string]any{
+			"complete":      true,
+			"includesHooks": true,
+			"kinds":         []string{"ConfigMap", "Deployment", "ModelRoute", "Service"},
+		},
+	}
 	f.typed.Discovery().(*fake.FakeDiscovery).Resources = []*metav1.APIResourceList{
 		{GroupVersion: "v1", APIResources: []metav1.APIResource{{Name: "pods", Namespaced: true, Verbs: metav1.Verbs{"list"}}}},
 		{GroupVersion: "coordination.k8s.io/v1", APIResources: []metav1.APIResource{{Name: "leases", Namespaced: true, Verbs: metav1.Verbs{"list"}}}},
@@ -133,7 +148,11 @@ func newDeletionFixtureInNamespace(t *testing.T, memberNS string) *deletionFixtu
 				"live": map[string]any{"spec": map[string]any{"nginx": map[string]any{}}},
 			}}
 			objs = append(objs, f.extraObjects...)
-			write(map[string]any{"objects": objs})
+			body := map[string]any{"objects": objs}
+			if !f.omitManifestSummary && f.manifestSummary != nil {
+				body["manifestSummary"] = f.manifestSummary
+			}
+			write(body)
 		case releasePath:
 			if r.Method != http.MethodDelete {
 				t.Errorf("unexpected method %s", r.Method)
@@ -648,14 +667,137 @@ func TestFleetDeletionObjectErrorBlocksBeforeWithdrawal(t *testing.T) {
 	}
 }
 
+func TestFleetDeletionRequiresManifestSummaryWithHooks(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		mutate    func(*deletionFixture)
+		wantError string
+	}{
+		{
+			name:      "missing summary fails closed",
+			mutate:    func(f *deletionFixture) { f.omitManifestSummary = true },
+			wantError: "manifest and hook summary",
+		},
+		{
+			name:      "incomplete summary fails closed",
+			mutate:    func(f *deletionFixture) { f.manifestSummary["complete"] = false },
+			wantError: "manifest and hook summary",
+		},
+		{
+			name:      "hooks omitted fails closed",
+			mutate:    func(f *deletionFixture) { f.manifestSummary["includesHooks"] = false },
+			wantError: "manifest and hook summary",
+		},
+		{
+			name:      "summary error fails closed",
+			mutate:    func(f *deletionFixture) { f.manifestSummary["error"] = "failed to decode hook manifest" },
+			wantError: "manifests and hooks",
+		},
+		{
+			name:      "blank kind fails closed",
+			mutate:    func(f *deletionFixture) { f.manifestSummary["kinds"] = []string{"ConfigMap", " "} },
+			wantError: "manifests and hooks",
+		},
+		{
+			name:      "hook pvc absent from objects blocks deletion",
+			mutate:    func(f *deletionFixture) { f.manifestSummary["kinds"] = []string{"ConfigMap", "PersistentVolumeClaim"} },
+			wantError: "PersistentVolumeClaim",
+		},
+		{
+			name:      "hook namespace absent from objects blocks deletion",
+			mutate:    func(f *deletionFixture) { f.manifestSummary["kinds"] = []string{"Namespace"} },
+			wantError: "Namespace",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newDeletionFixture(t)
+			tc.mutate(f)
+			f.submit(t)
+			f.step(t, shutdownBlocked)
+			obj, err := f.s.kube.GetModelFleet(t.Context(), fleetTestNamespace, "qwen-dual")
+			msg := f.record(t).Operation.Message
+			if err != nil || fleetMembersDisabled(obj) || f.deletes != 0 || !strings.Contains(msg, tc.wantError) {
+				t.Fatalf("unexpected preflight result: %s (error %v)", msg, err)
+			}
+		})
+	}
+}
+
+func TestFleetDeletionRejectsMissingOrReplacedReleaseUID(t *testing.T) {
+	t.Run("missing helm uid blocks before withdrawal", func(t *testing.T) {
+		f := newDeletionFixture(t)
+		f.uid = ""
+		f.submit(t)
+		f.step(t, shutdownBlocked)
+		obj, err := f.s.kube.GetModelFleet(t.Context(), fleetTestNamespace, "qwen-dual")
+		msg := f.record(t).Operation.Message
+		if err != nil || fleetMembersDisabled(obj) || f.deletes != 0 || !strings.Contains(msg, "release identity") {
+			t.Fatalf("unexpected preflight result: %s (error %v)", msg, err)
+		}
+	})
+
+	t.Run("replaced helm release at same revision blocks before uninstall", func(t *testing.T) {
+		f := newDeletionFixture(t)
+		f.submit(t)
+		f.withdraw(t)
+		f.uid = "helm-release-uid-replacement"
+		f.step(t, shutdownBlocked)
+		if f.deletes != 0 || !strings.Contains(f.record(t).Operation.Message, "identity") {
+			t.Fatalf("accepted replaced Helm release at same revision: %s", f.record(t).Operation.Message)
+		}
+	})
+
+	t.Run("resumed record without releaseUID blocks before uninstall", func(t *testing.T) {
+		f := newDeletionFixture(t)
+		f.submit(t)
+		f.withdraw(t)
+		record := f.record(t)
+		op := record.Operation.copy()
+		op.MemberStates[0].ReleaseUID = ""
+		if _, err := f.s.fleetShutdown.update(t.Context(), record, op); err != nil {
+			t.Fatal(err)
+		}
+		f.step(t, shutdownBlocked)
+		if f.deletes != 0 || !strings.Contains(f.record(t).Operation.Message, "identity") {
+			t.Fatalf("accepted resumed record with empty ReleaseUID: %s", f.record(t).Operation.Message)
+		}
+	})
+}
+
 func TestFleetDeletionRechecksInstalledObjectsBeforeUninstall(t *testing.T) {
-	f := newDeletionFixture(t)
-	f.submit(t)
-	f.withdraw(t)
-	f.extraObjects = []map[string]any{{"ref": map[string]any{"apiVersion": "v1", "kind": "PersistentVolumeClaim", "name": "qwen-data", "namespace": "models"}}}
-	f.step(t, shutdownBlocked)
-	if f.deletes != 0 {
-		t.Fatal("uninstalled after the preflight became unsafe")
+	for _, tc := range []struct {
+		name   string
+		mutate func(*deletionFixture)
+	}{
+		{
+			name: "pvc in objects",
+			mutate: func(f *deletionFixture) {
+				f.extraObjects = []map[string]any{{"ref": map[string]any{"apiVersion": "v1", "kind": "PersistentVolumeClaim", "name": "qwen-data", "namespace": "models"}}}
+			},
+		},
+		{
+			name: "pvc hook in manifest summary",
+			mutate: func(f *deletionFixture) {
+				f.manifestSummary["kinds"] = []string{"ConfigMap", "PersistentVolumeClaim"}
+			},
+		},
+		{
+			name: "manifest summary unavailable before uninstall",
+			mutate: func(f *deletionFixture) {
+				f.omitManifestSummary = true
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newDeletionFixture(t)
+			f.submit(t)
+			f.withdraw(t)
+			tc.mutate(f)
+			f.step(t, shutdownBlocked)
+			if f.deletes != 0 {
+				t.Fatal("uninstalled after the preflight became unsafe")
+			}
+		})
 	}
 }
 

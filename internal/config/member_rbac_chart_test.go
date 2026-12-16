@@ -136,6 +136,40 @@ func TestFleetMemberRBACRejectsUnboundedValues(t *testing.T) {
 	}
 }
 
+func TestFleetMemberRBACRejectsManualNamespaceCleanupWithoutSecrets(t *testing.T) {
+	if _, err := exec.LookPath("helm"); err != nil {
+		t.Skip("helm is not installed")
+	}
+	for _, tc := range []struct {
+		name   string
+		values string
+	}{
+		{
+			name:   "manual auth with memberNamespaces",
+			values: "inferenceFleets:\n  rbac:\n    allowDelete: true\n    allowNamespaceCleanup: true\n    autoAuthorizeMembers: false\n    memberNamespaces: [qwen-service]\n",
+		},
+		{
+			name:   "manual auth without memberNamespaces",
+			values: "inferenceFleets:\n  rbac:\n    allowDelete: true\n    allowNamespaceCleanup: true\n    autoAuthorizeMembers: false\n",
+		},
+		{
+			name:   "allowCreate disabled with memberNamespaces",
+			values: "inferenceFleets:\n  rbac:\n    allowCreate: false\n    allowDelete: true\n    allowNamespaceCleanup: true\n    memberNamespaces: [qwen-service]\n",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			file := filepath.Join(t.TempDir(), "values.yaml")
+			if err := os.WriteFile(file, []byte(tc.values), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			out, err := exec.Command("helm", "template", "console", "../..", "-f", file).CombinedOutput()
+			if err == nil || !strings.Contains(string(out), "allowNamespaceCleanup=true requires automatic member authorization") {
+				t.Fatalf("unsupported manual namespace cleanup accepted: %v\n%s", err, out)
+			}
+		})
+	}
+}
+
 func TestAutomaticMemberAccessUsesSeparateIdentity(t *testing.T) {
 	objects := renderFleetChart(t, "inferenceFleets:\n  rbac:\n    allowNamespaceCleanup: true\n")
 	var automatic, controller, bound, listGranted bool

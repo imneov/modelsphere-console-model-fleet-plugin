@@ -44,6 +44,9 @@ rules:
 {{- define "fleetd.memberRules" -}}
 {{- include "fleetd.memberWorkloadRules" . }}
 {{- if and .Values.inferenceFleets.rbac.allowDelete .Values.inferenceFleets.rbac.allowNamespaceCleanup }}
+{{- if and .Values.inferenceFleets.rbac.create (ne (include "fleetd.autoMemberAccess" .) "true") (or (not .Values.inferenceFleets.rbac.autoAuthorizeMembers) (gt (len .Values.inferenceFleets.rbac.memberNamespaces) 0)) }}
+  {{- fail "inferenceFleets.rbac.allowNamespaceCleanup=true requires automatic member authorization (autoAuthorizeMembers=true and allowCreate=true); manual memberNamespaces Roles omit core secrets list permissions required to verify namespace emptiness" }}
+{{- end }}
 {{- range .Values.inferenceFleets.rbac.namespaceCleanupResources }}
 {{- $group := .apiGroup | default "" }}
 {{- if and $group (not (regexMatch "^[a-z0-9]([-a-z0-9.]*[a-z0-9])?$" $group)) }}
