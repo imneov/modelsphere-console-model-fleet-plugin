@@ -3,7 +3,6 @@ package server
 import (
 	"encoding/json"
 	"errors"
-	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -12,8 +11,6 @@ import (
 
 	"github.com/modelsphere/console-inference-fleets/internal/cluster"
 	"github.com/modelsphere/console-inference-fleets/internal/config"
-	"helm.sh/helm/v3/pkg/release"
-	"helm.sh/helm/v3/pkg/storage/driver"
 	authv1 "k8s.io/api/authorization/v1"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -45,6 +42,7 @@ type deletionFixture struct {
 	backend      string
 	uid          string
 	uninstalling bool
+	extraObjects []map[string]any
 }
 
 func newDeletionFixture(t *testing.T) *deletionFixture {
@@ -102,7 +100,6 @@ func newDeletionFixtureInNamespace(t *testing.T, memberNS string) *deletionFixtu
 		{GroupVersion: "v1", APIResources: []metav1.APIResource{{Name: "pods", Namespaced: true, Verbs: metav1.Verbs{"list"}}}},
 		{GroupVersion: "coordination.k8s.io/v1", APIResources: []metav1.APIResource{{Name: "leases", Namespaced: true, Verbs: metav1.Verbs{"list"}}}},
 	}
-	f.storeRelease(t, "ConfigMap")
 	releasePath := "/api/releases/" + memberNS + "/qwen"
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Header.Get("Authorization") != "Bearer server-delete-key" || r.Header.Get("Cookie") != "" {
@@ -131,7 +128,12 @@ func newDeletionFixtureInNamespace(t *testing.T, memberNS string) *deletionFixtu
 			plan["release"].(map[string]any)["namespace"] = memberNS
 			write(plan)
 		case releasePath + "/objects":
-			fmt.Fprintf(w, `{"objects":[{"ref":{"apiVersion":"routing.modelsphere.dev/v1alpha1","kind":"ModelRoute","name":"qwen","namespace":%q},"live":{"spec":{"nginx":{}}}}]}`, memberNS)
+			objs := []map[string]any{{
+				"ref":  map[string]any{"apiVersion": "routing.modelsphere.dev/v1alpha1", "kind": "ModelRoute", "name": "qwen", "namespace": memberNS},
+				"live": map[string]any{"spec": map[string]any{"nginx": map[string]any{}}},
+			}}
+			objs = append(objs, f.extraObjects...)
+			write(map[string]any{"objects": objs})
 		case releasePath:
 			if r.Method != http.MethodDelete {
 				t.Errorf("unexpected method %s", r.Method)
@@ -168,33 +170,6 @@ func newDeletionFixtureInNamespace(t *testing.T, memberNS string) *deletionFixtu
 	f.s, f.handler = s, s.Handler()
 	f.token = "admin"
 	return f
-}
-
-const deletionReleaseSecret = "sh.helm.release.v1.qwen.v1"
-
-func (f *deletionFixture) storeRelease(t *testing.T, kind string) {
-	t.Helper()
-	secrets := f.typed.CoreV1().Secrets(f.namespace)
-	storage := driver.NewSecrets(secrets)
-	r := &release.Release{
-		Name: "qwen", Namespace: f.namespace, Version: 1, Info: &release.Info{Status: release.StatusDeployed},
-		Manifest: "apiVersion: v1\nkind: " + kind + "\nmetadata:\n  name: qwen",
-	}
-	err := storage.Create(deletionReleaseSecret, r)
-	if errors.Is(err, driver.ErrReleaseExists) {
-		err = storage.Update(deletionReleaseSecret, r)
-	}
-	if err != nil {
-		t.Fatal(err)
-	}
-	secret, err := secrets.Get(t.Context(), deletionReleaseSecret, metav1.GetOptions{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	secret.UID = "helm-uid"
-	if _, err := secrets.Update(t.Context(), secret, metav1.UpdateOptions{}); err != nil {
-		t.Fatal(err)
-	}
 }
 
 func (f *deletionFixture) record(t *testing.T) *fleetShutdownRecord {
@@ -472,7 +447,7 @@ func TestFleetDeletionPreflightAndIdentity(t *testing.T) {
 			f.submit(t)
 			switch kind {
 			case "storage":
-				f.storeRelease(t, "PersistentVolumeClaim")
+				f.extraObjects = []map[string]any{{"ref": map[string]any{"apiVersion": "v1", "kind": "PersistentVolumeClaim", "name": "qwen-data", "namespace": "models"}}}
 			case "shared":
 				other := fleetTestObject("other")
 				_ = unstructured.SetNestedSlice(other.Object, []any{map[string]any{"name": "shared", "backend": map[string]any{"modelRouteRef": "models/qwen"}}}, "spec", "members")
@@ -640,81 +615,44 @@ func TestFleetDeletionLLMServiceWaitsForVerifiedFinalizer(t *testing.T) {
 	}
 }
 
-func TestFleetDeletionUnreadableReleaseBlocksBeforeWithdrawal(t *testing.T) {
-	for _, failure := range []string{"Forbidden", "NotFound", "invalid Helm release encoding"} {
-		t.Run(failure, func(t *testing.T) {
-			f := newDeletionFixture(t)
-			secrets := f.typed.CoreV1().Secrets("models")
-			switch failure {
-			case "NotFound":
-				if err := secrets.Delete(t.Context(), deletionReleaseSecret, metav1.DeleteOptions{}); err != nil {
-					t.Fatal(err)
-				}
-			case "Forbidden":
-				f.typed.PrependReactor("get", "secrets", func(action k8stesting.Action) (bool, runtime.Object, error) {
-					return true, nil, apierrors.NewForbidden(corev1.Resource("secrets"), deletionReleaseSecret, errors.New("denied"))
-				})
-			default:
-				secret, err := secrets.Get(t.Context(), deletionReleaseSecret, metav1.GetOptions{})
-				if err != nil {
-					t.Fatal(err)
-				}
-				secret.Data["release"] = []byte("private-value!!")
-				if _, err := secrets.Update(t.Context(), secret, metav1.UpdateOptions{}); err != nil {
-					t.Fatal(err)
-				}
-			}
-			f.submit(t)
-			f.step(t, shutdownBlocked)
-			obj, err := f.s.kube.GetModelFleet(t.Context(), fleetTestNamespace, "qwen-dual")
-			msg := f.record(t).Operation.Message
-			if err != nil || fleetMembersDisabled(obj) || f.deletes != 0 || !strings.Contains(msg, failure) || strings.Contains(msg, "private-value") {
-				t.Fatalf("unexpected preflight result: %s (error %v)", msg, err)
-			}
-		})
-	}
-}
-
-func TestFleetDeletionRejectsReplacedHelmSecret(t *testing.T) {
+func TestFleetDeletionNeverReadsKubernetesSecrets(t *testing.T) {
 	f := newDeletionFixture(t)
+	f.typed.PrependReactor("*", "secrets", func(action k8stesting.Action) (bool, runtime.Object, error) {
+		return true, nil, apierrors.NewForbidden(corev1.Resource("secrets"), "", errors.New("fleetd must not access secrets"))
+	})
 	f.submit(t)
 	f.withdraw(t)
-	secrets := f.typed.CoreV1().Secrets("models")
-	secret, err := secrets.Get(t.Context(), deletionReleaseSecret, metav1.GetOptions{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	secret.UID = "replacement"
-	if _, err := secrets.Update(t.Context(), secret, metav1.UpdateOptions{}); err != nil {
-		t.Fatal(err)
-	}
-	f.step(t, shutdownBlocked)
-	if f.deletes != 0 || !strings.Contains(f.record(t).Operation.Message, "Secret was replaced") {
-		t.Fatal("accepted another Helm installation with the same name and revision")
-	}
-}
-
-func TestFleetDeletionResumesOlderRecordWithoutHelmSecretUID(t *testing.T) {
-	f := newDeletionFixture(t)
-	f.submit(t)
-	f.withdraw(t)
-	record := f.record(t)
-	op := record.Operation.copy()
-	op.MemberStates[0].HelmSecretUID = ""
-	if _, err := f.s.fleetShutdown.update(t.Context(), record, op); err != nil {
-		t.Fatal(err)
-	}
 	f.step(t, deletionUninstalling)
-	if f.deletes != 1 || f.record(t).Operation.MemberStates[0].HelmSecretUID != "helm-uid" {
-		t.Fatal("older operation did not verify the release Secret before uninstall")
+	_ = f.dyn.Resource(shutdownPodsGVR).Namespace("models").Delete(t.Context(), "qwen-pod", metav1.DeleteOptions{})
+	f.step(t, deletionFleet)
+	f.step(t, shutdownCompleted)
+	if f.deletes != 1 {
+		t.Fatalf("Swiss DELETE called %d times, want 1", f.deletes)
+	}
+	for _, action := range f.typed.Actions() {
+		if action.GetResource().Resource == "secrets" {
+			t.Fatalf("fleetd accessed Kubernetes secrets during deletion: %v", action)
+		}
 	}
 }
 
-func TestFleetDeletionRechecksInstalledManifestsBeforeUninstall(t *testing.T) {
+func TestFleetDeletionObjectErrorBlocksBeforeWithdrawal(t *testing.T) {
+	f := newDeletionFixture(t)
+	f.extraObjects = []map[string]any{{"ref": map[string]any{"apiVersion": "v1", "kind": "ConfigMap", "name": "qwen"}, "error": "forbidden"}}
+	f.submit(t)
+	f.step(t, shutdownBlocked)
+	obj, err := f.s.kube.GetModelFleet(t.Context(), fleetTestNamespace, "qwen-dual")
+	msg := f.record(t).Operation.Message
+	if err != nil || fleetMembersDisabled(obj) || f.deletes != 0 || !strings.Contains(msg, "could not verify all member release objects") {
+		t.Fatalf("unexpected preflight result: %s (error %v)", msg, err)
+	}
+}
+
+func TestFleetDeletionRechecksInstalledObjectsBeforeUninstall(t *testing.T) {
 	f := newDeletionFixture(t)
 	f.submit(t)
 	f.withdraw(t)
-	f.storeRelease(t, "PersistentVolumeClaim")
+	f.extraObjects = []map[string]any{{"ref": map[string]any{"apiVersion": "v1", "kind": "PersistentVolumeClaim", "name": "qwen-data", "namespace": "models"}}}
 	f.step(t, shutdownBlocked)
 	if f.deletes != 0 {
 		t.Fatal("uninstalled after the preflight became unsafe")
@@ -724,9 +662,6 @@ func TestFleetDeletionRechecksInstalledManifestsBeforeUninstall(t *testing.T) {
 func (f *deletionFixture) removeRelease(t *testing.T) {
 	t.Helper()
 	f.exists = false
-	if err := f.typed.CoreV1().Secrets(f.namespace).Delete(t.Context(), deletionReleaseSecret, metav1.DeleteOptions{}); err != nil {
-		t.Fatal(err)
-	}
 	if err := f.dyn.Resource(shutdownModelRoutesGVR).Namespace(f.namespace).Delete(t.Context(), "qwen", metav1.DeleteOptions{}); err != nil {
 		t.Fatal(err)
 	}

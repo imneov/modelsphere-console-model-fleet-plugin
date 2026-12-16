@@ -46,7 +46,7 @@ inferenceFleets:
     # Explicit list grants for memberNamespaces and manual authorization.
     namespaceCleanupResources:
       - apiGroup: ""
-        resources: [pods, services, endpoints, configmaps, secrets, serviceaccounts, persistentvolumeclaims, replicationcontrollers, podtemplates, resourcequotas, limitranges]
+        resources: [pods, services, endpoints, configmaps, serviceaccounts, persistentvolumeclaims, replicationcontrollers, podtemplates, resourcequotas, limitranges]
       - apiGroup: apps
         resources: [deployments, replicasets, statefulsets, daemonsets, controllerrevisions]
       - apiGroup: batch

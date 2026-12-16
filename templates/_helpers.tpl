@@ -74,11 +74,6 @@ rules:
 - apiGroups: [""]
   resources: [pods]
   verbs: [list]
-{{- if .Values.inferenceFleets.rbac.allowDelete }}
-- apiGroups: [""]
-  resources: [secrets]
-  verbs: [get]
-{{- end }}
 {{- if and .Values.inferenceFleets.rbac.allowDelete .Values.inferenceFleets.rbac.allowNamespaceCleanup }}
 - apiGroups: [coordination.k8s.io]
   resources: [leases]
