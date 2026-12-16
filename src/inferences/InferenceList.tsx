@@ -258,6 +258,10 @@ export function InferenceList({ embedded = false, fleets, membershipApi, onRefre
     const action = adaptive ? "upgrade" : "uninstall";
     const extensionBlocked = evaluateAction(`${d.namespace}/${d.release}`, d, action);
     if (extensionBlocked) return extensionBlocked;
+    const members = ownerships?.byRelease.get(`${d.namespace}/${d.release}`);
+    if (action === "uninstall" && members?.length) {
+      return t("uninstall.fleetMember", { names: members.map(({ fleet }) => fleet.metadata.name).join(", ") });
+    }
     const rel = serviceRelationship(d);
     if (rel.owned) return t("disabled.serviceManaged");
     if (action === "uninstall" && rel.uninstallLocked) return t("disabled.serviceAssigned");

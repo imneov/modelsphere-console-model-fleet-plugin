@@ -38,6 +38,7 @@ type deletionFixture struct {
 	deletes      int
 	fail         bool
 	exists       bool
+	omitExists   bool
 	revision     int
 	namespace    string
 	typed        *k8sfake.Clientset
@@ -112,6 +113,14 @@ func newDeletionFixtureInNamespace(t *testing.T, memberNS string) *deletionFixtu
 		case "/api/cluster":
 			write(map[string]any{"clusterUID": "target-uid", "allowDeploy": true})
 		case releasePath + "/status":
+			if !f.exists {
+				body := map[string]any{"release": "qwen", "namespace": memberNS}
+				if !f.omitExists {
+					body["exists"] = false
+				}
+				write(body)
+				return
+			}
 			phase, rev, model := "applied", f.revision, "qwen3-8b"
 			if f.uninstalling {
 				phase, rev, model = "uninstalling", 0, ""
@@ -709,5 +718,115 @@ func TestFleetDeletionRechecksInstalledManifestsBeforeUninstall(t *testing.T) {
 	f.step(t, shutdownBlocked)
 	if f.deletes != 0 {
 		t.Fatal("uninstalled after the preflight became unsafe")
+	}
+}
+
+func (f *deletionFixture) removeRelease(t *testing.T) {
+	t.Helper()
+	f.exists = false
+	if err := f.typed.CoreV1().Secrets(f.namespace).Delete(t.Context(), deletionReleaseSecret, metav1.DeleteOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.dyn.Resource(shutdownModelRoutesGVR).Namespace(f.namespace).Delete(t.Context(), "qwen", metav1.DeleteOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"qwen", "qwen-cart"} {
+		if err := f.dyn.Resource(shutdownDeploymentsGVR).Namespace(f.namespace).Delete(t.Context(), name, metav1.DeleteOptions{}); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+func TestFleetDeletionMissingRelease(t *testing.T) {
+	for _, when := range []string{"before submission", "after withdrawal"} {
+		t.Run(when, func(t *testing.T) {
+			f := newDeletionFixtureInNamespace(t, "qwen-dual")
+			if when == "before submission" {
+				f.removeRelease(t)
+				f.submit(t)
+				// Retry an operation that blocked in preparation on the previous version.
+				record := f.record(t)
+				f.s.blockFleetShutdown(t.Context(), record, record.Operation, errors.New("Swiss release identity or ownership no longer matches the Fleet member"))
+				f.submit(t)
+				f.withdraw(t)
+			} else {
+				f.submit(t)
+				f.withdraw(t)
+				f.removeRelease(t)
+			}
+			f.step(t, deletionUninstalling)
+			op := f.record(t).Operation
+			if op.Members[0].Phase != shutdownVerifying || op.MemberStates[0].MissingSince.IsZero() || !op.MemberStates[0].DeleteRequestedAt.IsZero() {
+				t.Fatalf("expected independent resource verification: %+v", op)
+			}
+			if err := f.dyn.Resource(shutdownPodsGVR).Namespace(f.namespace).Delete(t.Context(), "qwen-pod", metav1.DeleteOptions{}); err != nil {
+				t.Fatal(err)
+			}
+			f.step(t, deletionNamespace)
+			f.step(t, deletionNamespace)
+			f.step(t, deletionFleet)
+			f.step(t, shutdownCompleted)
+			if f.deletes != 0 {
+				t.Fatal("sent DELETE for an absent release")
+			}
+			if _, err := f.dyn.Resource(fleetNamespacesGVR).Get(t.Context(), f.namespace, metav1.GetOptions{}); !apierrors.IsNotFound(err) {
+				t.Fatalf("namespace still present: %v", err)
+			}
+		})
+	}
+}
+
+func TestFleetDeletionMissingReleaseOwnership(t *testing.T) {
+	for _, kind := range []string{"unmanaged", "uid", "claim", "manager", "replacement", "route", "record", "incomplete status"} {
+		t.Run(kind, func(t *testing.T) {
+			ns := "qwen-dual"
+			if kind == "unmanaged" {
+				ns = "models"
+			}
+			f := newDeletionFixtureInNamespace(t, ns)
+			if kind == "route" {
+				f.exists = false
+			} else {
+				f.removeRelease(t)
+			}
+			f.submit(t)
+			if kind == "incomplete status" {
+				f.omitExists = true
+			} else if kind != "unmanaged" && kind != "record" {
+				f.withdraw(t)
+			}
+			switch kind {
+			case "uid", "claim", "manager":
+				namespaces := f.dyn.Resource(fleetNamespacesGVR)
+				obj, err := namespaces.Get(t.Context(), ns, metav1.GetOptions{})
+				if err != nil {
+					t.Fatal(err)
+				}
+				switch kind {
+				case "uid":
+					obj.SetUID("recreated")
+				case "claim":
+					obj.SetAnnotations(nil)
+				case "manager":
+					obj.SetLabels(nil)
+				}
+				if _, err = namespaces.Update(t.Context(), obj, metav1.UpdateOptions{}); err != nil {
+					t.Fatal(err)
+				}
+			case "replacement":
+				f.exists = true
+			case "record":
+				record := f.record(t)
+				op := record.Operation
+				op.Members[0].Name = "other"
+				if _, err := f.s.fleetShutdown.update(t.Context(), record, op); err != nil {
+					t.Fatal(err)
+				}
+			}
+			f.step(t, shutdownBlocked)
+			if f.deletes != 0 {
+				t.Fatal("uninstalled without verified identity")
+			}
+		})
 	}
 }

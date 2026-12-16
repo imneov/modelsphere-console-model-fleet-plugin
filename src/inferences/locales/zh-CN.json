@@ -213,6 +213,8 @@
     "stalled": "未就绪"
   },
   "uninstall": {
+    "fleetMember": "此实例属于模型服务 {names}，请在模型服务中管理或删除。",
+    "fleetUnknown": "无法确认实例归属。卸载可能导致关联的模型服务中断。确认该实例独立部署后，再次点击卸载。",
     "title": "卸载推理实例",
     "description": "执行 helm uninstall：模型停止服务、Pod 被删除，release 旁的部署计划也会移除（操作记录保留）。重新安装需要重新加载权重，约 20–40 分钟。",
     "planError": "release 已卸载，但部署计划 ConfigMap 没能删除：{error}"
@@ -620,14 +622,13 @@
       "applyWith": "安装方式",
       "applyWithHint": "安装时确定：之后的升级和回滚都沿用",
       "applyWithDefault": "默认",
-      "applyWithExperimental": "实验性",
-      "applyWithExperimentalNote": "LLMService 为实验性功能",
+      "applyWithLegacy": "旧版",
       "applyWithMethod": {
         "helm": "Plan ConfigMap",
         "llmsvc": "LLMService"
       },
       "applyWithDesc": {
-        "helm": "swissd 执行 helm，计划存放在 release 旁的 ConfigMap",
+        "helm": "仍受支持。已有实例继续通过 swissd 执行 Helm 升级和回滚，计划保存在 ConfigMap 中。",
         "llmsvc": "swissd 写入 LLMService，由 llm-operator 执行 helm"
       },
       "applyWithBlocked": {

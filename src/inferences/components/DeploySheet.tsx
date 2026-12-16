@@ -25,7 +25,7 @@ import {
   useAnchorNav,
   useDirty,
 } from "@modelsphere/ui";
-import { ArrowRight, FlaskConical, RefreshCw, TriangleAlert } from "lucide-react";
+import { ArrowRight, RefreshCw, TriangleAlert } from "lucide-react";
 import { inferencePath } from "../path";
 import { api, deployApi, type ApplyFlags, type ApplyResult, type ApplyWith, type CatalogModel, type DiffResult, type Plan } from "@swiss/lib/api";
 import { applyFlags, imageOf, reseed, siteSwitchDefaults, switchDefaults, type Form, type SwitchDefaults } from "@swiss/components/DeploySettings";
@@ -49,7 +49,7 @@ import { detailPath, sloEnabled } from "@inferences/lib";
 import { SECTIONS, bodySizeInvalid, chartChoice, clusterTaints, defaultServiceId, extraValue, pipelineState, serviceIdError, whatMoves, type Section } from "@inferences/deploy-lib";
 import { DeployForm } from "@inferences/components/DeployForm";
 import { OverrideYamlButton, helmValuesQueryOptions, type HelmValuesSource } from "@inferences/components/OverrideYaml";
-import { ExperimentalBadge } from "@inferences/components/InstallMethodLabel";
+import { InstallMethodField, LegacyBadge } from "@inferences/components/InstallMethodLabel";
 import { AdaptivePlanChangedError, composeAdaptivePlan, composeReferencedPlan, isAdaptiveOption, withAdaptiveConcurrency } from "../adaptive-concurrency";
 import { composeRecoveryPlan, RecoveryPlanChangedError } from "../recovery-compose";
 import { RecoveryFields } from "./RecoveryFields";
@@ -489,39 +489,7 @@ function DeploySheetBody({ target, onClose }: { target: DeployTarget; onClose: (
           )}
         </div>
       )}
-      {!upgrade && (
-        <FloatingField label={t("deploy.fields.applyWith")} hint={block ? t(`deploy.fields.applyWithBlocked.${block}`) : t("deploy.fields.applyWithHint")}>
-          <FieldSelect
-            value={method}
-            onValueChange={(x) => x && setPicked(x as ApplyWith)}
-            options={(["helm", "llmsvc"] as const).map((m) => {
-              const isDefault = m === installMethod(undefined, llm, "v2");
-              return {
-                value: m,
-                label: t(`deploy.fields.applyWithMethod.${m}`),
-                description: t(`deploy.fields.applyWithDesc.${m}`),
-                badge:
-                  m === "llmsvc" ? (
-                    <span className="inline-flex items-center gap-1.5">
-                      <ExperimentalBadge />
-                      {isDefault && t("deploy.fields.applyWithDefault")}
-                    </span>
-                  ) : isDefault ? (
-                    t("deploy.fields.applyWithDefault")
-                  ) : undefined,
-                disabled: m === "llmsvc" && !!block,
-              };
-            })}
-          />
-        </FloatingField>
-      )}
-      {/* The select shows only the label once closed, so the mark is repeated here. */}
-      {!upgrade && method === "llmsvc" && (
-        <p className="-mt-1 flex items-center gap-1.5 text-xs text-warning">
-          <FlaskConical className="size-3.5 shrink-0" />
-          {t("deploy.fields.applyWithExperimentalNote")}
-        </p>
-      )}
+      {!upgrade && <InstallMethodField method={method} llm={llm} block={block} onChange={setPicked} />}
     </>
   );
 
@@ -786,7 +754,7 @@ export function Review({
       {method && (
         <p className="flex flex-wrap items-center gap-1.5 text-sm text-muted-foreground">
           {t(state.action === "install" ? "deploy.review.applyWith" : "deploy.review.applyWithKept", { method: t(`deploy.fields.applyWithMethod.${method}`) })}
-          {method === "llmsvc" && <ExperimentalBadge />}
+          {method === "helm" && <LegacyBadge />}
         </p>
       )}
       <FloatingField label={t("deploy.review.note")} hint={t("deploy.review.noteHint")} multiline>

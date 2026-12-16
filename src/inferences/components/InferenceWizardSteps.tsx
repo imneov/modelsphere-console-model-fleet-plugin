@@ -16,7 +16,7 @@ import {
   SectionCard,
   Switch,
 } from "@modelsphere/ui";
-import { FlaskConical, RefreshCw, Search, TriangleAlert } from "lucide-react";
+import { RefreshCw, Search, TriangleAlert } from "lucide-react";
 import type {
   ApplyWith,
   CatalogInfo,
@@ -35,7 +35,8 @@ import { cacheFieldError, type CacheCard } from "@swiss/lib/cache";
 import { gpuShort, unlistedProducts, type GPUCapacity } from "@swiss/lib/gpu";
 import { imagePatch, imageRows, imageText, type ImageSlot } from "@swiss/lib/imageSlots";
 import { inputError, rememberable, type InputRow } from "@swiss/lib/inputs";
-import { installMethod, type LLMSVCBlock } from "@swiss/lib/applyWith";
+import { InstallMethodField } from "@inferences/components/InstallMethodLabel";
+import type { LLMSVCBlock } from "@swiss/lib/applyWith";
 import { PD_ROLES, canonicalizeProducts, pdRoleCapacity, type PdInfo, type PdRole } from "@swiss/lib/pdRoles";
 import { useT } from "@inferences/i18n";
 import { fitness } from "@inferences/catalog-lib";
@@ -883,25 +884,7 @@ export function WizardRuntimeStep({
             />
           </FloatingField>
         )}
-        <FloatingField label={f("applyWith")} hint={block ? t(`deploy.fields.applyWithBlocked.${block}`) : f("applyWithHint")}>
-          <FieldSelect
-            value={method}
-            onValueChange={(x) => x && onMethodChange(x as ApplyWith)}
-            options={(["helm", "llmsvc"] as const).map((m) => ({
-              value: m,
-              label: t(`deploy.fields.applyWithMethod.${m}`),
-              description: t(`deploy.fields.applyWithDesc.${m}`),
-              badge: m === installMethod(undefined, llm, "v2") ? f("applyWithDefault") : undefined,
-              disabled: m === "llmsvc" && !!block,
-            }))}
-          />
-        </FloatingField>
-        {method === "llmsvc" && (
-          <p className="flex items-center gap-1.5 text-xs text-warning">
-            <FlaskConical className="size-3.5 shrink-0" />
-            {f("applyWithExperimentalNote")}
-          </p>
-        )}
+        <InstallMethodField method={method} llm={llm} block={block} onChange={onMethodChange} />
       </FormSection>
     </fieldset>
   );

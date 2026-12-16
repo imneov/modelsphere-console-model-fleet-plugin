@@ -74,6 +74,7 @@ type fleetShutdownMemberState struct {
 	VerifiedRevision  int                  `json:"verifiedRevision,omitempty"`
 	DeleteSelectors   []string             `json:"deleteSelectors,omitempty"`
 	CartLease         fleetCartLease       `json:"cartLease,omitzero"`
+	MissingSince      time.Time            `json:"missingSince,omitzero"`
 	DeleteRequestedAt time.Time            `json:"deleteRequestedAt,omitzero"`
 	Retry             bool                 `json:"retry,omitempty"`
 	VerifiedFrom      time.Time            `json:"verifiedFrom,omitzero"`

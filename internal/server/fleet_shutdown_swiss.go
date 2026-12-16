@@ -196,15 +196,40 @@ func (c *fleetShutdownSwiss) callMethod(ctx context.Context, method, path string
 	return nil
 }
 
+func fleetReleasePath(member fleetMemberInput) string {
+	return "releases/" + url.PathEscape(member.Namespace) + "/" + url.PathEscape(member.Release)
+}
+
+func (c *fleetShutdownSwiss) memberStatus(ctx context.Context, member fleetMemberInput) (fleetShutdownStatus, error) {
+	var response struct {
+		fleetShutdownStatus
+		Exists *bool `json:"exists"`
+	}
+	if err := c.call(ctx, fleetReleasePath(member)+"/status", url.Values{"includeCart": {"true"}}, nil, &response, 20*time.Second); err != nil {
+		return fleetShutdownStatus{}, err
+	}
+	status := response.fleetShutdownStatus
+	if response.Exists == nil || status.Release != member.Release || status.Namespace != member.Namespace {
+		return fleetShutdownStatus{}, errors.New("Swiss returned incomplete or mismatched member status")
+	}
+	status.Exists = *response.Exists
+	return status, nil
+}
+
 func (c *fleetShutdownSwiss) observe(ctx context.Context, member fleetMemberInput, expectedRoute, modelName string) (*fleetShutdownObservation, error) {
-	path := "releases/" + url.PathEscape(member.Namespace) + "/" + url.PathEscape(member.Release)
-	observation := &fleetShutdownObservation{}
-	status, plan := &observation.Status, &observation.Plan
-	if err := c.call(ctx, path+"/status", url.Values{"includeCart": {"true"}}, nil, status, 20*time.Second); err != nil {
+	status, err := c.memberStatus(ctx, member)
+	if err != nil {
 		return nil, err
 	}
+	return c.observeRelease(ctx, member, expectedRoute, modelName, status)
+}
+
+func (c *fleetShutdownSwiss) observeRelease(ctx context.Context, member fleetMemberInput, expectedRoute, modelName string, status fleetShutdownStatus) (*fleetShutdownObservation, error) {
+	path := fleetReleasePath(member)
+	observation := &fleetShutdownObservation{Status: status}
+	plan := &observation.Plan
 	if !status.Exists || status.Revision <= 0 || status.External || status.EditedInPlace ||
-		status.Release != member.Release || status.Namespace != member.Namespace || status.Model != modelName ||
+		status.Model != modelName ||
 		status.Backend != "helm" && status.Backend != "llmsvc" {
 		return nil, errors.New("Swiss release identity or ownership no longer matches the Fleet member")
 	}

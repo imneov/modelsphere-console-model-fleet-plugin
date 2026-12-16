@@ -45,6 +45,12 @@ Use the Chart to associate the plugin's `inferenceFleets.consoleAccess.site` wit
 
 After passing deletion preflight checks, a managed model pool enters the `cleaning-access` phase. fleetd sends `POST /access/close` to Console with the original Fleet UID, target cluster UID, and a stable Fleet deletion task ID. Once Console confirms cleanup and returns 204, the task continues to shut down the service and delete it. Failed tasks are retained for retry. Direct Kubernetes deletion operates independently of this cleanup.
 
+### Members uninstalled outside the Fleet
+
+The instance list disables uninstall for known Fleet members. The confirmation dialog checks membership again, including on direct links to instance details. If the check is inconclusive, it warns about service interruption and requires a second confirmation. Direct Swiss API calls bypass this UI check.
+
+If Swiss explicitly reports `exists: false` for a member, fleetd can continue deletion without sending another uninstall request. The member must match the creation record, and the managed namespace must retain its original UID, manager label and claim. The worker verifies that the ModelRoute, Deployments and Pods are gone before namespace cleanup. A replacement release or changed ownership blocks deletion. For an operation blocked by an earlier version, select **继续删除** to retry after upgrading fleetd.
+
 ### Invocation Examples for the Current User
 
 The detail page and the cURL, Python and Node.js examples use the Higress address published in `ModelFleet.status.endpoint`. This must be an HTTP(S) base URL ending in `/v1` that clients can reach. The plugin hides examples when the address is missing, invalid or withdrawn. The UI distinguishes a missing address from an invalid one. It reminds users to check network access and warns that HTTP sends API keys in cleartext. It never substitutes the Console origin. Playground stays on Console so users can select a saved key without exposing its value to the browser.
