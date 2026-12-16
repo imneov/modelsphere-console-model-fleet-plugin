@@ -153,7 +153,6 @@ function ModelFileRow({
   const deployTo =
     canQuickDeploy && sample && entry.matchedRecipe
       ? buildFleetCreatePath({
-          node: sample.node,
           labelPrefix,
           localPath: sample.fullPath,
           modelKey: sample.key,

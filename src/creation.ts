@@ -108,6 +108,9 @@ export interface CreateInput {
   modelName: string;
   namespace: string;
   localPath: string;
+  nodeSelector?: Record<string, string>;
+  modelLabelKey?: string;
+  memberModelLabels?: Record<string, string>;
   catalog: string;
   model: string;
   members: GroupSelection[];
@@ -459,10 +462,14 @@ export async function previewCreation(api: FleetApi, data: WizardData, draft: Om
   const previews: MemberPreview[] = [];
   for (const member of members) {
     const config = configDrafts[member.group.id];
+    const memberLabelKey = input.memberModelLabels?.[member.group.id] ?? input.modelLabelKey;
     if (config) {
       const base = { id: member.id, release: member.release, namespace: input.namespace, planRequest: { catalog: input.catalog, model: input.model, variant: member.recipe.id, version: member.recipe.version, namespace: input.namespace, release: member.release, serviceId: member.release, localPath: input.localPath || undefined, gpuProducts: [member.group.product], gpuResource: member.group.resource }, applyWith: config.applyWith || "helm", warnings: [], groupId: member.group.id, selection: { ...member.selection } } as unknown as MemberPreview;
-      previews.push(await rebindMemberConfigDraft(api, base, config, member.group, member.recipe, input.modelName, data.routeOverrides));
-    } else previews.push({ ...await api.previewMember(input, member.selection, member.group, member.recipe, member.id, member.release, data.routeOverrides), groupId: member.group.id, selection: { ...member.selection } });
+      previews.push(await rebindMemberConfigDraft(api, base, config, member.group, member.recipe, input.modelName, data.routeOverrides, memberLabelKey));
+    } else {
+      const memberInput = memberLabelKey ? { ...input, modelLabelKey: memberLabelKey } : input;
+      previews.push({ ...await api.previewMember(memberInput, member.selection, member.group, member.recipe, member.id, member.release, data.routeOverrides), groupId: member.group.id, selection: { ...member.selection } });
+    }
   }
   return { mode, appendTarget: mode === "append" ? appendTarget : undefined, targetId: data.targetId, input, members: previews, fleetNamespace: fleets.namespace, clusterName: data.clusterName };
 }

@@ -223,6 +223,19 @@ it("submits append from the review after changing to an existing service name", 
   expect(test.calls.slice(before).filter(call => call.method === "POST" && call.path.endsWith("/model-fleets"))).toHaveLength(0);
 }, 15_000);
 
+function requiredNodeExpressions(values: Record<string, unknown> | undefined) {
+  const affinity = values?.affinity as {
+    nodeAffinity?: {
+      requiredDuringSchedulingIgnoredDuringExecution?: {
+        nodeSelectorTerms?: { matchExpressions?: { key: string; operator: string; values?: string[] }[] }[];
+      };
+    };
+  } | undefined;
+  return affinity?.nodeAffinity?.requiredDuringSchedulingIgnoredDuringExecution?.nodeSelectorTerms?.flatMap(
+    (term) => term.matchExpressions ?? [],
+  ) ?? [];
+}
+
 it("resolves catalog/model/recipe and retains legacy path, node and model-label hints in the final plan", async () => {
   const test = harness();
   await mount(test, { catalog: "models", model: "qwen3-8b", variant: "sglang-tp2-h800", localPath: "/weights/prefilled", node: "gpu-h800-0", modelKey: "qwen-ready", labelPrefix: "models.example" });
@@ -241,7 +254,25 @@ it("resolves catalog/model/recipe and retains legacy path, node and model-label 
   expect(plan.source).toMatchObject({ catalogName: "models", model: "qwen3-8b", variant: "sglang-tp2-h800" });
   const values = planValues(plan);
   expect(values.model).toMatchObject({ localPath: "/weights/prefilled" });
-  expect(values.nodeSelector).toMatchObject({ "kubernetes.io/hostname": "gpu-h800-0", "models.example/qwen-ready": "ready" });
+  expect(values.nodeSelector).toMatchObject({ "kubernetes.io/hostname": "gpu-h800-0" });
+  expect(requiredNodeExpressions(values)).toContainEqual({ key: "models.example/qwen-ready", operator: "In", values: ["ready"] });
+});
+
+it("schedules via model ready label without node-pinning text when prefill omits node", async () => {
+  const test = harness();
+  await mount(test, { catalog: "models", model: "qwen3-8b", variant: "sglang-tp2-h800", localPath: "/weights/prefilled", modelKey: "qwen-ready", labelPrefix: "models.example" });
+  expect(container.textContent).not.toContain("指定节点");
+  expect(container.textContent).not.toContain("锁定节点");
+  expect(container.textContent).toContain("models.example/qwen-ready=ready");
+  await configure();
+  await review();
+  await click("创建模型服务");
+  await ready(() => expect(test.completed).toHaveBeenCalledOnce());
+  const plan = Object.values(test.state().releases)[0].plan;
+  const values = planValues(plan);
+  expect(values.model).toMatchObject({ localPath: "/weights/prefilled" });
+  expect(values.nodeSelector).toBeUndefined();
+  expect(requiredNodeExpressions(values)).toContainEqual({ key: "models.example/qwen-ready", operator: "In", values: ["ready"] });
 });
 
 it("shows a conflicting node hint, disables next until resolved, and allows unbinding the pinned node", async () => {
@@ -576,11 +607,176 @@ it("filters models by downloaded model-store files and lets step two pick a down
   await review();
   const plan = test.calls.filter((call) => call.path.endsWith("/plans")).at(-1)?.body;
   expect(plan?.localPath).toBe("/data/model/Qwen/Qwen3-8B");
+  expect((plan?.overrides as { nodeSelector?: Record<string, unknown> } | undefined)?.nodeSelector).toBeUndefined();
+  expect(requiredNodeExpressions(plan?.overrides as Record<string, unknown> | undefined)).toContainEqual({
+    key: "model.modelsphere.dev/qwen3-8b",
+    operator: "In",
+    values: ["ready"],
+  });
   expect(String(plan?.editsYAML ?? "")).toContain("KEEP_CUSTOM_EDIT");
   // Step 3 shows the configured weight path read-only with a jump back to Step 2 instead of a duplicate editor.
   expect(container.textContent).toContain("/data/model/Qwen/Qwen3-8B");
   expect(container.textContent).toContain("返回第 2 步修改参数");
   expect(container.querySelector('button[aria-label="编辑更多配置"]')).toBeNull();
+}, 15_000);
+
+it("automatically attaches model-store ready nodeSelector label by default when eligible weights exist on compatible GPU nodes", async () => {
+  const test = harness(false, (base) => async (path, init) => {
+    if (path.startsWith("/oapis/model-store.modelsphere.dev/v1alpha1/api/v1/config")) {
+      return Response.json({ labelPrefix: "model.modelsphere.dev" });
+    }
+    if (path.startsWith("/oapis/model-store.modelsphere.dev/v1alpha1/api/v1/model-files")) {
+      return Response.json({
+        items: [
+          {
+            key: "Qwen-Qwen3-8B-a82fd547",
+            name: "Qwen/Qwen3-8B",
+            source: "Local",
+            node: "gpu-a100-4",
+            state: "ready",
+            eligible: true,
+            fullPath: "/mnt/disk0/models/Qwen/Qwen3-8B",
+            sizeBytes: 16 * 1024 * 1024 * 1024,
+            matchedRecipe: { catalog: "models", model: "qwen3-8b" },
+          },
+          {
+            key: "Qwen-Qwen3-8B-ineligible",
+            name: "Qwen/Qwen3-8B",
+            source: "Local",
+            node: "gpu-h800-0",
+            state: "ready",
+            eligible: false,
+            fullPath: "/mnt/disk0/models/custom/Qwen3-8B",
+            matchedRecipe: { catalog: "models", model: "qwen3-8b" },
+          },
+        ],
+      });
+    }
+    return base(path, init);
+  });
+
+  await mount(test);
+  await ready(() => expect(container.textContent).toContain("本地已下载 (1)"));
+  await configure();
+  await review();
+  await click("创建模型服务");
+  await ready(() => expect(test.completed).toHaveBeenCalledOnce());
+  const plan = Object.values(test.state().releases)[0].plan;
+  expect(planValues(plan).nodeSelector).toBeUndefined();
+  expect(requiredNodeExpressions(planValues(plan))).toContainEqual({
+    key: "model.modelsphere.dev/Qwen-Qwen3-8B-a82fd547",
+    operator: "In",
+    values: ["ready"],
+  });
+  const pdValues = (planValues(plan).pd ?? {}) as Record<string, { affinityReplace?: Record<string, unknown> }>;
+  for (const role of ["prefill", "decode"] as const) {
+    if (pdValues[role]?.affinityReplace) {
+      expect(requiredNodeExpressions({ affinity: pdValues[role].affinityReplace })).toContainEqual({
+        key: "model.modelsphere.dev/Qwen-Qwen3-8B-a82fd547",
+        operator: "In",
+        values: ["ready"],
+      });
+    }
+  }
+}, 15_000);
+
+it("clears stale automatic model-store affinity when step two switches to an untracked or ineligible local path", async () => {
+  const test = harness(false, (base) => async (path, init) => {
+    if (path.startsWith("/oapis/model-store.modelsphere.dev/v1alpha1/api/v1/config")) {
+      return Response.json({ labelPrefix: "model.modelsphere.dev" });
+    }
+    if (path.startsWith("/oapis/model-store.modelsphere.dev/v1alpha1/api/v1/model-files")) {
+      return Response.json({
+        items: [
+          {
+            key: "Qwen-Qwen3-8B-a82fd547",
+            name: "Qwen/Qwen3-8B",
+            source: "Local",
+            node: "gpu-a100-4",
+            state: "ready",
+            eligible: true,
+            fullPath: "/mnt/disk0/models/Qwen/Qwen3-8B",
+            sizeBytes: 16 * 1024 * 1024 * 1024,
+            matchedRecipe: { catalog: "models", model: "qwen3-8b" },
+          },
+          {
+            key: "Qwen-Qwen3-8B-ineligible",
+            name: "Qwen/Qwen3-8B",
+            source: "Local",
+            node: "gpu-a100-4",
+            state: "ready",
+            eligible: false,
+            fullPath: "/mnt/disk0/models/custom/Qwen3-8B",
+            matchedRecipe: { catalog: "models", model: "qwen3-8b" },
+          },
+        ],
+      });
+    }
+    return base(path, init);
+  });
+
+  await mount(test);
+  await ready(() => expect(container.textContent).toContain("本地已下载 (1)"));
+  await configure();
+  await click("运行与资源");
+  await ready(() => expect(container.textContent).toContain("model.modelsphere.dev/Qwen-Qwen3-8B-a82fd547=ready"));
+  await input("模型权重目录", "/mnt/untracked/manual-weights");
+  await ready(() => expect(container.textContent).not.toContain("model.modelsphere.dev/Qwen-Qwen3-8B-a82fd547=ready"));
+  await review();
+  const plan = test.calls.filter((call) => call.path.endsWith("/plans")).at(-1)?.body;
+  expect(plan?.localPath).toBe("/mnt/untracked/manual-weights");
+  const overrides = (plan?.overrides ?? {}) as Record<string, unknown>;
+  expect(requiredNodeExpressions(overrides).some((expr) => expr.key.startsWith("model.modelsphere.dev/"))).toBe(false);
+  const pdOverrides = (overrides.pd ?? {}) as Record<string, { affinityReplace?: Record<string, unknown> }>;
+  for (const role of ["prefill", "decode"] as const) {
+    if (pdOverrides[role]?.affinityReplace) {
+      expect(
+        requiredNodeExpressions({ affinity: pdOverrides[role].affinityReplace }).some((expr) => expr.key.startsWith("model.modelsphere.dev/")),
+      ).toBe(false);
+    }
+  }
+}, 15_000);
+
+it("skips auto-constraining and warns when weight-eligible nodes lack capacity for the member topology", async () => {
+  const test = harness(false, (base) => async (path, init) => {
+    if (path.startsWith("/oapis/model-store.modelsphere.dev/v1alpha1/api/v1/config")) {
+      return Response.json({ labelPrefix: "model.modelsphere.dev" });
+    }
+    if (path.startsWith("/oapis/model-store.modelsphere.dev/v1alpha1/api/v1/model-files")) {
+      return Response.json({
+        items: [
+          {
+            key: "Qwen-Qwen3-8B-a82fd547",
+            name: "Qwen/Qwen3-8B",
+            source: "Local",
+            node: "gpu-h800-0",
+            state: "ready",
+            eligible: true,
+            fullPath: "/mnt/disk0/models/Qwen/Qwen3-8B",
+            sizeBytes: 16 * 1024 * 1024 * 1024,
+            matchedRecipe: { catalog: "models", model: "qwen3-8b" },
+          },
+        ],
+      });
+    }
+    return base(path, init);
+  });
+
+  await mount(test);
+  await ready(() => expect(container.textContent).toContain("本地已下载 (1)"));
+  // Switch hardware from A100 to H800 (4 nodes × 8 GPUs = 32 total / 24 free; only gpu-h800-0 has weights).
+  await act(() => container.querySelector<HTMLInputElement>('[aria-label="选择 A100"]')!.click());
+  await act(() => container.querySelector<HTMLInputElement>('[aria-label="选择 H800"]')!.click());
+  await configure();
+  // gpu-h800-0 has 8 cards; scaling up to 10 cards (5 × TP2) fits the H800 group (24 free) but exceeds the single weight-eligible node.
+  await input("GPU 卡数", "10");
+  await click("运行与资源");
+  await ready(() => expect(container.textContent).toContain("暂未自动绑定模型调度标签"));
+  expect(container.textContent).not.toContain("默认调度标签：model.modelsphere.dev/Qwen-Qwen3-8B-a82fd547=ready");
+  await review();
+  const plan = test.calls.filter((call) => call.path.endsWith("/plans")).at(-1)?.body;
+  const overrides = (plan?.overrides ?? {}) as Record<string, unknown>;
+  expect(requiredNodeExpressions(overrides).some((expr) => expr.key.startsWith("model.modelsphere.dev/"))).toBe(false);
 }, 15_000);
 
 it("uses ConfirmDialog instead of window.confirm when leaving after edits and hides draft-member placeholder", async () => {

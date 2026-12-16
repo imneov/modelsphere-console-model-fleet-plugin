@@ -1,5 +1,6 @@
 import type { InferenceMemberConfigContext, InferenceModelResponse } from "./memberConfigTypes";
 import { isPdRecipe, recipeInfo, recipeUnitCards, recipeUnitNodes, resourceRange } from "./creation";
+import { withModelLabelNodeAffinity } from "./modelStore";
 import type { CreateInput, GpuGroup, GroupSelection, MemberPreview, PdSpec, Recipe, WizardData, WizardModel, WizardSiteData } from "./creation";
 
 export interface FleetMemberInput {
@@ -353,6 +354,8 @@ export interface DownloadedModelFile {
   state: string;
   fullPath: string;
   sizeBytes?: number;
+  eligible?: boolean;
+  labelPrefix?: string;
   matchedRecipe?: { catalog?: string; model?: string };
 }
 
@@ -1224,6 +1227,18 @@ export function createApi(transport: Transport, target: FleetTarget = legacyTarg
 
       const pdRecipe = isPdRecipe(resolved);
       const fixed = pdRecipe || range.minReplicas === range.maxReplicas;
+      let overrides: Record<string, unknown> = {
+        model: { name: input.modelName },
+        modelRoute: { enabled: true, ...routeOverrides },
+        scaler: fixed ? { enabled: false } : { enabled: true, minReplicas: range.minReplicas, maxReplicas: range.maxReplicas },
+        ...(fixed && !pdRecipe && { replicaCount: range.minReplicas }),
+        ...(input.nodeSelector && Object.keys(input.nodeSelector).length > 0 && { nodeSelector: input.nodeSelector }),
+      };
+      if (input.modelLabelKey) {
+        overrides = withModelLabelNodeAffinity(overrides, input.modelLabelKey, "ready", {
+          baseValues: detail.variant.values as Record<string, unknown> | undefined,
+        });
+      }
       const planRequest: SwissPlanRequest = {
         catalog: input.catalog || undefined,
         model: input.model,
@@ -1235,12 +1250,7 @@ export function createApi(transport: Transport, target: FleetTarget = legacyTarg
         ...(input.localPath && { localPath: input.localPath }),
         gpuProducts: [group.product],
         gpuResource: group.resource || undefined,
-        overrides: {
-          model: { name: input.modelName },
-          modelRoute: { enabled: true, ...routeOverrides },
-          scaler: fixed ? { enabled: false } : { enabled: true, minReplicas: range.minReplicas, maxReplicas: range.maxReplicas },
-          ...(fixed && !pdRecipe && { replicaCount: range.minReplicas }),
-        },
+        overrides,
       };
       const plan = await compose(planRequest);
       validateMemberPlan(plan, { planRequest, ...range }, input.modelName);
@@ -1407,9 +1417,23 @@ export function createApi(transport: Transport, target: FleetTarget = legacyTarg
     },
     async listDownloadedModels(signal) {
       try {
-        const response = await transport("/oapis/model-store.modelsphere.dev/v1alpha1/api/v1/model-files?state=ready", { signal });
-        if (!response.ok) return [];
-        const payload = await response.json() as { items?: unknown[] };
+        const [filesResponse, configResponse] = await Promise.all([
+          transport("/oapis/model-store.modelsphere.dev/v1alpha1/api/v1/model-files?state=ready", { signal }),
+          transport("/oapis/model-store.modelsphere.dev/v1alpha1/api/v1/config", { signal }).catch(() => null),
+        ]);
+        if (!filesResponse.ok) return [];
+        let labelPrefix = "model.modelsphere.dev";
+        if (configResponse?.ok) {
+          try {
+            const cfg = await configResponse.json() as { labelPrefix?: unknown };
+            if (typeof cfg?.labelPrefix === "string" && cfg.labelPrefix.trim()) {
+              labelPrefix = cfg.labelPrefix.trim().replace(/\/+$/, "");
+            }
+          } catch {
+            // keep default labelPrefix
+          }
+        }
+        const payload = await filesResponse.json() as { items?: unknown[] };
         if (!Array.isArray(payload?.items)) return [];
         return payload.items.flatMap((entry): DownloadedModelFile[] => {
           if (!entry || typeof entry !== "object") return [];
@@ -1420,14 +1444,17 @@ export function createApi(transport: Transport, target: FleetTarget = legacyTarg
           const matched = item.matchedRecipe && typeof item.matchedRecipe === "object"
             ? item.matchedRecipe as { catalog?: string; model?: string }
             : undefined;
+          const key = typeof item.key === "string" ? item.key.trim() : "";
           return [{
-            key: typeof item.key === "string" ? item.key : fullPath,
+            key: key || fullPath,
             name: typeof item.name === "string" ? item.name : "",
             source: typeof item.source === "string" ? item.source : "",
             node: typeof item.node === "string" ? item.node : "",
             state: state || "ready",
             fullPath,
             sizeBytes: typeof item.sizeBytes === "number" ? item.sizeBytes : undefined,
+            eligible: typeof item.eligible === "boolean" ? item.eligible : true,
+            labelPrefix,
             matchedRecipe: matched,
           }];
         });

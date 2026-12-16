@@ -202,16 +202,34 @@ export function memberTopologyValues(
   return locked;
 }
 
+const DEFAULT_VENDOR_LABEL_KEYS: Record<string, string> = {
+  nvidia: "nvidia.com/gpu.product",
+  amd: "amd.com/gpu.device-id",
+  ascend: "accelerator/huawei-ascend910",
+  cambricon: "cambricon.com/mlu.product",
+  hygon: "hygon.com/dcu.product",
+};
+
 function constrainMemberAffinity(
   values: Record<string, unknown>,
   binding: MemberConfigBinding,
   gpuSpecs?: GPUSpec[],
   validateOnly = false,
 ): void {
-  const spec = gpuSpecs?.find(
+  const configuredSpec = gpuSpecs?.find(
     (item) => item.vendor === binding.gpuGroup.vendor && item.labelKey,
   );
-  const productKeys = new Set(gpuSpecs?.map((item) => item.labelKey));
+  const fallbackLabelKey =
+    DEFAULT_VENDOR_LABEL_KEYS[binding.gpuGroup.vendor.toLowerCase()];
+  const spec: GPUSpec | undefined =
+    configuredSpec ??
+    (fallbackLabelKey
+      ? { vendor: binding.gpuGroup.vendor, resource: binding.gpuGroup.resource ?? "", labelKey: fallbackLabelKey }
+      : undefined);
+  const productKeys = new Set([
+    ...(gpuSpecs?.map((item) => item.labelKey) ?? []),
+    ...(fallbackLabelKey ? [fallbackLabelKey] : []),
+  ]);
   for (const path of [
     "affinity",
     "pd.prefill.affinityReplace",

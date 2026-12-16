@@ -1,4 +1,5 @@
 import { COMMON_MEMBER_FORM_FIELDS, validateMemberCapabilities } from "../../memberConfig";
+import { DEFAULT_MODEL_LABEL_PREFIX, normalizeModelPath, withModelLabelNodeAffinity } from "../../modelStore";
 import { MemberRuntimeDiagram } from "../../MemberRuntimeDiagram";
 import { useEffect, useMemo, useRef, useState } from "react";
 import {
@@ -170,8 +171,33 @@ function withoutRecipeTopology(
 
 export function DraftMemberConfigEditor(props: DraftMemberConfigEditorProps) {
   const identity = "draft-member";
-  const initialRequest = useMemo(() => ({ catalog: props.catalog, model: props.model, localPath: props.prefill?.localPath, overrides: props.prefill?.node || props.prefill?.modelKey ? { nodeSelector: { ...(props.prefill.node ? { "kubernetes.io/hostname": props.prefill.node } : {}), ...(props.prefill.modelKey ? { [`${props.prefill.labelPrefix || "model.modelsphere.dev"}/${props.prefill.modelKey}`]: "ready" } : {}) } } : undefined, node: props.prefill?.node, modelKey: props.prefill?.modelKey, labelPrefix: props.prefill?.labelPrefix }), [props.catalog, props.model, props.prefill?.localPath, props.prefill?.node, props.prefill?.modelKey, props.prefill?.labelPrefix]);
-  return <MemberConfigEditor inline workspaceHeader={props.workspaceHeader} toolbarActions={props.toolbarActions} localPathHelper={props.localPathHelper} memberId={props.groupId} release={identity} namespace="draft" serviceModelName={props.serviceModelName} gpuGroup={props.gpuGroup} initialSelection={props.draft?.selection || props.initialSelection} initialPlanRequest={initialRequest} initialPlan={{}} initialDiff={{}} adapter={props.adapter} draft={props.draft} onDraftChange={props.onDraftChange} onValidityChange={props.onValidityChange} onSelectionChange={props.onSelectionChange} onSave={() => {}} onCancel={() => {}} />;
+  const initialRequest = useMemo(() => {
+    const overrides = props.prefill?.node
+      ? { nodeSelector: { "kubernetes.io/hostname": props.prefill.node } }
+      : undefined;
+    return {
+      catalog: props.catalog,
+      model: props.model,
+      localPath: props.prefill?.localPath,
+      overrides,
+      node: props.prefill?.node,
+      modelKey: props.prefill?.modelKey,
+      labelPrefix: props.prefill?.labelPrefix,
+    };
+  }, [props.catalog, props.model, props.prefill?.localPath, props.prefill?.node, props.prefill?.modelKey, props.prefill?.labelPrefix]);
+  const resolveModelLabel = useMemo(() => {
+    if (props.resolveModelLabel) return props.resolveModelLabel;
+    const modelKey = props.prefill?.modelKey;
+    if (!modelKey) return undefined;
+    const labelKey = `${props.prefill?.labelPrefix || DEFAULT_MODEL_LABEL_PREFIX}/${modelKey}`;
+    const prefillPath = normalizeModelPath(props.prefill?.localPath);
+    return (localPath: string) => {
+      const currentPath = normalizeModelPath(localPath);
+      if (prefillPath && currentPath && currentPath !== prefillPath) return undefined;
+      return labelKey;
+    };
+  }, [props.resolveModelLabel, props.prefill?.modelKey, props.prefill?.labelPrefix, props.prefill?.localPath]);
+  return <MemberConfigEditor inline workspaceHeader={props.workspaceHeader} toolbarActions={props.toolbarActions} localPathHelper={props.localPathHelper} resolveModelLabel={resolveModelLabel} memberId={props.groupId} release={identity} namespace="draft" serviceModelName={props.serviceModelName} gpuGroup={props.gpuGroup} initialSelection={props.draft?.selection || props.initialSelection} initialPlanRequest={initialRequest} initialPlan={{}} initialDiff={{}} adapter={props.adapter} draft={props.draft} onDraftChange={props.onDraftChange} onValidityChange={props.onValidityChange} onSelectionChange={props.onSelectionChange} onSave={() => {}} onCancel={() => {}} />;
 }
 
 export function MemberConfigEditor(props: InferenceMemberConfigEditorProps) {
@@ -690,12 +716,27 @@ function MemberConfigEditorBody(props: InferenceMemberConfigEditorProps) {
         variant,
       );
     const { node: _node, modelKey: _modelKey, labelPrefix: _labelPrefix, ...initialRequest } = props.initialPlanRequest;
+    const autoModelLabelKey = props.resolveModelLabel?.(checkedForm.localPath || "")?.trim() || undefined;
+    const baseValues = mergeValues(variant.values ?? {}, context.profile?.extra ?? {});
+    let mergedOverrides = mergeValues(previousOverrides, generated.overrides);
+    let generatedEditsYAML = generated.editsYAML;
+    if (autoModelLabelKey) {
+      mergedOverrides = withModelLabelNodeAffinity(mergedOverrides, autoModelLabelKey, "ready", { baseValues });
+      if (generatedEditsYAML) {
+        const parsedEdits = parseValues(generatedEditsYAML);
+        const updatedEdits = withModelLabelNodeAffinity(parsedEdits, autoModelLabelKey, "ready", { existingOnly: true });
+        if (JSON.stringify(updatedEdits) !== JSON.stringify(parsedEdits)) {
+          generatedEditsYAML = valuesYaml(updatedEdits);
+        }
+      }
+    }
     const locked = memberLockedRequest(
       {
         ...initialRequest,
         ...generated,
+        editsYAML: generatedEditsYAML,
         overridesYAML: undefined,
-        overrides: mergeValues(previousOverrides, generated.overrides),
+        overrides: mergedOverrides,
       } as PlanRequest,
       { ...props, gpuGroup: effectiveGroup },
       variant,
@@ -715,7 +756,7 @@ function MemberConfigEditorBody(props: InferenceMemberConfigEditorProps) {
     } catch {
       return {};
     }
-  }, [form, context, entry, selection.recipeVersion, recovery]);
+  }, [form, context, entry, selection.recipeVersion, recovery, props.resolveModelLabel]);
   const draftCallbacks = useRef({ change: props.onDraftChange, validity: props.onValidityChange, selection: props.onSelectionChange });
   draftCallbacks.current = { change: props.onDraftChange, validity: props.onValidityChange, selection: props.onSelectionChange };
   useEffect(() => {
@@ -729,15 +770,16 @@ function MemberConfigEditorBody(props: InferenceMemberConfigEditorProps) {
       if (!inputsAnswered(inputs, form.inputs)) throw new Error("请填写配方要求的输入。");
       request = requestFor(form) as Record<string, unknown>;
     } catch (cause) { failure = cause instanceof Error ? cause.message : String(cause); }
+    const autoModelLabelKey = props.resolveModelLabel?.(form.localPath || "")?.trim() || undefined;
     const currentSelection = { ...selection, recipeVersion: selection.recipeVersion || variant.version, minCards: budgetState.counts?.minCards ?? selection.minCards, maxCards: budgetState.counts?.maxCards ?? selection.maxCards };
     const commonYaml = ["sloRequirement", "cart", "serviceMonitor", "cache", "continuationGateway", "localKVOffload", "storageKVOffload"];
     const originalEdits = readYaml(initialForm.current?.edits || "").values || {};
     const hasCommonChanges = COMMON_MEMBER_FORM_FIELDS.some((key) => JSON.stringify(form[key]) !== JSON.stringify(initialForm.current?.[key])) || commonYaml.some((key) => JSON.stringify(parsed.values?.[key]) !== JSON.stringify(originalEdits[key])) || JSON.stringify(recovery) !== JSON.stringify(recoverySettings(mergeValues(variant.values, context.profile?.extra)));
-    const snapshot: MemberConfigDraft = { capabilities: { chart: variant.chart, engine: variant.engine, sharedKvBackends: configuredSharedKvInfo({ profile: context.profile, variant, preset: form.preset, edits: parsed.values }).backends, baseValues: mergeValues(variant.values, context.profile?.extra), pinnedNode: pinnedNode ? { name: pinnedNode.Name, cards: pinnedNode.GPUs, freeCards: pinnedNode.gpusFree } : undefined }, hasCommonChanges, engine: variant.engine, groupId: props.gpuGroup.id, selection: currentSelection, planRequest: request, editorState: { form: structuredClone(form) as unknown as Record<string, unknown>, recovery: structuredClone(recovery) as unknown as Record<string, unknown>, cardDraft }, applyWith: method, error: failure || undefined, initialLocalPath: props.draft?.initialLocalPath ?? initialForm.current?.localPath ?? "", changedCount: Object.keys(form).filter((key) => JSON.stringify(form[key as keyof Form]) !== JSON.stringify(initialForm.current?.[key as keyof Form])).length };
+    const snapshot: MemberConfigDraft = { capabilities: { chart: variant.chart, engine: variant.engine, sharedKvBackends: configuredSharedKvInfo({ profile: context.profile, variant, preset: form.preset, edits: parsed.values }).backends, baseValues: mergeValues(variant.values, context.profile?.extra), pinnedNode: pinnedNode ? { name: pinnedNode.Name, cards: pinnedNode.GPUs, freeCards: pinnedNode.gpusFree } : undefined }, hasCommonChanges, engine: variant.engine, groupId: props.gpuGroup.id, selection: currentSelection, planRequest: request, editorState: { form: structuredClone(form) as unknown as Record<string, unknown>, recovery: structuredClone(recovery) as unknown as Record<string, unknown>, cardDraft }, applyWith: method, error: failure || undefined, initialLocalPath: props.draft?.initialLocalPath ?? initialForm.current?.localPath ?? "", autoModelLabelKey, changedCount: Object.keys(form).filter((key) => JSON.stringify(form[key as keyof Form]) !== JSON.stringify(initialForm.current?.[key as keyof Form])).length };
     draftCallbacks.current.change?.(snapshot);
     draftCallbacks.current.validity?.(!failure);
     draftCallbacks.current.selection?.(currentSelection);
-  }, [loading, form, recovery, cardDraft, method, entry, selection, recipeLoading, context]);
+  }, [loading, form, recovery, cardDraft, method, entry, selection, recipeLoading, context, props.resolveModelLabel]);
 
   const compose = async (save: boolean) => {
     if (!context || !entry || !variant || busy || recipeLoading) return;

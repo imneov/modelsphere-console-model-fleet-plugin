@@ -225,3 +225,144 @@ test("a final draft pinned to one node cannot spend capacity from another node",
   result.plan.layers.form.nodeSelector = { "kubernetes.io/hostname": "another-node" };
   await assert.rejects(rebindMemberConfigDraft(api, member, draft, group, recipe, "served"), /指定节点/);
 });
+
+test("rebindMemberConfigDraft clears stale autoModelLabelKey when path no longer resolves and updates PD affinityReplace", async () => {
+  const { member, result } = fixture();
+  const baseOverrides = {
+    affinity: {
+      nodeAffinity: {
+        requiredDuringSchedulingIgnoredDuringExecution: {
+          nodeSelectorTerms: [
+            {
+              matchExpressions: [
+                { key: "topology.kubernetes.io/zone", operator: "In", values: ["az-1"] },
+                { key: "nvidia.com/gpu.product", operator: "In", values: ["H100"] },
+                { key: "model.modelsphere.dev/Old-Model-11111111", operator: "In", values: ["ready"] },
+              ],
+            },
+          ],
+        },
+      },
+    },
+    pd: {
+      prefill: {
+        affinityReplace: {
+          nodeAffinity: {
+            requiredDuringSchedulingIgnoredDuringExecution: {
+              nodeSelectorTerms: [
+                {
+                  matchExpressions: [
+                    { key: "nvidia.com/gpu.product", operator: "In", values: ["H100"] },
+                    { key: "model.modelsphere.dev/Old-Model-11111111", operator: "In", values: ["ready"] },
+                  ],
+                },
+              ],
+            },
+          },
+        },
+      },
+      decode: {
+        affinityReplace: {
+          nodeAffinity: {
+            requiredDuringSchedulingIgnoredDuringExecution: {
+              nodeSelectorTerms: [
+                {
+                  matchExpressions: [
+                    { key: "nvidia.com/gpu.product", operator: "In", values: ["H100"] },
+                    { key: "model.modelsphere.dev/Old-Model-11111111", operator: "In", values: ["ready"] },
+                  ],
+                },
+              ],
+            },
+          },
+        },
+      },
+    },
+  };
+  const draft = {
+    groupId: group.id,
+    selection: result.selection,
+    changedCount: 1,
+    autoModelLabelKey: "model.modelsphere.dev/Old-Model-11111111",
+    planRequest: { ...result.planRequest, overrides: baseOverrides },
+    capabilities: { engine: "vllm", chart: { name: "vllm", version: "1" }, sharedKvBackends: [], baseValues: {} },
+  };
+  const composed = [];
+  const api = {
+    compose: async (req) => {
+      composed.push(req);
+      return result.plan;
+    },
+    diff: async () => result.diff,
+  };
+
+  // 1. No eligible label resolved -> stale auto label removed from affinity & PD affinityReplace while user/GPU affinity remains.
+  await rebindMemberConfigDraft(api, member, draft, group, recipe, "served", undefined, undefined);
+  const clearedOverrides = composed.at(-1).overrides;
+  assert.deepEqual(
+    clearedOverrides.affinity.nodeAffinity.requiredDuringSchedulingIgnoredDuringExecution.nodeSelectorTerms[0].matchExpressions,
+    [
+      { key: "topology.kubernetes.io/zone", operator: "In", values: ["az-1"] },
+      { key: "nvidia.com/gpu.product", operator: "In", values: ["H100"] },
+    ],
+  );
+  assert.deepEqual(
+    clearedOverrides.pd.prefill.affinityReplace.nodeAffinity.requiredDuringSchedulingIgnoredDuringExecution.nodeSelectorTerms[0].matchExpressions,
+    [{ key: "nvidia.com/gpu.product", operator: "In", values: ["H100"] }],
+  );
+  assert.deepEqual(
+    clearedOverrides.pd.decode.affinityReplace.nodeAffinity.requiredDuringSchedulingIgnoredDuringExecution.nodeSelectorTerms[0].matchExpressions,
+    [{ key: "nvidia.com/gpu.product", operator: "In", values: ["H100"] }],
+  );
+
+  // 2. Switching to a new label (even across prefixes) replaces the old label in top-level affinity and PD role replacements.
+  await rebindMemberConfigDraft(api, member, draft, group, recipe, "served", undefined, "custom.dev/New-Model-22222222");
+  const updatedOverrides = composed.at(-1).overrides;
+  assert.deepEqual(
+    updatedOverrides.affinity.nodeAffinity.requiredDuringSchedulingIgnoredDuringExecution.nodeSelectorTerms[0].matchExpressions,
+    [
+      { key: "topology.kubernetes.io/zone", operator: "In", values: ["az-1"] },
+      { key: "nvidia.com/gpu.product", operator: "In", values: ["H100"] },
+      { key: "custom.dev/New-Model-22222222", operator: "In", values: ["ready"] },
+    ],
+  );
+  assert.deepEqual(
+    updatedOverrides.pd.prefill.affinityReplace.nodeAffinity.requiredDuringSchedulingIgnoredDuringExecution.nodeSelectorTerms[0].matchExpressions,
+    [
+      { key: "nvidia.com/gpu.product", operator: "In", values: ["H100"] },
+      { key: "custom.dev/New-Model-22222222", operator: "In", values: ["ready"] },
+    ],
+  );
+  assert.deepEqual(
+    updatedOverrides.pd.decode.affinityReplace.nodeAffinity.requiredDuringSchedulingIgnoredDuringExecution.nodeSelectorTerms[0].matchExpressions,
+    [
+      { key: "nvidia.com/gpu.product", operator: "In", values: ["H100"] },
+      { key: "custom.dev/New-Model-22222222", operator: "In", values: ["ready"] },
+    ],
+  );
+
+  // 3. Top-level required nodeAffinity in user editsYAML also receives (and clears) the model label without dropping user zone rules.
+  const yamlDraft = {
+    ...draft,
+    planRequest: {
+      ...draft.planRequest,
+      editsYAML: [
+        "affinity:",
+        "  nodeAffinity:",
+        "    requiredDuringSchedulingIgnoredDuringExecution:",
+        "      nodeSelectorTerms:",
+        "        - matchExpressions:",
+        "            - key: topology.kubernetes.io/zone",
+        "              operator: In",
+        "              values: [az-2]",
+        "            - key: nvidia.com/gpu.product",
+        "              operator: In",
+        "              values: [H100]",
+      ].join("\n"),
+    },
+  };
+  await rebindMemberConfigDraft(api, member, yamlDraft, group, recipe, "served", undefined, "model.modelsphere.dev/Yaml-Model-33333333");
+  const yamlWithModel = composed.at(-1).editsYAML;
+  assert.match(yamlWithModel, /topology\.kubernetes\.io\/zone/);
+  assert.match(yamlWithModel, /model\.modelsphere\.dev\/Yaml-Model-33333333/);
+});
